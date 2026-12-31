@@ -25,7 +25,7 @@ export async function boot({ tasks = {}, names = ["alpha", "beta"], folder = tru
   for (const [id, t] of Object.entries(tasks)) writeFileSync(`${home}/coord/tasks/${id}.json`, typeof t === "string" ? t : JSON.stringify(t));
   if (settings !== undefined) writeFileSync(`${home}/.claude/settings.json`, settings);
   if (usage) writeFileSync(`${home}/.local/state/task-center/usage/claude-a.json`, JSON.stringify(usage) + "\n");
-  Object.assign(G, { home, shared: folder ? { "task-center.folder": `${home}/coord` } : {}, props, layout, terminals, runs: [], writes: [], termFor: null });
+  Object.assign(G, { home, shared: folder ? { "task-center.folder": `${home}/coord` } : {}, props, layout, terminals, runs: [], writes: [], termFor: null, hcFails: false });
   jobs = []; timers.length = 0;
   const v = new TaskCenter(); v.init(props, cx); await idle();
   return v;

@@ -240,12 +240,21 @@ export default class TaskCenter extends View {
       }
       return false;
     };
+    // `terminals()` may still be empty when the mod loads.
+    let live;
+    try {
+      const listed = await hc(["ls", "--json"]);
+      if (listed.code) return;
+      live = new Set(JSON.parse(listed.stdout).terminals.filter((t) => t.state === "live").map((t) => t.address));
+    } catch {
+      return;
+    }
     try {
       const moved = await archiveTasks({ exec, read: readTextFile }, {
         folder,
         state: `${home()}/.local/state/task-center/archive/${folder.replace(/[^\w-]+/g, "-")}`,
         me: shared(MACHINE)?.id,
-        isLive: (task) => this.terminal(task)?.state === "live",
+        isLive: (task) => Boolean(task.terminal && live.has(task.terminal)),
         sync: s && synced,
         dir: s && `${home()}/.local/state/task-center/${folder.replace(/[^\w-]+/g, "-")}--${s.repo.replace(/[^\w-]+/g, "-")}`,
       });

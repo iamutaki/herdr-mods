@@ -264,12 +264,12 @@ test("approving one task keeps the others of the same terminal waiting", async (
   await click(v, "tc-approve-2-a");
   assert.equal(byId(v, "tc-approve-2-a"), undefined);
   assert.ok(byId(v, "tc-approve-1-b"));
-  assert.deepEqual(G.runs.filter(([n]) => n === "hc").map(([, a]) => a.slice(0, 2)), [["send", "t1"]]);
+  assert.deepEqual(G.runs.filter(([n, a]) => n === "hc" && a[0] === "send").map(([, a]) => a.slice(0, 2)), [["send", "t1"]]);
 });
 
 const waiting = (note, options = []) => task("approval", 1, { title: "Same title", note, options, terminal: "t1" });
 const idleTerminal = () => [{ address: "t1", state: "live", status: "idle", labels: {} }];
-const sent = () => G.runs.filter(([n]) => n === "hc").map(([, [, , said]]) => said);
+const sent = () => G.runs.filter(([n, a]) => n === "hc" && a[0] === "send").map(([, [, , said]]) => said);
 test("answers in a shared terminal name the right task", async () => {
   const answers = {
     approve: (v, id) => click(v, `tc-approve-${id}`),
@@ -977,6 +977,26 @@ test("the archive line shows without completed tasks at 340 and 720 px", async (
     v.width = width;
     assert.equal(text(byId(v, "tc-archive")), "Open the archive folder");
   }
+});
+
+test("archive asks hc for terminals, and skips a live one or a failed listing", async () => {
+  const old = task("done", 1, { finished: "2020-03-05T00:00:00Z", terminal: "t1" });
+  await boot({ tasks: { "1-a": old }, terminals: [{ address: "t1", state: "live", status: "working", labels: {} }] });
+  await idle();
+  assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
+  assert.equal(existsSync(`${G.home}/coord/tasks/archive/2020-03/1-a.json`), false);
+  const v = await boot({ tasks: { "1-a": old } });
+  G.hcFails = true;
+  rmSync(`${G.home}/.local/state/task-center/archive`, { recursive: true, force: true });
+  writeFileSync(`${G.home}/coord/tasks/1-a.json`, JSON.stringify(old));
+  rmSync(`${G.home}/coord/tasks/archive`, { recursive: true, force: true });
+  await v.archive(cx);
+  await idle();
+  assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
+  G.hcFails = false;
+  await v.archive(cx);
+  await idle();
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks/archive/2020-03`), ["1-a.json"]);
 });
 
 test("a failed sync leaves old tasks in place, without an error", async () => {
