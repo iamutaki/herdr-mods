@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AGENTS, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, workerCommand } from "./core.js";
+import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -189,4 +189,12 @@ test("names a task file by time and first words", () => {
   assert.equal(taskId(at, "../../etc/x.json"), "20260102030405006-etc-x-json");
   assert.equal(taskId(at, "修复"), "20260102030405006");
   assert.equal(taskId(at, "a".repeat(90)).length, 58);
+});
+
+test("takes a project's folder out and puts another in", () => {
+  const block = projectBlocks("projects:\n  a:\n    type: repository\n    path: /one\n    discovery:\n      path: kept\n").get("a");
+  assert.deepEqual(withoutPath(block), ["  a:", "    type: repository", "    discovery:", "      path: kept"]);
+  const y = parseYamlMaps(addBlocks("", new Map([["a", withPath(withoutPath(block), "~/my two")]])));
+  assert.deepEqual(y.projects.a, { path: "~/my two", type: "repository", discovery: { path: "kept" } });
+  assert.deepEqual(withPath(withoutPath(["  b:", "    path: /x"]), "/y"), ["  b:", '    path: "/y"']);
 });

@@ -6,10 +6,14 @@
 //
 // Each task belongs to one computer (`machine`), and only that one pushes it.
 // Resuming a task elsewhere moves it (`moved`); the latest move wins.
+//
+// Private projects are shared without their folder, which differs per computer:
+// projects.local.yaml stays here, and tasks/projects.yaml lists all of them.
 
-import { addBlocks, parseYamlMaps, projectBlocks } from "./core.js";
+import { addBlocks, projectBlocks, withoutPath } from "./core.js";
 
 const LOCAL = "projects.local.yaml";
+const SHARED = "tasks/projects.yaml";
 const MARKER = ".task-center";
 // A synced repository must not be able to write any other file.
 const TASK = /^tasks\/[\w-][\w.-]*\.(json|md)$/;
@@ -73,7 +77,8 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
     // A checkpoint without a task file was made here. A half-written task waits.
     return text === null ? true : parse(text)?.machine?.id === me.id;
   };
-  const blocksOf = async (files) => (files.has(LOCAL) ? projectBlocks(await show(files.get(LOCAL))) : new Map());
+  const shareable = (text) => new Map([...projectBlocks(text ?? "")].map(([name, block]) => [name, withoutPath(block)]));
+  const blocksOf = async (files) => (files.has(SHARED) ? shareable(await show(files.get(SHARED))) : new Map());
 
   // True when done, false to start again because something changed meanwhile.
   const round = async () => {
@@ -91,10 +96,10 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
     }
 
     const local = await localFiles();
-    const projects = projectBlocks((await io.read(full(LOCAL))) ?? "");
+    const projects = shareable(await io.read(full(LOCAL)));
     const changed = [...local].some(([p, hash]) => known.get(p) !== hash);
     const knownProjects = await blocksOf(known);
-    if (onlyIfChanged && base && !changed && [...projects.keys()].every((n) => knownProjects.has(n))) return true;
+    if (onlyIfChanged && base && !changed && !known.has(LOCAL) && [...projects.keys()].every((n) => knownProjects.has(n))) return true;
 
     await git("fetch", "-q", "--no-tags", "--prune", url, "+refs/heads/*:refs/remotes/origin/*");
     const remote = await commitOf("refs/remotes/origin/main");
@@ -124,14 +129,14 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
       if (current !== text) await io.write(full(path), text, current);
     }
 
-    // Projects are only added: folders and defaults can differ per computer.
+    // Projects are only added: their settings can differ per computer.
     const theirProjects = await blocksOf(theirs);
-    const shared = parseYamlMaps((await io.read(full("projects.yaml"))) ?? "").projects ?? {};
-    const added = [...theirProjects].filter(([name]) => !knownProjects.has(name) && !projects.has(name) && !shared[name]);
-    if (added.length) {
-      const text = await io.read(full(LOCAL));
-      await io.write(full(LOCAL), addBlocks(text ?? "", new Map(added)), text);
-    }
+    // Earlier versions sent projects.local.yaml, with folders. It is taken out again.
+    const sentBefore = theirs.has(LOCAL) ? shareable(await show(theirs.get(LOCAL))) : new Map();
+    const missing = new Map([...sentBefore, ...projects].filter(([name]) => !theirProjects.has(name)));
+    const list = addBlocks(theirs.has(SHARED) ? await show(theirs.get(SHARED)) : "", missing);
+    const listed = await io.read(full(SHARED));
+    if (listed !== list && (missing.size || theirProjects.size)) await io.write(full(SHARED), list, listed);
     if (remote) await git("update-ref", "refs/heads/main", remote);
 
     // Push this computer's own changes on top.
@@ -141,9 +146,9 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
     }
     await (remote ? git("read-tree", remote) : git("read-tree", "--empty"));
     if (own.length) await git("add", "-f", "--", ...own);
-    const missing = new Map([...projects].filter(([name]) => !theirProjects.has(name)));
     const entries = [];
-    if (missing.size) entries.push([LOCAL, addBlocks(theirs.has(LOCAL) ? await show(theirs.get(LOCAL)) : "", missing)]);
+    if (missing.size) entries.push([SHARED, list]);
+    if (theirs.has(LOCAL)) await git("update-index", "--force-remove", LOCAL);
     if (!remote) entries.push([MARKER, "Task Center syncs its tasks here.\n"]);
     for (const [path, text] of entries) await git("update-index", "--add", "--cacheinfo", `100644,${await store(text)},${path}`);
     const tree = (await git("write-tree")).trim();

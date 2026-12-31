@@ -116,6 +116,12 @@ export function projectBlocks(text) {
   return blocks;
 }
 
+// A project's folder differs per computer, so it is taken out before a project
+// is shared, and put in when a folder is chosen.
+const childIndent = (block) => (block[1] ?? "    ").match(/^ */)[0];
+export const withoutPath = (block) => block.filter((line) => !line.startsWith(`${childIndent(block)}path:`));
+export const withPath = (block, path) => [block[0], `${childIndent(block)}path: "${path}"`, ...withoutPath(block).slice(1)];
+
 export function addBlocks(text, blocks) {
   let next = text;
   for (const block of blocks.values()) next = insertProject(next, block);
