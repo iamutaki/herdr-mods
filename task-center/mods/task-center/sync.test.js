@@ -495,3 +495,11 @@ test("does not write through a linked file", async (t) => {
   await a.sync();
   for (const name of ["flat.md", "deep.md"]) assert.equal(readFileSync(join(root, name), "utf8"), "outside", name);
 });
+
+test("a folder is sent only when it belongs to a task", async (t) => {
+  const { pcs: [a], git } = await setup(t);
+  a.put("tasks/drafts/salary.md", "private\n");
+  a.put("tasks/2.md", "checkpoint\n");
+  await a.sync();
+  assert.deepEqual(await files(git), ["tasks/2.md"]);
+});

@@ -210,7 +210,7 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
     const own = [];
     const now = await localFiles();
     for (const [path, hash] of now) {
-      if (theirs.get(path) !== hash && await isMine(path, archived) && !(await superseded(path)) && (!path.endsWith(".json") || await record(path))) own.push(path);
+      if (theirs.get(path) !== hash && await isMine(path, archived) && !(await superseded(path)) && (!(path.endsWith(".json") || unarchived(path).slice(6).includes("/")) || await record(path))) own.push(path);
     }
     await (remote ? git("read-tree", remote) : git("read-tree", "--empty"));
     if (own.length) await git("add", "-f", "--", ...own);
