@@ -480,3 +480,18 @@ test("an invented archive does not remove a task that was deleted by hand", asyn
   await a.sync();
   for (const f of FILES) assert.ok((await files(git)).includes(`tasks/${f}`), f);
 });
+
+test("does not write through a linked file", async (t) => {
+  const { root, pcs: [a, b] } = await setup(t);
+  b.put("tasks/1.json", { title: "x" });
+  b.put("tasks/1.md", "remote\n");
+  b.put("tasks/1/x.md", "remote\n");
+  await b.sync();
+  mkdirSync(join(a.folder, "tasks/1"));
+  for (const [path, name] of [["tasks/1.md", "flat.md"], ["tasks/1/x.md", "deep.md"]]) {
+    writeFileSync(join(root, name), "outside");
+    symlinkSync(join(root, name), join(a.folder, path));
+  }
+  await a.sync();
+  for (const name of ["flat.md", "deep.md"]) assert.equal(readFileSync(join(root, name), "utf8"), "outside", name);
+});

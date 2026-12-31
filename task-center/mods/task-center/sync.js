@@ -83,10 +83,10 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
     const hashes = (await git("hash-object", "--no-filters", "--", ...paths)).trim().split("\n");
     return new Map(paths.map((p, i) => [p, hashes[i]]));
   };
-  // Whether a folder on the way to a task file leads somewhere else.
+  // Whether a task file, or a folder on the way to it, is a link.
   const linked = async (path) => {
     const parts = path.split("/");
-    for (let n = 2; n < parts.length; n++) if (!(await io.exec("test", ["-L", full(parts.slice(0, n).join("/"))])).code) return true;
+    for (let n = 2; n <= parts.length; n++) if (!(await io.exec("test", ["-L", full(parts.slice(0, n).join("/"))])).code) return true;
     return false;
   };
   // Never overwrites.
