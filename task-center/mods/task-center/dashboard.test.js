@@ -269,8 +269,12 @@ test("task cards keep the title readable when narrow", async () => {
   const beside = (width, page) => { v.page = page; v.width = width; return walk(byId(v, "tc-body")).some((n) => n.kind === "h" && n.kids.some((k) => text(k) === long.title) && n.kids.some((k) => text(k).startsWith(long.project))); };
   for (const width of [340, 500]) assert.equal(beside(width, "approval"), false);
   assert.equal(beside(720, "approval"), true);
-  v.width = 340; v.page = "done";
+  v.page = "done";
+  v.width = 500;
   assert.match(body(v), /Fix the empty cart error\|\d+ \w+ \d+, [\d:]+ · a-very-long/);
+  // The narrowest: title, date, and project each have their own line.
+  v.width = 340;
+  assert.match(body(v), /Fix the empty cart error\|\d+ \w+ \d+, [\d:]+\|a-very-long-project-name/);
 });
 
 test("a new task takes picked, dropped, and pasted images along", async () => {
@@ -500,4 +504,21 @@ test("without a readable folder the task pages lead to Settings", async () => {
     await click(v, `tc-page-${page}`);
     assert.equal(v.page, "settings", page);
   }
+});
+
+test("at the narrowest width, icons and Settings buttons get their own lines", async () => {
+  const roles = { coordinator: { agent: "claude" }, developer: { agent: "opencode" } };
+  const v = await boot({ tasks: { "2-a": task("running", 1, { roles }), "1-b": task("done", 1, { roles, finished: now }) } });
+  // Whether something shares a line with the agent icons.
+  const shared = (page, id) => { v.page = page; return walk(byId(v, "tc-body")).some((n) => n.kind === "h" && n.kids.some((k) => k.a?.id === `tc-agents-of-${id}`)); };
+  for (const [page, id] of [["running", "2-a"], ["done", "1-b"]]) {
+    v.width = 340;
+    assert.equal(shared(page, id), false, page);
+    v.width = 500;
+    assert.equal(shared(page, id), true, page);
+  }
+  v.page = "settings";
+  v.width = 340;
+  assert.match(body(v), /Coordinator folder\|.*coord\|Open\|Change…/);
+  assert.equal(walk(byId(v, "tc-body")).find((n) => n.kids.some((k) => k.a?.id === "tc-folder")).a.flex_wrap, true);
 });

@@ -1120,6 +1120,15 @@ export default class TaskCenter extends View {
       .children(right);
   }
 
+  // A folder of the Settings page. Its buttons go under it when there is no room beside it.
+  folderRow(t, glyph, title, sub, buttons) {
+    if (!this.narrow()) return this.item(t, glyph, title, sub, buttons);
+    return v_flex().flex_none().px(12).py(8).gap(4)
+      .child(div().text_size(13).line_height("17px").child(title))
+      .child(div().text_size(11.5).line_height("15px").text_color(t.muted).child(sub))
+      .child(h_flex().pt(2).gap(6).flex_wrap().children(buttons));
+  }
+
   // Pages
 
   // Agent, model, and effort of one role.
@@ -1141,7 +1150,7 @@ export default class TaskCenter extends View {
 
   // The images of the new task, and the button that adds one.
   imageStrip(t) {
-    const one = (item, i) => h_flex().id(`tc-image-${i}`).h(24).max_w(180).pl(6).pr(5).gap(6).items_center().rounded(6).bg(t.raised).text_size(11.5)
+    const one = (item, i) => h_flex().id(`tc-image-${i}`).h(24).min_w(0).max_w(this.narrow() ? "100%" : 180).pl(6).pr(5).gap(6).items_center().rounded(6).bg(t.raised).text_size(11.5)
       .tooltip(item.pasted ? "Pasted image" : tilde(item.path))
       .child(icon("image").size(13).flex_none().text_color(t.muted))
       .child(div().min_w(0).truncate().child(item.pasted ? "Pasted image" : item.path.split("/").at(-1)))
@@ -1181,6 +1190,15 @@ export default class TaskCenter extends View {
     return [this.card(t, list.map(({ task, label, live }) => {
       const when = timeLabel(task.finished) || label;
       const compact = this.compact();
+      // Too narrow for icons beside the text: each gets its own line.
+      if (this.narrow()) {
+        const line = (text) => div().truncate().text_size(11.5).text_color(t.muted).child(text);
+        return v_flex().flex_none().px(12).py(8).gap(2)
+          .child(h_flex().gap(6).items_center().child(div().flex_1().min_w(0).child(this.title(task.title))).children(live ? [this.openButton(t, task).mr(-6)] : []))
+          .child(line(when))
+          .children([task.project, task.note].filter(Boolean).map(line))
+          .children(this.taskIcons(t, task));
+      }
       return this.item(t, null, task.title, [compact && when, task.project, task.note || (compact ? "" : label)].filter(Boolean).join(" · "), [
         ...this.taskIcons(t, task),
         ...(compact ? [] : [h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(when)]),
@@ -1233,7 +1251,9 @@ export default class TaskCenter extends View {
           // Too narrow for one line: the project goes under the title.
           .children(this.compact()
             ? [v_flex().flex_1().min_w(0).child(this.title(task.title).font_medium())
-              .child(h_flex().gap(6).items_center().children(this.taskIcons(t, task)).child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))))]
+              .children(this.narrow()
+                ? [place(), ...this.taskIcons(t, task)]
+                : [h_flex().gap(6).items_center().children(this.taskIcons(t, task)).child(place().flex_1())])]
             : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), ...this.taskIcons(t, task), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
           .children(live ? [this.openButton(t, task).mr(-6)] : []))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
@@ -1311,11 +1331,11 @@ export default class TaskCenter extends View {
   settingsPage(t) {
     return [
       this.card(t, [
-        this.item(t, chrome("folder"), "Coordinator folder", this.folder ? tilde(this.folder) : "Choose the folder that holds projects.yaml", [
+        this.folderRow(t, chrome("folder"), "Coordinator folder", this.folder ? tilde(this.folder) : "Choose the folder that holds projects.yaml", [
           ...(this.folder ? [this.button(t, "tc-folder-show", "Open", (_e, cx) => this.openFolder(this.folder, cx))] : []),
           this.button(t, "tc-folder", this.folder ? "Change…" : "Choose…", (_e, cx) => this.chooseFolder(cx), { primary: !this.folder }),
         ]),
-        ...(this.folder ? [this.item(t, icon("tasks"), "Tasks folder", tilde(this.tasksDir()), [
+        ...(this.folder ? [this.folderRow(t, icon("tasks"), "Tasks folder", tilde(this.tasksDir()), [
           this.button(t, "tc-tasks-show", "Open", (_e, cx) => this.openFolder(this.tasksDir(), cx)),
         ])] : []),
       ]),
