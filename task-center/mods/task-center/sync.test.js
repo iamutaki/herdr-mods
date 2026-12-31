@@ -550,3 +550,18 @@ test("another letter case does not replace a local file", { skip: !ignoresCase }
   await a.sync();
   assert.deepEqual(edited.map(a.get), before);
 });
+
+test("a former owner moves its copy when a takeover and an archive passed it by", async (t) => {
+  const { pcs: [a, b], git } = await shared(t);
+  b.put("tasks/1.json", { ...b.task("1"), machine: { id: "b", name: "PC b" }, moved: "2026-02-01T00:00:00Z" });
+  await b.sync();
+  archive(b, "1");
+  await b.sync();
+  await a.sync();
+  await a.sync();
+  for (const f of FILES) {
+    assert.equal(a.get(`tasks/${f}`), null, f);
+    assert.ok(a.get(`${MONTH}/${f}`), f);
+  }
+  assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+});
