@@ -48,7 +48,7 @@ test("counts match lists, limit of 3, every link", async () => {
 test("Show all count, order, live states, broken file, long title", async () => {
   const long = "x".repeat(400);
   const v = await boot({ terminals: [{ address: "t1", state: "live", status: "working", labels: {} }, { address: "t2", state: "live", status: "blocked", labels: {} }],
-    tasks: { "5-a": task("running", 1, { terminal: "t1", title: long, project: "p".repeat(200) }), "4-b": task("running", 2, { terminal: "t2" }), "3-c": "{bad", "2-d": task("done", 1, { finished: "2020-01-01T00:00:00Z" }), "1-e": task("done", 2, { finished: undefined }), "0-f": task("running", 3, { machine: { id: "o", name: "laptop" } }) } });
+    tasks: { "5-a": task("running", 1, { terminal: "t1", title: long, project: "p".repeat(200) }), "4-b": task("running", 2, { terminal: "t2" }), "3-c": "{bad", "2-d": task("done", 1, { finished: new Date(Date.now() - 10 * 86400000).toISOString() }), "1-e": task("done", 2, { finished: undefined }), "0-f": task("running", 3, { machine: { id: "o", name: "laptop" } }) } });
   assert.deepEqual(nums(v), [2, 2, 2, 2]);
   const row = byId(v, "tc-dash-5-a");
   const [, title, place] = row.kids;
@@ -94,8 +94,9 @@ test("start builds file name and record, launch stubbed", async () => {
     v.task.set_value(input);
     await click(v, "tc-start");
     assert.equal(v.error, null);
-    const files = readdirSync(`${G.home}/coord/tasks`);
+    const [folder, ...files] = readdirSync(`${G.home}/coord/tasks`).sort();
     assert.equal(files.length, 1);
+    assert.equal(files[0], `${folder}.json`);
     const r = JSON.parse(readFileSync(`${G.home}/coord/tasks/${files[0]}`));
     assert.match(files[0], /^\d{17}(-[a-z0-9-]{1,40})?\.json$/);
     assert.equal(r.task, input.trim()); assert.equal(r.state, "running"); assert.equal(r.terminal, "t9"); assert.equal(r.project, "alpha"); assert.equal(r.workers, 1);
@@ -180,7 +181,7 @@ test("Resume sends Codex the original task and checkpoint with either model choi
     const tab = G.runs.find(([name]) => name === "tab.new")[1];
     assert.deepEqual(tab.argv, model ? ["codex", "--no-daemon", "--model", model] : ["codex", "--no-daemon"]);
     assert.match(tab.task, /First read the checkpoint file/);
-    assert.ok(tab.task.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a.md`));
+    assert.ok(tab.task.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a/checkpoint.md`));
     assert.match(tab.task, /Task:\nFix the title$/);
     const saved = JSON.parse(readFileSync(`${G.home}/coord/tasks/1-a.json`));
     assert.deepEqual(saved.roles.coordinator, { agent: "codex", model, effort: "" });
@@ -266,12 +267,12 @@ test("approving one task keeps the others of the same terminal waiting", async (
   await click(v, "tc-approve-2-a");
   assert.equal(byId(v, "tc-approve-2-a"), undefined);
   assert.ok(byId(v, "tc-approve-1-b"));
-  assert.deepEqual(G.runs.filter(([n]) => n === "hc").map(([, a]) => a.slice(0, 2)), [["send", "t1"]]);
+  assert.deepEqual(G.runs.filter(([n, a]) => n === "hc" && a[0] === "send").map(([, a]) => a.slice(0, 2)), [["send", "t1"]]);
 });
 
 const waiting = (note, options = []) => task("approval", 1, { title: "Same title", note, options, terminal: "t1" });
 const idleTerminal = () => [{ address: "t1", state: "live", status: "idle", labels: {} }];
-const sent = () => G.runs.filter(([n]) => n === "hc").map(([, [, , said]]) => said);
+const sent = () => G.runs.filter(([n, a]) => n === "hc" && a[0] === "send").map(([, [, , said]]) => said);
 test("answers in a shared terminal name the right task", async () => {
   const answers = {
     approve: (v, id) => click(v, `tc-approve-${id}`),
@@ -546,8 +547,9 @@ test("Start waits for a running paste and takes it into that task", async () => 
   assert.deepEqual(taskFiles(), []);
   writeFileSync(`${G.home}/go`, "");
   await idle();
-  const [image, record] = taskFiles();
-  assert.deepEqual(JSON.parse(readFileSync(`${G.home}/coord/tasks/${record}`, "utf8")).images, [image]);
+  const [folder, record] = taskFiles();
+  assert.deepEqual(JSON.parse(readFileSync(`${G.home}/coord/tasks/${record}`, "utf8")).images, [`${folder}/image-1.png`]);
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks/${folder}`), ["image-1.png"]);
   assert.deepEqual([v.images, readdirSync(pastedDir())], [[], []]);
 });
 
@@ -610,7 +612,7 @@ test("Open shows an error for a missing tasks folder", async () => {
 });
 
 test("resume ignores bad image values and keeps only plain image names", async () => {
-  for (const images of ["a.png", { length: 1 }, null, 3, ["../a.png", "/etc/b.png", "..", "c.txt", 7, "d\ne.png", "ok.png"]]) {
+  for (const images of ["a.png", { length: 1 }, null, 3, ["../a.png", "/etc/b.png", "..", "c.txt", 7, "d\ne.png", "ok.png", "1-a.image-1.png", "1-a/image-2.png"]]) {
     const v = await boot({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", task: "go", images }) } });
     G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
     v.page = "running";
@@ -618,7 +620,7 @@ test("resume ignores bad image values and keeps only plain image names", async (
     await click(v, "tc-resume-go-1-a");
     assert.equal(v.error, null);
     const sent = G.runs.find(([n]) => n === "tab.new")[1].task;
-    assert.deepEqual(sent.split("\n").filter((l) => l.startsWith("- ")), Array.isArray(images) ? [`- ${G.home}/coord/tasks/ok.png`] : []);
+    assert.deepEqual(sent.split("\n").filter((l) => l.startsWith("- ")), Array.isArray(images) ? ["1-a.image-1.png", "1-a/image-2.png"].map((n) => `- ${G.home}/coord/tasks/${n}`) : []);
   }
 });
 
@@ -667,7 +669,7 @@ test("a paste that failed earlier does not block a later Start", async () => {
   assert.ok(v.error);
   await click(v, "tc-start");
   assert.equal(v.error, null);
-  assert.equal(taskFiles().length, 1);
+  assert.equal(taskFiles().filter((f) => f.endsWith(".json")).length, 1);
 });
 
 test("a paste script that is stopped leaves no file", async () => {
@@ -868,8 +870,9 @@ test("a task started with the shared control uses its agent, model, and effort",
   assert.ok(byId(v, "tc-start").a.on_click);
   await click(v, "tc-start");
   assert.equal(v.error, null);
-  const files = readdirSync(`${G.home}/coord/tasks`);
+  const [folder, ...files] = readdirSync(`${G.home}/coord/tasks`).sort();
   assert.equal(files.length, 1);
+  assert.equal(files[0], `${folder}.json`);
   const r = JSON.parse(readFileSync(`${G.home}/coord/tasks/${files[0]}`));
   for (const role of ["coordinator", "developer", "tester", "reviewer"]) assert.deepEqual(r.roles[role], { agent: "hermes", model: "opus", effort: "high" });
   const argv = G.runs.find(([n]) => n === "tab.new")[1].argv;
@@ -931,7 +934,9 @@ test("a shared change offers Save as Project Default and writes it", async () =>
 
 const root = (address, name, status = "working") => ({ address, state: "live", status, labels: { where: `workspace / ${name}` } });
 const launches = () => G.runs.filter(([name]) => name === "tab.new").map(([, args]) => args);
-const calls = () => G.runs.filter(([name]) => name === "hc").map(([, args]) => args);
+// The archive checks live terminals separately on load.
+const taskRuns = () => G.runs.filter(([name, args]) => !(name === "hc" && args[0] === "ls" && args[1] === "--json"));
+const calls = () => taskRuns().filter(([name]) => name === "hc").map(([, args]) => args);
 
 test("Start and legacy Resume link the trimmed root for all agents and preserve the multiline task", async () => {
   for (const [agent, bin] of Object.entries({ hermes: "hermes", cursor: "cursor-agent", claude: "claude", codex: "codex", gemini: "gemini", opencode: "opencode" })) {
@@ -1084,7 +1089,7 @@ test("a late matching root blocks even a stale recovery confirmation", async () 
   assert.equal(byId(v, "tc-recover-one"), undefined);
   confirm.a.on_click({}, cx);
   await idle();
-  assert.deepEqual([G.runs, G.writes], [[], []]);
+  assert.deepEqual([taskRuns(), G.writes], [[], []]);
 });
 
 test("Resume rechecks the file, live status and parent before stopping a coordinator", async () => {
@@ -1122,7 +1127,7 @@ test("Resume cannot replace an idle coordinator that became shared while the for
   assert.ok(byId(v, "tc-open-one"));
   assert.equal(byId(v, "tc-resume-one"), undefined);
   assert.equal(byId(v, "tc-recover-one"), undefined);
-  assert.deepEqual([G.runs, G.writes], [[], []]);
+  assert.deepEqual([taskRuns(), G.writes], [[], []]);
 });
 
 test("only a verified idle coordinator is replaced, never a local namesake of a remote task", async () => {
@@ -1150,4 +1155,111 @@ test("an approval task with a confirmed exit stays on the approval page and can 
   assert.ok(byId(v, "tc-resume-one").a.on_click);
   assert.equal(byId(v, "tc-approve-one"), undefined);
   assert.equal(byId(v, "tc-reply-one"), undefined);
+});
+
+test("Start makes the task folder; Resume keeps the flat checkpoint of an older task", async () => {
+  const v = await newTask();
+  G.termFor = ({ name }) => root("t1", name);
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  const [folder] = taskFiles();
+  assert.ok(statSync(`${G.home}/coord/tasks/${folder}`).isDirectory());
+  assert.ok(JSON.stringify(G.runs.find(([n]) => n === "tab.new")).includes(`${folder}/checkpoint.md`));
+  for (const flat of [true, false]) {
+    const w = await boot({ listed: exited(), tasks: { "1-a": task("running", 1, { task: "go", terminal: "t1" }) } });
+    G.termFor = ({ name }) => root("t2", name);
+    if (flat) writeFileSync(`${G.home}/coord/tasks/1-a.md`, "step 1");
+    await click(w, "tc-page-running");
+    await click(w, "tc-resume-1-a");
+    await click(w, "tc-resume-go-1-a");
+    assert.equal(w.error, null);
+    assert.equal(w.tasks[0].terminal, "t2");
+    const sent = JSON.stringify(G.runs.find(([n]) => n === "tab.new"));
+    assert.equal(sent.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a.md`), flat);
+    assert.equal(sent.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a/checkpoint.md`), !flat);
+    assert.equal(existsSync(`${G.home}/coord/tasks/1-a`), !flat);
+  }
+});
+
+test("loading archives old completed tasks, and Completed opens the archive", async () => {
+  const old = task("done", 1, { finished: "2020-03-05T00:00:00Z" });
+  for (const props of [{}, { part: "button" }]) {
+    await boot({ tasks: { "1-a": old }, props });
+    await idle();
+    assert.deepEqual(readdirSync(`${G.home}/coord/tasks/archive/2020-03`), ["1-a.json"]);
+  }
+  for (const width of [340, 720]) {
+    const v = await boot({ tasks: { "2-b": task("done", 2, { finished: now }) } });
+    await click(v, "tc-page-done");
+    assert.equal(byId(v, "tc-archive"), undefined);
+    mkdirSync(`${G.home}/coord/tasks/archive`);
+    await v.loadTasks();
+    v.width = width;
+    writeFileSync(`${G.home}/bin/open`, `#!/bin/sh\necho "$1" > "${G.home}/opened"\n`, { mode: 0o755 });
+    assert.equal(text(byId(v, "tc-archive")), "Open the archive folder");
+    await click(v, "tc-archive");
+    assert.equal(readFileSync(`${G.home}/opened`, "utf8").trim(), `${G.home}/coord/tasks/archive`);
+  }
+});
+
+test("the archive line shows without completed tasks at 340 and 720 px", async () => {
+  for (const width of [340, 720]) {
+    const v = await boot();
+    mkdirSync(`${G.home}/coord/tasks/archive/2020-03`, { recursive: true });
+    await v.loadTasks();
+    await click(v, "tc-page-done");
+    v.width = width;
+    assert.equal(text(byId(v, "tc-archive")), "Open the archive folder");
+  }
+});
+
+test("archive asks hc for terminals, and skips a live one or a failed listing", async () => {
+  const old = task("done", 1, { finished: "2020-03-05T00:00:00Z", terminal: "t1" });
+  await boot({ tasks: { "1-a": old }, terminals: [{ address: "t1", state: "live", status: "working", labels: {} }] });
+  await idle();
+  assert.ok(G.runs.some(([n, a]) => n === "hc" && a[0] === "ls" && a[1] === "--json"));
+  assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
+  assert.equal(existsSync(`${G.home}/coord/tasks/archive/2020-03/1-a.json`), false);
+  const v = await boot({ tasks: { "1-a": old } });
+  G.hcFails = true;
+  rmSync(`${G.home}/.local/state/task-center/archive`, { recursive: true, force: true });
+  writeFileSync(`${G.home}/coord/tasks/1-a.json`, JSON.stringify(old));
+  rmSync(`${G.home}/coord/tasks/archive`, { recursive: true, force: true });
+  await v.archive(cx);
+  await idle();
+  assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
+  assert.equal(existsSync(`${G.home}/.local/state/task-center/archive`) && readdirSync(`${G.home}/.local/state/task-center/archive`).some((n) => n.endsWith(".done")), false);
+  G.hcFails = false;
+  await v.archive(cx);
+  await idle();
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks/archive/2020-03`), ["1-a.json"]);
+});
+
+test("archive uses the hc listing, not terminals()", async () => {
+  const old = task("done", 1, { finished: "2020-03-05T00:00:00Z", terminal: "t1" });
+  const live = [{ address: "t1", state: "live", status: "working", labels: {} }];
+  await boot({ tasks: { "1-a": old }, terminals: [], listed: live });
+  await idle();
+  assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
+  const v = await boot({ tasks: { "1-a": old }, terminals: live, listed: [] });
+  await idle();
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks/archive/2020-03`), ["1-a.json"]);
+  G.hcBad = true;
+  rmSync(`${G.home}/.local/state/task-center/archive`, { recursive: true, force: true });
+  writeFileSync(`${G.home}/coord/tasks/1-a.json`, JSON.stringify(old));
+  rmSync(`${G.home}/coord/tasks/archive`, { recursive: true, force: true });
+  await v.archive(cx);
+  await idle();
+  assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
+});
+
+test("a failed sync leaves old tasks in place, without an error", async () => {
+  const v = await boot();
+  writeFileSync(`${G.home}/bin/git`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  writeFileSync(`${G.home}/coord/tasks/1-a.json`, JSON.stringify(task("done", 1, { finished: "2020-03-05T00:00:00Z" })));
+  rmSync(`${G.home}/.local/state/task-center/archive`, { recursive: true, force: true });
+  Object.assign(G.shared, { "task-center.sync": { folder: `${G.home}/coord`, repo: "me/tasks" }, "task-center.machine": { id: "a", name: "a" } });
+  await v.archive(cx);
+  await idle();
+  assert.deepEqual([v.error, existsSync(`${G.home}/coord/tasks/1-a.json`)], [null, true]);
 });

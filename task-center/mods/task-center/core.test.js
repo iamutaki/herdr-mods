@@ -1,7 +1,10 @@
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { AGENTS, archiveMonth, archiveTasks, addBlocks, addProject, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -140,13 +143,15 @@ test("writes the coordinator's first message", () => {
   assert.match(m, /^Project: shop\nDeveloper command: claude --model sonnet --effort medium "<brief>"\nTester command: claude --model haiku --effort medium "<brief>"\nReviewer command: claude --model opus --effort medium "<brief>"\nMax parallel workers: 2\nTask file: \/t\/1\.json\n/);
   assert.ok(!m.includes("private"));
   assert.match(message({ task: "x", project: "s", isPrivate: true, developer: c, tester: c, reviewer: c, workers: 1, file: "/f" }), /This project is private/);
-  assert.ok(m.includes("Checkpoint file: /t/1.md\n") && m.includes("/t/1.<worker>.md"));
+  assert.ok(m.includes("Checkpoint file: /t/1/checkpoint.md\nWorker briefs: /t/1/brief-<worker>.md\n") && m.includes("/t/1/<worker>.md"));
+  const old = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json", resumed: true, flat: true });
+  assert.ok(old.includes("Checkpoint file: /t/1.md\n") && old.includes("/t/1.<worker>.md") && !old.includes("brief-<"));
   assert.ok(!m.includes("take over") && !m.includes("fallback:"));
   const again = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, fallbacks: { tester: { agent: "opencode" } }, workers: 1, file: "/t/1.json", resumed: true });
   assert.match(again, /^You take over a task/);
   assert.match(again, /do not carry over/);
   assert.match(again, /\nTester fallback: opencode mini --prompt "<brief>"\n/);
-  assert.equal(checkpointFile("/a.json/1.json"), "/a.json/1.md");
+  assert.deepEqual([checkpointFile("/a.json/1.json"), checkpointFile("/a.json/1.json", true)], ["/a.json/1/checkpoint.md", "/a.json/1.md"]);
   assert.ok(m.endsWith("\n\nTask:\nFix it\nnow"));
 });
 
@@ -239,11 +244,13 @@ test("an answer names its task, and a question is its note and options", () => {
 
 test("names images after their task and tells the coordinator where they are", () => {
   assert.deepEqual(["/a/B c.PNG", "x.jpeg", "x.heic", "png", "x.png.sh"].map(isImage), [true, true, false, false, false]);
-  assert.equal(imageName("1-fix", 2, "/a/Screen.shot.JPG"), "1-fix.image-2.jpg");
+  assert.equal(imageName("1-fix", 2, "/a/Screen.shot.JPG"), "1-fix/image-2.jpg");
   const c = { agent: "claude" };
   const base = { task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1-fix.json" };
   assert.match(message({ ...base, images: ["1-fix.image-1.png"] }), /\nx\n\nImages that belong[^\n]*needs\.\n- \/t\/1-fix\.image-1\.png$/);
-  assert.match(message({ ...base, images: ["a.png"], resumed: true, elsewhere: "Studio" }), /were not synced/);
+  assert.match(message({ ...base, images: ["1-fix/image-1.png"], resumed: true, elsewhere: "Studio" }), /were not synced[\s\S]*\n- \/t\/1-fix\/image-1\.png$/);
+  // Only this task's own images.
+  for (const bad of ["a.png", "1.image-1.png", "1-fix/../2/image-1.png", "1-fix/image-1.png/x", "1-fix/image-x.png", "1-fix.image-1.txt", "/t/1-fix.image-1.png"]) assert.ok(!message({ ...base, images: [bad] }).includes("Images"), bad);
   assert.ok(!message(base).includes("Images"));
 });
 
@@ -253,4 +260,140 @@ test("names the agents of a task once, coordinator first", () => {
   assert.deepEqual(["claude-code", "cursor-agent", "opencode", "vim", "toString", null, undefined].map((app) => taskAgents({}, app)[0]?.agent), ["claude", "cursor", "opencode", undefined, undefined, undefined, undefined]);
   // What was chosen counts, not what runs in the terminal by now.
   assert.equal(taskAgents({ roles }, "cursor")[0].agent, "claude");
+});
+
+const NOW = Date.parse("2026-06-15T00:00:00Z");
+const ago = (days, ms = 0) => new Date(NOW - days * 86400000 - ms).toISOString();
+
+test("archives only tasks completed more than 30 days ago, by the UTC month", () => {
+  const month = (finished, state = "done") => archiveMonth({ state, finished }, NOW);
+  assert.equal(month(ago(30)), null);
+  assert.equal(month(ago(30, 1)), "2026-05");
+  assert.equal(month("2026-03-31T23:59:59.999Z"), "2026-03");
+  assert.equal(month("2026-04-01T00:00:00Z"), "2026-04");
+  assert.equal(month("2026-04-01T01:00:00+02:00"), "2026-03");
+  for (const bad of [undefined, "", "soon", 5, null]) assert.equal(month(bad), null);
+  assert.equal(month(ago(99), "running"), null);
+});
+
+// A real folder, and the same programs the app runs.
+function box(t) {
+  const root = mkdtempSync(join(tmpdir(), "task-archive-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  mkdirSync(join(root, "tasks"));
+  const at = (path) => join(root, "tasks", path);
+  const io = {
+    exec: (command, args) => new Promise((done) => execFile(command, args, (e, stdout, stderr) => done({ code: e ? e.code ?? 1 : 0, stdout, stderr }))),
+    read: async (path) => (existsSync(path) ? readFileSync(path, "utf8") : null),
+  };
+  const put = (path, value = path) => {
+    mkdirSync(dirname(at(path)), { recursive: true });
+    writeFileSync(at(path), typeof value === "string" ? value : JSON.stringify(value));
+  };
+  const old = { title: "t", state: "done", finished: "2026-03-05T00:00:00Z" };
+  const run = (more) => archiveTasks(io, { folder: root, state: join(root, "state", "x"), me: "a", isLive: () => false, now: NOW, ...more });
+  const list = () => readdirSync(join(root, "tasks"), { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory()).map((e) => join(e.parentPath, e.name).slice(root.length + 7)).sort();
+  return { root, at, io, put, old, run, list };
+}
+const OF_ONE = ["1.json", "1.md", "1.dev.md", "1.image-1.png", "1/checkpoint.md", "1/image-1.png", "1/brief-dev.md"];
+
+test("a path belongs to its task, not to another name that starts with the same text", () => {
+  const ids = ["1", "1-fix", "1.x"];
+  for (const path of ["tasks/1.json", "tasks/1.md", "tasks/1.dev.md", "tasks/1.image-1.png", "tasks/1/checkpoint.md", "tasks/1/image-1.png"]) assert.ok(belongsTo(path, "tasks/1.json", ids), path);
+  for (const path of ["tasks/1.x.json", "tasks/1.x.md", "tasks/1.notes.txt", "tasks/1-fix.json", "tasks/1-fix.md"]) assert.equal(belongsTo(path, "tasks/1.json", ids), false, path);
+});
+
+test("moves a task with all its files, and no other task's", async (t) => {
+  const b = box(t);
+  b.put("1.json", b.old);
+  for (const f of OF_ONE.slice(1)) b.put(f);
+  const others = ["1-fix.json", "1-fix.md", "1-fix.image-1.png", "1-fix/checkpoint.md", "1.x.json", "1.x.md", "1.x.image-1.png", "1.notes.txt", "projects.yaml"];
+  for (const f of others) b.put(f, f.endsWith(".json") ? { title: "t", state: "running" } : f);
+  assert.equal(await b.run(), true);
+  assert.deepEqual(b.list(), [...others, ...OF_ONE.map((f) => `archive/2026-03/${f}`)].sort());
+});
+
+test("skips every task that must stay", async (t) => {
+  const b = box(t);
+  const stay = {
+    recent: { ...b.old, finished: ago(2) }, unfinished: { ...b.old, finished: undefined }, invalid: { ...b.old, finished: "soon" },
+    theirs: { ...b.old, machine: { id: "b" } }, live: { ...b.old, terminal: "t1" }, broken: "{ half", titleless: { state: "done", finished: b.old.finished },
+    taken: b.old, takenfolder: b.old, takenfile: b.old, linkedfolder: b.old, "1.x": b.old, archive: b.old,
+  };
+  for (const [id, value] of Object.entries(stay)) b.put(`${id}.json`, value);
+  b.put("archive/2025-01/taken.json", "old");
+  b.put("takenfolder/checkpoint.md");
+  mkdirSync(b.at("archive/2026-03/takenfolder"), { recursive: true });
+  b.put("takenfile.md");
+  b.put("archive/2026-03/takenfile.md", "earlier");
+  mkdirSync(join(b.root, "outside"));
+  symlinkSync(join(b.root, "outside"), b.at("linkedfolder"));
+  const before = b.list();
+  assert.equal(await b.run({ isLive: (task) => task.terminal === "t1" }), false);
+  assert.deepEqual(b.list(), before);
+  assert.equal(readFileSync(b.at("archive/2026-03/takenfile.md"), "utf8"), "earlier");
+});
+
+test("never writes through a linked archive or month", async (t) => {
+  for (const link of ["archive", "archive/2026-03"]) {
+    const b = box(t);
+    b.put("1.json", b.old);
+    mkdirSync(join(b.root, "outside"));
+    mkdirSync(dirname(b.at(link)), { recursive: true });
+    symlinkSync(join(b.root, "outside"), b.at(link));
+    assert.equal(await b.run(), false);
+    assert.deepEqual(readdirSync(join(b.root, "outside")), []);
+  }
+});
+
+test("finishes an interrupted move", async (t) => {
+  const b = box(t);
+  b.put("1.json", b.old);
+  b.put("archive/2026-03/1.md", "moved");
+  b.put("archive/2026-03/1/checkpoint.md", "moved");
+  b.put("1.dev.md");
+  assert.equal(await b.run(), true);
+  assert.deepEqual(b.list(), ["1.dev.md", "1.json", "1.md", "1/checkpoint.md"].map((f) => `archive/2026-03/${f}`));
+});
+
+test("runs once a day, one copy at a time, and only after a sync", async (t) => {
+  const b = box(t);
+  b.put("1.json", b.old);
+  assert.equal(await b.run({ sync: async () => false }), false);
+  await assert.rejects(b.run({ sync: async () => { throw new Error("offline"); } }), /offline/);
+  assert.ok(existsSync(b.at("1.json")));
+  const calls = [];
+  const sync = async () => (calls.push(existsSync(b.at("1.json"))), true);
+  assert.deepEqual((await Promise.all([b.run({ sync }), b.run({ sync })])).sort(), [false, true]);
+  // Before the move, and again after it.
+  assert.deepEqual(calls, [true, false]);
+  b.put("2.json", b.old);
+  assert.equal(await b.run(), false);
+  const yesterday = new Date(Date.now() - 25 * 3600000);
+  utimesSync(join(b.root, "state", "x.done"), yesterday, yesterday);
+  assert.equal(await b.run(), true);
+});
+
+test("with sync on, the move does not run while the sync lock is held", async (t) => {
+  const b = box(t);
+  b.put("1.json", b.old);
+  const dir = join(b.root, "git");
+  mkdirSync(join(dir, "task-center.lock"), { recursive: true });
+  assert.equal(await b.run({ sync: async () => true, dir }), false);
+  assert.deepEqual(b.list(), ["1.json"]);
+  assert.equal(existsSync(join(b.root, "state", "x.done")), false);
+  rmSync(join(dir, "task-center.lock"), { recursive: true });
+  assert.equal(await b.run({ sync: async () => true, dir }), true);
+  assert.deepEqual(b.list(), ["archive/2026-03/1.json"]);
+});
+
+test("a sync failure after the move leaves the files moved and no stamp", async (t) => {
+  const b = box(t);
+  b.put("1.json", b.old);
+  const calls = [];
+  await assert.rejects(b.run({ sync: async () => { calls.push(b.list().some((f) => f.startsWith("archive/"))); if (calls.length === 2) throw new Error("offline"); return true; } }), /offline/);
+  // Before the move, and again after it.
+  assert.deepEqual(calls, [false, true]);
+  assert.deepEqual(b.list(), ["archive/2026-03/1.json"]);
+  assert.equal(existsSync(join(b.root, "state", "x.done")), false);
 });

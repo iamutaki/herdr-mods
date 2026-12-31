@@ -301,11 +301,13 @@ export const MAX_IMAGES = 10;
 const imageType = (path) => path.match(/\.(png|jpe?g|gif|webp)$/i)?.[1].toLowerCase();
 export const isImage = (path) => Boolean(imageType(path));
 // The name of a task's nth image, beside the task file.
-export const imageName = (id, n, path) => `${id}.image-${n}.${imageType(path)}`;
+export const imageName = (id, n, path) => `${id}/image-${n}.${imageType(path)}`;
+// Beside the task file, or in the folder of the task.
+export const isTaskImage = (name, id) => [`${id}.image-`, `${id}/image-`].some((start) => name.startsWith(start) && /^\d+\.(png|jpe?g|gif|webp)$/i.test(name.slice(start.length)));
 
-// The image names of a task file. An agent writes that file too, so only plain
-// names of images beside it count.
-export const taskImages = (images) => (Array.isArray(images) ? images.filter((n) => typeof n === "string" && !/[/\x00-\x1f]/.test(n) && n !== ".." && isImage(n)) : []);
+// The image names of a task file. An agent writes that file too, so only names
+// of that task's own images count.
+export const taskImages = (images, id) => (Array.isArray(images) ? images.filter((n) => typeof n === "string" && isTaskImage(n, id)) : []);
 
 // The agents chosen for a task, coordinator first: [{ agent, roles }], `roles`
 // naming who does what. A task without choices was made by an agent itself:
@@ -324,13 +326,15 @@ export function taskAgents(task, app) {
   return found.length || !Object.hasOwn(AGENTS, own ?? "") ? found : [{ agent: own, roles: ["Coordinator"] }];
 }
 
-export const checkpointFile = (file) => file.replace(/\.json$/, ".md");
+// `flat`: a task from before tasks had folders keeps its files beside its record.
+export const checkpointFile = (file, flat = false) => file.replace(/\.json$/, flat ? ".md" : "/checkpoint.md");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere }) {
-  const checkpoint = checkpointFile(file);
-  const attached = taskImages(images);
-  const perWorker = checkpoint.replace(/\.md$/, ".<worker>.md");
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere, flat = false }) {
+  const checkpoint = checkpointFile(file, flat);
+  const base = file.replace(/\.json$/, "");
+  const attached = taskImages(images, base.slice(base.lastIndexOf("/") + 1));
+  const perWorker = `${base}${flat ? "." : "/"}<worker>.md`;
   const role = (label, choice, fallback) => [
     `${label} command: ${workerCommand(choice)}`,
     ...(fallback ? [`${label} fallback: ${workerCommand(fallback)}`] : []),
@@ -352,6 +356,7 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     `Task file: ${file}`,
     'Keep the task file current. Change only "state", "note", "options", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, or "done" when the task is finished. "note" says in one or two sentences what you need or what the result is. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
     `Checkpoint file: ${checkpoint}`,
+    ...(flat ? [] : [`Worker briefs: ${base}/brief-<worker>.md`]),
     `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, start a new one from its checkpoint. Ask the user before you switch it to a fallback command.`,
     "",
     "Task:",
@@ -362,4 +367,123 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
       ...attached.map((name) => `- ${file.slice(0, file.lastIndexOf("/"))}/${name}`),
     ] : []),
   ].join("\n");
+}
+
+// Task files in the tasks folder. `io`: exec and read, as in sync.js.
+// Task files, worker files beside them or one folder deep, and the same in an
+// archive month. `archive` is no task id, in any case: macOS and Windows ignore it.
+export const TASK = /^tasks\/(?:archive\/\d{4}-(?:0[1-9]|1[0-2])\/)?(?![Aa][Rr][Cc][Hh][Ii][Vv][Ee][./])[\w-]+(?:\.json|(?:\.[\w.-]+)?\.md|\/[\w-][\w.-]*\.md)$/;
+export const ARCHIVED = /^tasks\/archive\/[\d-]+\//;
+export const unarchived = (path) => path.replace(ARCHIVED, "tasks/");
+export const recordOf = (path) => path.replace(/^(tasks\/(?:archive\/[\d-]+\/)?[^./]+)[./].*$/, "$1.json");
+// That task's record, files, images, and folder. Another id can start with the same text, as 1.x does with 1.
+export function belongsTo(path, record, ids = []) {
+  if (path === record) return true;
+  const cut = record.lastIndexOf("/");
+  const dir = record.slice(0, cut + 1);
+  const id = record.slice(cut + 1, -5);
+  if (!path.startsWith(dir)) return false;
+  const name = path.slice(dir.length);
+  if (name === id || name.startsWith(`${id}/`)) return true;
+  if (name.includes("/")) return false;
+  if (ids.some((other) => other.startsWith(`${id}.`) && name.startsWith(`${other}.`))) return false;
+  return (TASK.test(path) && recordOf(path) === record) || isTaskImage(name, id);
+}
+// Archived task files by the path their record had before.
+export const archivedRecords = (paths) => new Map([...paths].filter((p) => TASK.test(p) && ARCHIVED.test(p) && p.endsWith(".json")).map((p) => [unarchived(p), p]));
+// Where a task file goes when its record is moved to `archived`.
+export const beside = (path, archived) => path.replace("tasks/", archived.slice(0, archived.lastIndexOf("/") + 1));
+// Every file in the tasks folder, as "tasks/…". Linked folders are not entered.
+export async function taskFiles(io, folder) {
+  const r = await io.exec("sh", ["-c", 'cd "$1/tasks" && find . -mindepth 1 -maxdepth 4 \\( -type f -print \\) -o \\( -type l -exec test -f {} \\; -print \\)', "sh", folder]);
+  if (r.code) throw new Error(r.stderr.trim().split("\n").at(-1) || "The tasks folder can't be read");
+  return r.stdout.split("\n").filter(Boolean).map((p) => `tasks/${p.slice(2)}`);
+}
+
+// Whether a task file, or a folder on the way to it, is a link.
+export async function isLinked(io, folder, path) {
+  const parts = path.split("/");
+  for (let n = 2; n <= parts.length; n++) if (!(await io.exec("test", ["-L", `${folder}/${parts.slice(0, n).join("/")}`])).code) return true;
+  return false;
+}
+
+// One lock for sync and, with sync on, for the archive move. A lock this old was left by a crash.
+export const syncLock = (dir) => `${dir}/task-center.lock`;
+export async function takeLock(io, lock) {
+  await io.exec("find", [lock, "-maxdepth", "0", "-mmin", "+10", "-exec", "rmdir", "{}", ";"]);
+  return !(await io.exec("mkdir", [lock])).code;
+}
+
+// The monthly archive
+
+const DAY = 86400000;
+export const ARCHIVE_DAYS = 30;
+
+// The archive month of a task finished long enough ago, or null.
+export function archiveMonth(task, now) {
+  const at = typeof task.finished === "string" ? Date.parse(task.finished) : NaN;
+  return task.state === "done" && now - at > ARCHIVE_DAYS * DAY ? new Date(at).toISOString().slice(0, 7) : null;
+}
+
+// Moves one task. The record goes last, so that an interrupted move is finished
+// the next time. False when something is in the way.
+async function moveTask(io, folder, record, month, files, ids) {
+  const id = record.slice(6, -5);
+  const to = `tasks/archive/${month}/${id}.json`;
+  if (!TASK.test(to) || files.some((p) => ARCHIVED.test(p) && unarchived(p) === record)) return false;
+  const items = files.filter((p) => p !== record && belongsTo(p, record, ids) && !p.slice(6).includes("/"));
+  if (!(await io.exec("test", ["-d", `${folder}/tasks/${id}`])).code) items.push(`tasks/${id}`);
+  const pairs = [];
+  for (const from of [...items, record]) {
+    const target = beside(from, to);
+    if (await isLinked(io, folder, from) || await isLinked(io, folder, target) || !(await io.exec("test", ["-e", `${folder}/${target}`])).code) return false;
+    pairs.push(`${folder}/${from}`, `${folder}/${target}`);
+  }
+  const script = 'mkdir -p "$1" || exit 1; shift; while [ $# -gt 0 ]; do [ ! -e "$2" ] && [ ! -L "$2" ] && mv -n "$1" "$2" && [ ! -e "$1" ] || exit 1; shift 2; done';
+  return !(await io.exec("sh", ["-c", script, "sh", `${folder}/tasks/archive/${month}`, ...pairs])).code;
+}
+
+// Archives the old completed tasks of this computer, at most once a day. `state`:
+// a path for this folder's lock and date. `sync`, when sync is on, resolves to
+// true once synced. Resolves to true when a task moved.
+export async function archiveTasks(io, { folder, state, me, isLive, sync, dir, now = Date.now() }) {
+  const lock = `${state}.lock`;
+  const stamp = `${state}.done`;
+  await io.exec("mkdir", ["-p", state.slice(0, state.lastIndexOf("/"))]);
+  // The window, panel, and button load together: one of them archives.
+  if (!(await takeLock(io, lock))) return false;
+  try {
+    if ((await io.exec("find", [stamp, "-mmin", "-1440"])).stdout.trim()) return false;
+    if (sync && !(await sync())) return false;
+    // With sync on, move only while sync cannot run, then sync.
+    const held = dir ? syncLock(dir) : null;
+    if (held) {
+      await io.exec("mkdir", ["-p", dir]);
+      if (!(await takeLock(io, held))) return false;
+    }
+    let moved = false;
+    try {
+      const files = await taskFiles(io, folder);
+      const records = files.filter((p) => /^tasks\/[^/]+\.json$/.test(p));
+      const ids = records.map((p) => p.slice(6, -5));
+      for (const record of records.filter((p) => TASK.test(p))) {
+        let task;
+        try {
+          task = JSON.parse(await io.read(`${folder}/${record}`));
+        } catch {
+          continue;
+        }
+        const month = typeof task?.title === "string" ? archiveMonth(task, now) : null;
+        if (!month || (task.machine && task.machine.id !== me) || isLive(task)) continue;
+        if (await moveTask(io, folder, record, month, files, ids)) moved = true;
+      }
+    } finally {
+      if (held) await io.exec("rmdir", [held]);
+    }
+    if (moved && sync) await sync();
+    await io.exec("touch", [stamp]);
+    return moved;
+  } finally {
+    await io.exec("rmdir", [lock]);
+  }
 }

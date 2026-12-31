@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage } from "./core.js";
+import { MAX_IMAGES, AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -161,6 +161,7 @@ export default class TaskCenter extends View {
       await this.loadTasks();
       cx.notify();
       this.follow(cx);
+      await this.archive(cx);
     });
   }
 
@@ -201,6 +202,7 @@ export default class TaskCenter extends View {
     if (made.code) throw new Error(made.stderr.trim());
     await this.loadTasks();
     this.follow(cx);
+    cx.spawn((cx) => this.archive(cx));
     // A docked panel must not take the keyboard when Herdr starts.
     if (!this.isPanel && this.page === "new") this.task.focus();
   }
@@ -227,9 +229,55 @@ export default class TaskCenter extends View {
     if (!registry.projects[this.project]) this.setProject(Object.keys(registry.projects)[0] ?? null);
   }
 
+  // Moves tasks completed long ago out of the way.
+  async archive(cx) {
+    // `herdr-app check` runs this code too.
+    if (checking()) return;
+    const { folder } = this;
+    const s = this.syncOn();
+    // The sync that runs at load, or another copy, can hold the sync for a while.
+    const synced = async () => {
+      for (let i = 0; i < 60 && this.folder === folder; i++) {
+        // A failure shows under Settings from the regular sync; the next load tries again.
+        try {
+          if (await this.runSync(s.repo)) return true;
+        } catch {
+          return false;
+        }
+        await cx.sleep(1000);
+      }
+      return false;
+    };
+    // `terminals()` may still be empty when the mod loads.
+    let live;
+    try {
+      const listed = await hc(["ls", "--json"]);
+      if (listed.code) return;
+      live = new Set(JSON.parse(listed.stdout).terminals.filter((t) => t.state === "live").map((t) => t.address));
+    } catch {
+      return;
+    }
+    try {
+      const moved = await archiveTasks({ exec, read: readTextFile }, {
+        folder,
+        state: `${home()}/.local/state/task-center/archive/${folder.replace(/[^\w-]+/g, "-")}`,
+        me: shared(MACHINE)?.id,
+        isLive: (task) => Boolean(task.terminal && live.has(task.terminal)),
+        sync: s && synced,
+        dir: s && `${home()}/.local/state/task-center/${folder.replace(/[^\w-]+/g, "-")}--${s.repo.replace(/[^\w-]+/g, "-")}`,
+      });
+      if (!moved || this.folder !== folder) return;
+      await this.loadTasks();
+    } catch (e) {
+      this.error = `Old tasks were not archived: ${e?.message ?? e}`;
+    }
+    cx.notify();
+  }
+
   async loadTasks() {
-    const r = await exec("sh", ["-c", 'for f in "$1"/*.json; do [ -f "$f" ] || continue; printf "\\036%s\\n" "$f"; cat "$f"; done; true', "sh", this.tasksDir()]);
+    const r = await exec("sh", ["-c", '[ -d "$1/archive" ] && echo archive; for f in "$1"/*.json; do [ -f "$f" ] || continue; printf "\\036%s\\n" "$f"; cat "$f"; done; true', "sh", this.tasksDir()]);
     this.tasks = parseTasks(r.stdout);
+    this.hasArchive = r.stdout.startsWith("archive\n");
     // An answer that was prepared for another question must not come back for a later one.
     const asks = (id, asked) => this.tasks.some((task) => task.id === id && question(task) === asked);
     for (const [id, { asked }] of Object.entries(this.choice)) if (!asks(id, asked)) delete this.choice[id];
@@ -837,6 +885,9 @@ export default class TaskCenter extends View {
         this.starting = file;
         const copies = [];
         let record;
+        const folder = file.replace(/\.json$/, "");
+        const made = await exec("mkdir", [folder]);
+        if (made.code) throw new Error(`The task can't be saved in the tasks folder: ${made.stderr.trim()}`);
         try {
           const images = await this.keepImages(id, draft, copies);
           // What it takes to start the task again later.
@@ -846,6 +897,7 @@ export default class TaskCenter extends View {
           });
         } catch (e) {
           if (copies.length) await exec("rm", ["-f", ...copies]);
+          await exec("rmdir", [folder]);
           throw e;
         }
         if (this.task.value() === text) this.task.set_value("");
@@ -860,12 +912,15 @@ export default class TaskCenter extends View {
 
   // Opens a tab with the coordinator and records its terminal in the task file.
   async launchCoordinator({ title, project, task, images, workers, roles, file, elsewhere }, resumed, cx) {
+    // A task from before tasks had folders goes on with its flat checkpoint.
+    const flat = resumed && !(await exec("test", ["-f", checkpointFile(file, true)])).code;
+    if (resumed && !flat) await exec("mkdir", ["-p", file.replace(/\.json$/, "")]);
     const before = new Set(terminals().map((t) => t.address));
     const name = tabName({ project, title });
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, images, project, workers, file, resumed, elsewhere, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
+      ...launch(roles.coordinator, message({ ...roles, task, images, project, workers, file, resumed, elsewhere, flat, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
     });
     this.page = "running";
     await this.loadTasks();
@@ -1340,8 +1395,11 @@ export default class TaskCenter extends View {
   tasksPage(t, placed) {
     const list = placed.filter((p) => p.page === this.page);
     if (this.page === "done") list.sort((a, b) => byFinished(a.task, b.task));
+    const older = this.page === "done" && this.hasArchive ? [h_flex().id("tc-archive").flex_none().px(4).text_size(11.5).text_color(t.accent).cursor_pointer()
+      .on_click((_e, cx) => this.openFolder(`${this.tasksDir()}/archive`, cx))
+      .child(div().min_w(0).truncate().child("Open the archive folder"))] : [];
     if (!list.length) return [v_flex().py(56).gap(10).items_center().text_size(12.5).text_color(t.dim)
-      .child(PAGES.find(([p]) => p === this.page)[2]().size(26)).child(EMPTY[this.page])];
+      .child(PAGES.find(([p]) => p === this.page)[2]().size(26)).child(EMPTY[this.page]), ...older];
     if (this.page !== "done") return list.map((p) => this.taskCard(t, p));
     return [this.card(t, list.map(({ task, label, live }) => {
       const when = timeLabel(task.finished) || label;
@@ -1360,7 +1418,7 @@ export default class TaskCenter extends View {
         ...(compact ? [] : [h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(when)]),
         ...(live ? [this.openButton(t, task)] : []),
       ]);
-    }))];
+    })), ...older];
   }
 
   resumeForm(t, form) {
