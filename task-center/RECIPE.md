@@ -7,7 +7,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 ## What you see
 
 - A 720 × 500 window. The 176 px sidebar has a red 12 px close dot, then New Task, Needs Approval, Running, Completed, and Projects. Needs Approval and Running show a count when it is not zero. The selected page has the accent color.
-- **New Task:** a text field; a card with Project and Max workers; a card with Coordinator, Developer, and Reviewer, each with agent, model, and effort; a Start button.
+- **New Task:** a text field; a card with Project and Max workers; a card with Coordinator, Developer, Tester, and Reviewer, each with agent, model, and effort; a Start button.
 - **Needs Approval, Running, Completed:** a card with one row per task: title, project and note, a colored status dot, and buttons. Completed tasks show when they finished, newest first.
 - **Projects:** a card of projects with path and worker limit, private ones marked "Private"; Add Project and Add Private Project; the coordinator folder.
 

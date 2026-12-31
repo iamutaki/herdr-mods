@@ -36,7 +36,7 @@ const example = readFileSync(new URL("../../example/projects.yaml", import.meta.
 test("reads the example projects.yaml, with usable defaults", () => {
   const y = parseYamlMaps(example);
   for (const p of Object.values(y.projects)) assert.ok(p.path);
-  for (const role of ["coordinator", "developer", "reviewer"]) {
+  for (const role of ["coordinator", "developer", "tester", "reviewer"]) {
     const d = y.defaults[role];
     assert.ok(AGENTS[d.agent].efforts.includes(d.effort), role);
   }
@@ -102,9 +102,9 @@ test("places tasks by file state and live terminal", () => {
 
 test("writes the coordinator's first message", () => {
   const c = { agent: "claude", model: "sonnet", effort: "medium" };
-  const m = message({ task: " Fix it\nnow ", project: "shop", developer: c, reviewer: { ...c, model: "opus" }, workers: 2, file: "/t/1.json" });
-  assert.match(m, /^Project: shop\nDeveloper command: claude --model sonnet --effort medium\nReviewer command: claude --model opus --effort medium\nMax parallel workers: 2\nTask file: \/t\/1\.json\n/);
+  const m = message({ task: " Fix it\nnow ", project: "shop", developer: c, tester: { ...c, model: "haiku" }, reviewer: { ...c, model: "opus" }, workers: 2, file: "/t/1.json" });
+  assert.match(m, /^Project: shop\nDeveloper command: claude --model sonnet --effort medium\nTester command: claude --model haiku --effort medium\nReviewer command: claude --model opus --effort medium\nMax parallel workers: 2\nTask file: \/t\/1\.json\n/);
   assert.ok(!m.includes("private"));
-  assert.match(message({ task: "x", project: "s", isPrivate: true, developer: c, reviewer: c, workers: 1, file: "/f" }), /This project is private/);
+  assert.match(message({ task: "x", project: "s", isPrivate: true, developer: c, tester: c, reviewer: c, workers: 1, file: "/f" }), /This project is private/);
   assert.ok(m.endsWith("\n\nTask:\nFix it\nnow"));
 });

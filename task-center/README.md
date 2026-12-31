@@ -4,7 +4,7 @@ Start coding tasks with the agent, model, and effort you choose, see which ones 
 
 ![Task Center](preview.png)
 
-A **coordinator** agent receives your task. It starts **developer** and **reviewer** agents with the commands you picked. How it works is up to the `AGENTS.md` in your coordinator folder.
+A **coordinator** agent receives your task. It starts **developer**, **tester**, and **reviewer** agents with the commands you picked. How it works is up to the `AGENTS.md` in your coordinator folder.
 
 ## Set up
 

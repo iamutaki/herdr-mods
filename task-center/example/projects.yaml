@@ -9,6 +9,10 @@ defaults:
     agent: claude
     model: sonnet
     effort: medium
+  tester:
+    agent: claude
+    model: sonnet
+    effort: medium
   reviewer:
     agent: claude
     model: opus

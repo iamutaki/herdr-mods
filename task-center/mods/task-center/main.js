@@ -13,7 +13,7 @@ import { AGENTS, addProject, argv, byFinished, mergeMaps, message, parseModels, 
 
 const FOLDER = "task-center.folder";
 const icon = (name) => svg(`mods/task-center/${name}.svg`);
-const ROLES = [["coordinator", "Coordinator"], ["developer", "Developer"], ["reviewer", "Reviewer"]];
+const ROLES = [["coordinator", "Coordinator"], ["developer", "Developer"], ["tester", "Tester"], ["reviewer", "Reviewer"]];
 const PAGES = [["new", "New Task"], ["approval", "Needs Approval"], ["running", "Running"], ["done", "Completed"], ["projects", "Projects"]];
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
@@ -236,7 +236,7 @@ export default class TaskCenter extends View {
           name,
           folder: this.folder,
           argv: argv(this.roles.coordinator),
-          task: message({ task, project: this.project, isPrivate: this.privates.includes(this.project), developer: this.roles.developer, reviewer: this.roles.reviewer, workers: this.workers, file }),
+          task: message({ task, project: this.project, isPrivate: this.privates.includes(this.project), developer: this.roles.developer, tester: this.roles.tester, reviewer: this.roles.reviewer, workers: this.workers, file }),
         });
         this.task.set_value("");
         this.page = "running";

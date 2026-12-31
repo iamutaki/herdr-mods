@@ -127,11 +127,12 @@ export function placeTask(task, terminal) {
   return { page: "running", label: terminal.status === "working" ? "Working" : "Idle" };
 }
 
-export function message({ task, project, isPrivate, developer, reviewer, workers, file }) {
+export function message({ task, project, isPrivate, developer, tester, reviewer, workers, file }) {
   return [
     `Project: ${project}`,
     ...(isPrivate ? ["This project is private: it is defined in projects.local.yaml. Never put its name, path, or details in another repository, issue, or pull request."] : []),
     `Developer command: ${command(developer)}`,
+    `Tester command: ${command(tester)}`,
     `Reviewer command: ${command(reviewer)}`,
     `Max parallel workers: ${workers}`,
     `Task file: ${file}`,
