@@ -2,7 +2,8 @@
 // codex-usage.sh), and the recent use of agents that report no limits.
 
 const WINDOWS = [["five_hour", "5-hour"], ["seven_day", "Weekly"]];
-const SCRIPT = "task-center/claude-usage.sh";
+// Exactly what setUsage writes. A command that does more is the person's own.
+const OURS = /^sh '(?:[^']|'\\'')*\/task-center\/claude-usage\.sh'$/;
 
 const parseReports = (text) => text.split("\n").flatMap((line) => {
   try {
@@ -97,7 +98,7 @@ const settingsOf = (text) => {
 // "on", "off", or "other" when Claude Code already has another status line.
 export function usageState(text) {
   const line = settingsOf(text).statusLine;
-  return !line ? "off" : line.command?.includes(SCRIPT) ? "on" : "other";
+  return !line ? "off" : OURS.test(line.command) ? "on" : "other";
 }
 
 // Claude Code's settings with the status line added or removed.

@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath } from "./core.js";
+import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, question, replied } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -86,7 +86,7 @@ export default class TaskCenter extends View {
     this.filter.on("change", (_e, cx) => cx.notify());
     this.filter.on("submit", (_e, cx) => this.pickFirst(cx));
     this.draft = null; // the project being added
-    this.choice = {}; // task id -> the option selected
+    this.choice = {}; // task id -> { option, asked }: the option selected, and the question it answers
     this.replyTo = null; // the id of the task being answered
     this.resuming = null; // the id of the task being resumed; its choice is this.roles.resume
     this.drag = null; // where a drag of the task text's lower edge began
@@ -713,11 +713,27 @@ export default class TaskCenter extends View {
   }
 
   // Sends the person's answer to the agent, once, and moves the task on.
+  // The option selected for what the task asks now.
+  chosenOption(task) {
+    const choice = this.choice[task.id];
+    return choice?.asked === question(task) ? choice.option : undefined;
+  }
+
+  // `task` as it was shown: the answer is not sent when the file asks something else by now.
   answer(task, text, note, cx) {
     if (this.answering) return;
     this.answering = true;
     this.attempt(cx, async () => {
       try {
+        const file = await readTextFile(task.file);
+        let now = null;
+        try {
+          now = JSON.parse(file);
+        } catch {}
+        if (!now || question(now) !== question(task) || now.terminal !== task.terminal) {
+          await this.loadTasks();
+          throw new Error(`"${task.title}" changed before your answer was sent. Read it again, then answer.`);
+        }
         const r = await hc(["send", task.terminal, text]);
         if (r.code) throw new Error(`The answer was not sent: ${(r.stderr || r.stdout).trim()}`);
         this.replyTo = null;
@@ -741,7 +757,7 @@ export default class TaskCenter extends View {
   sendReply(cx) {
     const task = this.tasks.find((t) => t.id === this.replyTo);
     const text = this.reply.value().trim();
-    if (task && text) this.answer(task, text, "Answered, continuing", cx);
+    if (task && text) this.answer(task, replied(task, text), "Answered, continuing", cx);
   }
 
   close() {
@@ -999,7 +1015,7 @@ export default class TaskCenter extends View {
     const canResume = !task.broken && label !== "Working" && Boolean(this.registry);
     const replying = canReply && this.replyTo === task.id;
     const free = !this.answering;
-    const choice = this.choice[task.id];
+    const choice = this.chosenOption(task);
     const choosing = canReply && task.options.length > 0;
     const detail = task.note || (canReply ? "The agent is waiting for you. Open it to see why." : label);
     return this.card(t, [
@@ -1015,7 +1031,7 @@ export default class TaskCenter extends View {
       ...(choosing ? [v_flex().p(5).gap(1).children(task.options.map((option, i) =>
         h_flex().id(`tc-option-${task.id}-${i}`).px(7).py(6).gap(8).items_center().rounded(6).text_size(12.5).cursor_pointer()
           .hover((s) => s.bg(t.hover)).when(choice === option, (el) => el.bg(t.selected))
-          .on_click((_e, cx) => { this.choice[task.id] = option; cx.notify(); })
+          .on_click((_e, cx) => { this.choice[task.id] = { option, asked: question(task) }; cx.notify(); })
           .child(div().size(14).flex_none().flex().items_center().justify_center().rounded(7).border_1().border_color(choice === option ? t.accent : t.input)
             .when(choice === option, (el) => el.child(div().size(7).rounded(4).bg(t.accent))))
           .child(div().flex_1().min_w(0).child(option))))] : []),
