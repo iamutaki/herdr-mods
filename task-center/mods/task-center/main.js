@@ -230,7 +230,12 @@ export default class TaskCenter extends View {
     // The sync that runs at load, or another copy, can hold the sync for a while.
     const synced = async () => {
       for (let i = 0; i < 60 && this.folder === folder; i++) {
-        if (await this.runSync(s.repo)) return true;
+        // A failure shows under Settings from the regular sync; the next load tries again.
+        try {
+          if (await this.runSync(s.repo)) return true;
+        } catch {
+          return false;
+        }
         await cx.sleep(1000);
       }
       return false;

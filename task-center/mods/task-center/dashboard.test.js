@@ -968,3 +968,14 @@ test("loading archives old completed tasks, and Completed opens the archive", as
   }
 });
 
+test("a failed sync leaves old tasks in place, without an error", async () => {
+  const v = await boot();
+  writeFileSync(`${G.home}/bin/git`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  writeFileSync(`${G.home}/coord/tasks/1-a.json`, JSON.stringify(task("done", 1, { finished: "2020-03-05T00:00:00Z" })));
+  rmSync(`${G.home}/.local/state/task-center/archive`, { recursive: true, force: true });
+  Object.assign(G.shared, { "task-center.sync": { folder: `${G.home}/coord`, repo: "me/tasks" }, "task-center.machine": { id: "a", name: "a" } });
+  await v.archive(cx);
+  await idle();
+  assert.deepEqual([v.error, existsSync(`${G.home}/coord/tasks/1-a.json`)], [null, true]);
+});
+
