@@ -4,7 +4,7 @@
 out=$1
 mkdir -p "$(dirname "$out")" || exit 1
 if command -v osascript >/dev/null; then
-  osascript - "$out" 2>/dev/null <<'SCRIPT'
+  osascript - "$out" 2>/dev/null <<'SCRIPT' || rm -f "$out"
 on run argv
   try
     return POSIX path of (the clipboard as «class furl»)
@@ -18,7 +18,12 @@ on run argv
 end run
 SCRIPT
 else
-  { wl-paste --type image/png || xclip -selection clipboard -t image/png -o; } > "$out" 2>/dev/null
-  if [ -s "$out" ]; then printf '%s\n' "$out"; else rm -f "$out"; fi
+  # Each tool writes the file anew, and only a whole image is kept.
+  if { wl-paste --type image/png > "$out" 2>/dev/null && [ -s "$out" ]; } ||
+    { xclip -selection clipboard -t image/png -o > "$out" 2>/dev/null && [ -s "$out" ]; }; then
+    printf '%s\n' "$out"
+  else
+    rm -f "$out"
+  fi
 fi
 exit 0
