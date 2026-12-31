@@ -522,3 +522,41 @@ test("at the narrowest width, icons and Settings buttons get their own lines", a
   assert.match(body(v), /Coordinator folder\|.*coord\|Open\|Change…/);
   assert.equal(walk(byId(v, "tc-body")).find((n) => n.kids.some((k) => k.a?.id === "tc-folder")).a.flex_wrap, true);
 });
+
+test("a paste that fails while Start waits for it stops the start", async () => {
+  const v = await withImage();
+  mkdirSync(`${G.home}/apphome/mods/task-center`, { recursive: true });
+  writeFileSync(`${G.home}/apphome/mods/task-center/paste-image.sh`, `n=0; while [ ! -f "$HOME/go" ] && [ $n -lt 300 ]; do sleep 0.02; n=$((n+1)); done\n`);
+  v.task.on_.paste_other({}, cx);
+  byId(v, "tc-start").a.on_click({}, cx);
+  writeFileSync(`${G.home}/go`, "");
+  await idle();
+  assert.match(v.error, /no image that can be read/);
+  assert.deepEqual([taskFiles(), v.images.length, v.task.value()], [[], 1, "x"]);
+});
+
+test("a paste that failed earlier does not block a later Start", async () => {
+  const v = await newTask();
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  v.task.on_.paste_other({}, cx); // there is no script to run
+  await idle();
+  assert.ok(v.error);
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  assert.equal(taskFiles().length, 1);
+});
+
+test("a paste script that is stopped leaves no file", async () => {
+  const v = await newTask();
+  G.execRejects = (bin, args) => {
+    if (!args[0]?.endsWith("paste-image.sh")) return false;
+    mkdirSync(pastedDir(), { recursive: true });
+    writeFileSync(args[1], "partial");
+    return true;
+  };
+  v.task.on_.paste_other({}, cx);
+  await idle();
+  G.execRejects = null;
+  assert.match(v.error, /timed out/);
+  assert.deepEqual(readdirSync(pastedDir()), []);
+});

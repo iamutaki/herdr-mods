@@ -4,7 +4,7 @@ export const G = { shared: {}, props: {}, layout: null, terminals: [], runs: [],
 export const appHome = () => `${G.home}/apphome`, home = () => G.home, props = () => G.props, layout = () => G.layout;
 export const checking = () => false, closeOverlay = (o) => G.runs.push(["closeOverlay", o]);
 export const busy = { n: 0 };
-export const exec = (bin, args) => new Promise((ok) => (busy.n++, execFile(bin, args, { env: { PATH: `${G.home}/bin:/usr/bin:/bin`, HOME: G.home } }, (e, stdout, stderr) => { busy.n--; ok({ code: e ? e.code : 0, stdout, stderr }); })));
+export const exec = (bin, args) => G.execRejects?.(bin, args) ? Promise.reject(new Error("timed out")) : new Promise((ok) => (busy.n++, execFile(bin, args, { env: { PATH: `${G.home}/bin:/usr/bin:/bin`, HOME: G.home } }, (e, stdout, stderr) => { busy.n--; ok({ code: e ? e.code : 0, stdout, stderr }); })));
 export const hc = async (a) => (G.runs.push(["hc", a]), { code: 0, stdout: "", stderr: "" });
 export const pickFiles = async () => G.files, pickFolder = async () => G.pick, settings = () => ({ zoom: 1 }), focused = () => null;
 export const readTextFile = async (f) => (existsSync(f) ? readFileSync(f, "utf8") : null);

@@ -99,7 +99,7 @@ export default class TaskCenter extends View {
     this.task.on("change", (_e, cx) => cx.notify());
     this.task.on("paste_other", (_e, cx) => this.pasteImage(cx));
     this.images = []; // of the new task: { path, pasted }, pasted ones being files of ours
-    this.pasting = Promise.resolve(); // settles when no paste is running
+    this.pasting = new Set(); // the pastes still running
     this.dropOldPastes(cx);
     this.filter = InputState.new({ placeholder: "Search" });
     this.filter.on("change", (_e, cx) => cx.notify());
@@ -715,7 +715,11 @@ export default class TaskCenter extends View {
   // The text area reports a paste without text: an image, or a copied file.
   pasteImage(cx) {
     const out = `${this.pastedDir()}/${Date.now()}.png`;
-    const pasted = exec("sh", [`${appHome()}/mods/task-center/paste-image.sh`, out]).then(async ({ stdout }) => {
+    const pasted = exec("sh", [`${appHome()}/mods/task-center/paste-image.sh`, out]).catch(async (e) => {
+      // The script did not get to clean up.
+      await exec("rm", ["-f", out]).catch(() => {});
+      throw e;
+    }).then(async ({ stdout }) => {
       const path = stdout.trim();
       if (!path) throw new Error("The clipboard has no image that can be read.");
       try {
@@ -725,7 +729,9 @@ export default class TaskCenter extends View {
         if (path === out && !this.images.some((i) => i.path === out)) await exec("rm", ["-f", out]);
       }
     });
-    this.pasting = Promise.allSettled([this.pasting, pasted]);
+    this.pasting.add(pasted);
+    const settled = () => this.pasting.delete(pasted);
+    pasted.then(settled, settled);
     this.attempt(cx, () => pasted);
   }
 
@@ -757,11 +763,13 @@ export default class TaskCenter extends View {
     this.starting = true;
     // What the page says now: it can change while the task is being saved.
     const text = this.task.value();
-    const { project, workers, pasting } = this;
+    const { project, workers } = this;
+    const pasting = [...this.pasting];
     const roles = Object.fromEntries(ROLES.map(([role]) => [role, { ...this.roles[role] }]));
     this.attempt(cx, async (cx) => {
       try {
-        await pasting;
+        // A failed one stops the start: the task would lack that image.
+        await Promise.all(pasting);
         const draft = [...this.images];
         await this.requireIgnored("tasks/");
         const now = new Date();
