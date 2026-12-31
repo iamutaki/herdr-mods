@@ -2,13 +2,13 @@
 
 Start coding tasks with the agent, model, and effort you choose, see which ones need you, and manage your projects from one small window.
 
-![Task Center](preview.png)
+![Dashboard](screenshots/dashboard.png)
 
 A **coordinator** agent receives your task. It starts **developer**, **tester**, and **reviewer** agents with the commands you picked. How it works is up to the `AGENTS.md` in your coordinator folder.
 
 ## Set up
 
-1. Install the mod (see the [main README](../README.md)).
+1. Install the mod. The [main README](../README.md) shows how, and how to use each page.
 2. Create a coordinator folder: copy [`example/`](example/), including `.gitignore`, and put your own projects in `projects.yaml`.
 3. In Herdr, press `Cmd+Shift+P`, open **Task Center**, and choose that folder under **Projects**.
 
@@ -27,10 +27,12 @@ Then add this to `~/.config/herdr-app/layouts/my-layout.json`, in the `sidebar` 
   "content": { "mod": "task-center", "props": { "part": "button" } } }
 ```
 
-And this in the `sheet` children, after `panel`:
+And replace the `sheet` children, `main` and `panel`, with these two. The first holds the old ones unchanged, so that dragging the line beside Task Center resizes Task Center:
 
 ```json
-{ "id": "task-center", "type": "block", "size": { "px": 380 }, "min": 320, "max": 760,
+{ "id": "sheet-main", "type": "row", "divider": { "width": 1, "color": "border" },
+  "children": [ "…main…", "…panel…" ] },
+{ "id": "task-center", "type": "block", "size": { "px": 540 }, "min": 480, "max": 900,
   "content": { "mod": "task-center", "props": { "part": "panel" } } }
 ```
 
@@ -39,6 +41,53 @@ Without the panel, the button opens Task Center as a window.
 ## Add a project
 
 **Projects → Add Project…** asks for a folder, then for the repository type: **Single repository** or **With submodules**. The type is filled in from the folder, and you can change it.
+
+## Default agents for a project
+
+Choose a project in **New Task** and its agents, models, and efforts are filled in. To change them for good, pick others and press **Save as Project Default**. They are saved with the project, in `projects.yaml` or, for a private project, `projects.local.yaml`:
+
+```yaml
+projects:
+  website:
+    path: ~/Code/website
+    defaults:
+      developer:
+        agent: opencode
+```
+
+Roles a project does not set use the general `defaults`.
+
+## When an agent stops early
+
+Agents run out of context or usage, or crash. The coordinator is asked to keep a checkpoint next to the task file, `tasks/<id>.md`, so another agent can continue.
+
+Open the task and choose **Resume…**, then an agent, model, and effort. **Use Fallback** fills in the `fallback` of the coordinator role from `projects.yaml`. If the old agent is still open, it and its workers are stopped first. Work done after the last checkpoint can be lost, except what is saved in the worktree.
+
+Another agent can mean other costs and another company reading your code, so Task Center never switches by itself.
+
+## Plan limits
+
+**Usage** shows how much of your 5-hour and weekly limits is used, and the time until they reset. Point at a limit for the exact time and the last update. The dashboard shows them in one line, under a chart of the tasks completed in the last 7 days. Press **Turn On** once: it adds a [status line](https://code.claude.com/docs/en/statusline) to Claude Code's `settings.json`, which shows the limits in Claude Code and saves them in `~/.local/state/task-center/usage/`. **Turn Off** removes it.
+
+- The numbers come from Claude Code itself, after each answer. Task Center does not read your sign-in and makes no requests for them. Use on other devices shows after the next answer here.
+- Changes are also kept for about three months in the same folder, `history-claude-<month>.jsonl`: only the time and the limits, on this computer. A later version can draw a chart from them.
+- Only Claude subscriptions report limits, not API keys.
+- If you already have another status line, Task Center leaves it alone and can't show the limits.
+
+**Codex** needs no setup. Its 5-hour and weekly limits are read from the session files of the last 8 days in `~/.codex`: only those numbers, not your conversations. If you use several accounts, each has its own line, last used first. Codex saves the plan but not the account name, so two accounts on the same plan look alike; point at a line to see when it was last used.
+
+**OpenCode** and **Hermes** don't report limits here, so Usage shows their sessions and tokens of the last 7 days, from `opencode stats` and `hermes insights`.
+
+## Sync between computers
+
+Off unless you turn it on. You need the [GitHub CLI](https://cli.github.com), signed in, and an empty private repository. On each computer, open **Projects → Sync → Set Up…** and enter the same `owner/repository`.
+
+- **What is sent:** `tasks/` with its checkpoints, and the names and settings of your private projects, without their folders. This includes your task texts and agent notes. It is pushed automatically after each change until you press **Turn Off**, and stays in that repository's history.
+- **Private only:** before every push, Task Center asks GitHub whether the repository is private, and sends nothing if it is not.
+- **One computer per task:** the others show the task and where it runs. To move it, stop its agent, push its branch, then press **Resume…** on the other computer. Sync does not send code or open terminals.
+- **Folders stay on each computer.** `projects.local.yaml` is never sent. A project from another computer appears under **Projects** with **Choose Folder…**; choose where it is on this one.
+- **Projects are only added.** Later changes to a project's settings stay on that computer.
+- Deleting a task file deletes it on that computer only.
 
 ## Private projects
 
@@ -49,14 +98,17 @@ This does not remove a project that was already committed: it stays in the Git h
 ## Good to know
 
 - Agents: Claude Code, Cursor, Gemini, Hermes, and OpenCode. Only installed ones are offered. Starting a coordinator has been tested with Claude Code, Hermes, and OpenCode.
+- Task files are named by UTC time and the first words of the task, such as `20260102030405006-fix-the-empty-cart.json`.
 - Task status comes from two places: the live terminal, and the `tasks/*.json` file the coordinator is asked to keep current.
-- The mod runs programs: it looks for agent CLIs, lists their models, runs `git`, and reads and writes files in the coordinator folder. It makes no network requests itself.
+- The mod runs programs: it looks for agent CLIs, lists their models, runs `git`, and reads and writes files in the coordinator folder. It uses the network only for sync, when that is on.
 - Agents use your own accounts and limits.
 
 ## Develop
 
 ```sh
 ln -s "$PWD/task-center/mods/task-center" ~/.config/herdr-app/mods/task-center
-node --test task-center/mods/task-center/*.test.js
+node --test task-center/mods/task-center/*.test.js  # the sync tests use Git with a local repository
 herdr-app check ~/.config/herdr-app/mods/task-center
 ```
+
+Herdr may not notice edits behind the link. Run the `ln` command again with `-sfn` to reload the mod.

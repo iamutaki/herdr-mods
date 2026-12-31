@@ -10,10 +10,16 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, shared, terminals, theme, watchFolder, writeTextFile } from "herdr";
-import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectName, taskTitle, timeLabel, validModel } from "./core.js";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath } from "./core.js";
+import { repoName, sync } from "./sync.js";
+import { readCodex, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
 const FOLDER = "task-center.folder";
+const SYNC = "task-center.sync"; // { folder, repo } while sync is on
+const SYNC_STATUS = "task-center.sync-status"; // { at, error }
+const MACHINE = "task-center.machine"; // { id, name } of this computer
+const TASK_SIZE = "task-center.task-size";
 const icon = (name) => svg(`mods/task-center/${name}.svg`);
 // Herdr's own icons.
 const chrome = (name) => svg(`mods/workspace-chrome/${name}.svg`);
@@ -25,6 +31,8 @@ const ROLES = [
 ];
 // Page, label, icon, and the theme color of its tile.
 const PAGES = [
+  ["dashboard", "Dashboard", () => icon("dashboard"), "muted"],
+  ["usage", "Usage", () => icon("usage"), "ansi6"],
   ["new", "New Task", () => chrome("square-pen"), "ansi4"],
   ["approval", "Needs Approval", () => icon("bell"), "ansi1"],
   ["running", "Running", () => icon("play"), "ansi3"],
@@ -37,6 +45,9 @@ const DRAFT = {
 };
 const PANEL = "task-center";
 const docked = (node) => node?.id === PANEL || Boolean(node?.children?.some(docked));
+const RECENT_DAYS = "7"; // for agents that report no limits
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const LISTED = 3; // tasks per list on the dashboard
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
@@ -49,6 +60,7 @@ export default class TaskCenter extends View {
     if (this.isButton) {
       this.watchFolderChoice(cx);
       cx.timer.every(3000, (cx) => this.watchFolderChoice(cx));
+      this.keepSynced(cx);
       return;
     }
     // Opened as a window while a panel is docked: show the panel instead.
@@ -60,8 +72,9 @@ export default class TaskCenter extends View {
       });
       return;
     }
-    this.page = "new";
+    this.page = "dashboard";
     this.registry = null;
+    this.unplaced = new Map(); // synced projects without a folder here
     this.installed = [];
     this.models = {}; // agent -> string[], or "loading"
     this.roles = {};
@@ -76,10 +89,31 @@ export default class TaskCenter extends View {
     this.draft = null; // the project being added
     this.choice = {}; // task id -> the option selected
     this.replyTo = null; // the id of the task being answered
+    this.resuming = null; // the id of the task being resumed; its choice is this.roles.resume
+    this.drag = null; // where a drag of the task text's lower edge began
+    this.taskSize = shared(TASK_SIZE) ?? null; // the height chosen by dragging
     this.reply = InputState.new({ placeholder: "Reply to the agent" });
     this.reply.on("change", (_e, cx) => cx.notify());
     this.reply.on("submit", (_e, cx) => this.sendReply(cx));
+    this.syncRepo = InputState.new({ placeholder: "owner/repository" });
+    this.syncRepo.on("change", (_e, cx) => cx.notify());
+    this.syncRepo.on("submit", (_e, cx) => this.turnSyncOn(cx));
+    this.settingSync = false; // the sync form shows
     this.attempt(cx, () => this.load(cx));
+    this.keepSynced(cx);
+    this.usage = null; // Claude Code's plan limits, or null when none are saved
+    this.usageOn = null; // "on", "off", or "other"
+    const usage = () => cx.spawn(async (cx) => {
+      await this.loadUsage();
+      cx.notify();
+    });
+    cx.timer.every(30000, () => { if (window()?.visible) usage(); });
+    usage();
+    this.codex = []; // Codex accounts, last used first
+    this.recent = {}; // agent -> { sessions, tokens }
+    // Slower to read, so less often.
+    cx.timer.every(300000, (cx) => { if (window()?.visible) this.loadOthers(cx); });
+    this.loadOthers(cx);
   }
 
   // The button follows the folder chosen in the window.
@@ -135,7 +169,7 @@ export default class TaskCenter extends View {
     await this.loadTasks();
     this.follow(cx);
     // A docked panel must not take the keyboard when Herdr starts.
-    if (!this.isPanel) this.task.focus();
+    if (!this.isPanel && this.page === "new") this.task.focus();
   }
 
   tasksDir() {
@@ -147,16 +181,16 @@ export default class TaskCenter extends View {
     if (text === null) throw new Error("This folder has no projects.yaml. Copy one from the example folder.");
     const local = parseYamlMaps((await readTextFile(`${this.folder}/projects.local.yaml`)) ?? "");
     const registry = mergeMaps(parseYamlMaps(text), local);
-    const roles = {};
-    for (const [role] of ROLES) {
-      const d = registry.defaults?.[role];
-      if (!AGENTS[d?.agent]) throw new Error(`projects.yaml: defaults.${role}.agent is not valid`);
-      roles[role] = { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
-    }
     registry.projects ??= {};
-    this.privates = Object.keys(local.projects ?? {});
+    // Reports a wrong agent now, not when the project is chosen.
+    for (const name of [null, ...Object.keys(registry.projects)]) projectDefaults(registry, name);
+    // A local entry without a path only adjusts a public project.
+    this.privates = Object.keys(local.projects ?? {}).filter((n) => local.projects[n].path);
     this.registry = registry;
-    if (!Object.keys(this.roles).length) this.roles = roles;
+    // Synced from another computer, without a folder here yet.
+    const synced = this.syncOn() ? projectBlocks((await readTextFile(`${this.tasksDir()}/projects.yaml`)) ?? "") : new Map();
+    this.unplaced = new Map([...synced].filter(([name]) => !registry.projects[name]));
+    if (!Object.keys(this.roles).length) this.roles = projectDefaults(registry, null).roles;
     if (!registry.projects[this.project]) this.setProject(Object.keys(registry.projects)[0] ?? null);
   }
 
@@ -175,17 +209,329 @@ export default class TaskCenter extends View {
         if (this.folder !== folder) return;
         await this.loadTasks();
         cx.notify();
+        this.syncSoon(cx);
       }
     });
   }
 
-  limit() {
-    return Number(this.registry.projects[this.project]?.max_parallel_workers ?? this.registry.defaults.max_parallel_workers) || 1;
+  // Usage
+
+  async claudeSettings() {
+    // The real file, so that a link to it stays a link.
+    const r = await exec("sh", ["-c", 'f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; realpath "$f" 2>/dev/null || echo "$f"']);
+    return r.stdout.trim();
+  }
+
+  async loadUsage() {
+    const r = await exec("sh", ["-c", 'cat "$1"/claude-*.json 2>/dev/null; true', "sh", `${home()}/.local/state/task-center/usage`]);
+    this.usage = readUsage(r.stdout, Date.now());
+    try {
+      this.usageOn = usageState(await readTextFile(await this.claudeSettings()));
+    } catch {
+      this.usageOn = "other";
+    }
+  }
+
+  loadOthers(cx) {
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      const r = await exec("sh", [`${appHome()}/mods/task-center/codex-usage.sh`]).catch(() => null);
+      this.codex = readCodex(r?.stdout ?? "", Date.now());
+      cx.notify();
+    });
+    if (this.page !== "usage") return;
+    for (const [agent, args, read] of [["opencode", ["stats", "--days", RECENT_DAYS, "--json"], readOpenCode], ["hermes", ["insights", "--days", RECENT_DAYS], readHermes]]) {
+      if (!this.installed.includes(agent)) continue;
+      cx.spawn(async (cx) => {
+        const r = await exec(AGENTS[agent].bin, args).catch(() => null);
+        this.recent[agent] = r?.code === 0 ? read(r.stdout) : null;
+        cx.notify();
+      });
+    }
+  }
+
+  switchUsage(on, cx) {
+    this.attempt(cx, async () => {
+      const file = await this.claudeSettings();
+      const text = await readTextFile(file);
+      await writeTextFile(file, setUsage(text, on, `${appHome()}/mods/task-center/claude-usage.sh`), text);
+      await this.loadUsage();
+    });
+  }
+
+  // Claude Code's limits. Only these show outside the Usage page: a full Codex
+  // account does not stop the tasks started here.
+  claudeLimits() {
+    return this.usageOn === "on" ? this.usage?.limits ?? [] : [];
+  }
+
+  usageColor(t, used) {
+    return used >= 90 ? t.blocked : used >= 70 ? t.working : null;
+  }
+
+  usagePage(t) {
+    const { usage, usageOn } = this;
+    const on = usageOn === "on";
+    const limits = on ? usage?.limits ?? [] : [];
+    const limit = (at) => ({ key, label, used, resets }) => h_flex().id(`tc-limit-${key}`).flex_none().h(32).px(12).gap(10).items_center().text_size(12.5)
+      .tooltip(`${resets ? `Resets ${timeLabel(resets)}` : "Reset. The next answer brings new numbers"}. Updated ${timeLabel(at)}.`)
+      .child(div().w(48).flex_none().child(label))
+      .child(div().flex_1().h(4).rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(this.usageColor(t, used) ?? t.accent).w(`${used}%`)))
+      .child(h_flex().w(34).flex_none().justify_end().text_color(this.usageColor(t, used) ?? t.foreground).child(`${Math.floor(used)}%`))
+      .child(h_flex().w(52).flex_none().justify_end().text_size(11.5).text_color(t.muted).child(resets ? timeUntil(resets - Date.now()) : "–"));
+    const about = usageOn === null ? null
+      : usageOn === "other" ? "Claude Code already has another status line, so its limits can't be read."
+      : !on ? "Adds a status line to Claude Code that shows your plan limits and saves them on this computer."
+      : limits.length ? null : "Waiting for Claude Code's next answer. API keys have no limits to show.";
+    const head = (picture, name, text) => h_flex().flex_none().h(34).px(12).gap(8).items_center().text_size(13)
+      .child(picture).child(div().flex_1().child(name)).children(text ? [div().flex_none().text_size(11.5).text_color(t.muted).child(text)] : []);
+    // One line for each Codex account, with its limits side by side.
+    const account = (a, i) => h_flex().id(`tc-codex-${i}`).flex_none().h(30).px(12).gap(12).items_center().text_size(12)
+      .tooltip([...a.limits.map((l) => `${l.label} ${l.resets ? `resets ${timeLabel(l.resets)}` : "was reset"}`), `Last used ${timeLabel(a.at)}`].join(". "))
+      .child(div().w(38).flex_none().truncate().text_color(t.muted).child(a.plan || "Plan"))
+      .children(a.limits.map((l) => h_flex().flex_1().flex_basis(0).min_w(0).gap(6).items_center()
+        .child(div().flex_none().text_size(11.5).text_color(t.muted).child(l.label === "5-hour" ? "5h" : l.label === "Weekly" ? "Wk" : l.label))
+        .child(div().flex_1().h(4).rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(this.usageColor(t, l.used) ?? t.accent).w(`${l.used}%`)))
+        .child(h_flex().w(32).flex_none().justify_end().text_color(this.usageColor(t, l.used) ?? t.foreground).child(`${Math.floor(l.used)}%`))
+        .children(this.compact() ? [] : [h_flex().w(44).flex_none().justify_end().text_size(11.5).text_color(t.muted).child(l.resets ? timeUntil(l.resets - Date.now()) : "–")])));
+    const recent = Object.entries(this.recent).filter(([, r]) => r?.sessions);
+    return [this.card(t, [
+      h_flex().flex_none().h(36).pl(12).pr(6).gap(8).items_center().text_size(13)
+        .child(this.agentIcon("claude")).child(div().flex_1().child("Claude Code"))
+        .children(usageOn === null || usageOn === "other" ? [] : [this.button(t, "tc-usage", on ? "Turn Off" : "Turn On", (_e, cx) => this.switchUsage(!on, cx), { primary: !on })]),
+      ...limits.map(limit(usage?.at)),
+      ...(about ? [div().px(12).py(7).text_size(11.5).line_height("16px").text_color(t.muted).child(about)] : []),
+    ]),
+    ...(this.codex.length ? [this.card(t, [head(this.agentIcon("codex"), "Codex"), ...this.codex.map(account)])] : []),
+    ...(recent.length ? [this.card(t, [
+      ...recent.map(([agent, r]) => head(this.agentIcon(agent), AGENTS[agent].label, `${r.sessions} ${r.sessions === 1 ? "session" : "sessions"} · ${short(r.tokens)} tokens`)),
+      div().px(12).py(7).text_size(11.5).text_color(t.muted).child(`Last ${RECENT_DAYS} days on this computer. These agents report no limits.`),
+    ])] : [])];
+  }
+
+  // Dashboard
+
+  dashboardPage(t, placed) {
+    const compact = this.compact();
+    const of = (page) => placed.filter((p) => p.page === page);
+    const [approval, running, done] = ["approval", "running", "done"].map(of);
+    const stat = ([page, label, n, color]) => v_flex().id(`tc-stat-${page}`).flex_1().flex_basis(0).min_w(0).px(compact ? 6 : 10).py(8).gap(1).rounded(10).bg(t.surface).border_1().border_color(t.border)
+      .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.show(page, cx))
+      .child(div().text_size(17).font_semibold().text_color(n && color ? color : t.foreground).child(String(n)))
+      .child(div().truncate().text_size(11).text_color(t.muted).child(label));
+    const list = (page, label, items) => {
+      const line = (p) => h_flex().id(`tc-dash-${p.task.id}`).flex_none().h(30).px(12).gap(8).items_center().text_size(12.5)
+        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.show(page, cx))
+        .child(this.statusMark(t, p))
+        .child(div().flex_1().min_w(0).truncate().child(p.task.title))
+        .child(div().flex_none().max_w("45%").truncate().text_size(11.5).text_color(t.muted).child(p.label === "Working" ? p.task.project : this.taskPlace(p)));
+      return v_flex().flex_none().gap(5)
+        .child(h_flex().px(4).items_center().text_size(11.5).text_color(t.muted).child(div().flex_1().child(label))
+          .children(items.length > LISTED ? [div().id(`tc-all-${page}`).text_color(t.accent).cursor_pointer().on_click((_e, cx) => this.show(page, cx)).child(`Show all ${items.length}`)] : []))
+        .child(items.length ? this.card(t, items.slice(0, LISTED).map(line)) : div().px(4).text_size(12).text_color(t.dim).child(EMPTY[page]));
+    };
+    const limits = this.claudeLimits();
+    return [
+      h_flex().flex_none().gap(compact ? 6 : 8).children([
+        ["approval", "Approval", approval.length, t.blocked],
+        ["running", "Running", running.length],
+        ["done", compact ? "Done" : "Completed", done.length],
+        ["projects", "Projects", Object.keys(this.registry?.projects ?? {}).length],
+      ].map(stat)),
+      list("approval", "Needs Approval", approval),
+      list("running", "Running", running),
+      this.doneChart(t, done.map((p) => p.task)),
+      ...(limits.length ? [h_flex().flex_none().px(4).gap(10).items_center().text_size(11.5).text_color(t.muted)
+        .child(div().flex_1().min_w(0).truncate().child("Plan limits"))
+        .children(limits.length ? [h_flex().id("tc-dash-usage").flex_none().gap(8).items_center().cursor_pointer().on_click((_e, cx) => this.show("usage", cx))
+          .child(this.agentIcon("claude"))
+          .children(limits.map((l) => div().text_color(this.usageColor(t, l.used) ?? t.muted).child(`${l.label} ${Math.floor(l.used)}%`)))] : [])] : []),
+    ];
+  }
+
+  // Completed tasks of the last 7 days, one column a day.
+  doneChart(t, done) {
+    const days = perDay(done, Date.now());
+    const most = Math.max(1, ...days.map((d) => d.count));
+    const total = days.reduce((n, d) => n + d.count, 0);
+    const column = ({ day, count }, i) => {
+      const today = i === days.length - 1;
+      return v_flex().id(`tc-day-${i}`).flex_1().flex_basis(0).min_w(0).gap(4).items_center()
+        .tooltip(`${timeLabel(day).split(",")[0]}: ${count} completed`)
+        .child(v_flex().h(58).w_full().items_center().justify_end().gap(3).border_b_1().border_color(t.border)
+          .children(count ? [div().text_size(11).line_height("12px").text_color(t.foreground).child(String(count)),
+            div().w(20).h(Math.max(3, Math.round((count / most) * 40))).rounded_t(4).bg(t.accent)] : []))
+        .child(div().text_size(10.5).text_color(today ? t.foreground : t.muted).child(today ? "Today" : WEEKDAYS[new Date(day).getDay()]));
+    };
+    return v_flex().flex_none().gap(5)
+      .child(h_flex().px(4).text_size(11.5).text_color(t.muted).child(div().flex_1().child("Completed, last 7 days")).child(String(total)))
+      .child(this.card(t, [h_flex().id("tc-done-chart").px(10).pt(8).pb(7).cursor_pointer().on_click((_e, cx) => this.show("done", cx)).children(days.map(column))]));
+  }
+
+  // What a task is doing: a spinner, or a dot that pulses when it waits for the person.
+  statusMark(t, { page, label, stopped }) {
+    if (label === "Working") return this.spinner(t.working);
+    const waiting = page === "approval";
+    return div().size(7).flex_none().rounded(4).bg(waiting || stopped ? t.blocked : t.idle)
+      .when(waiting, (el) => el.loop("opacity", { from: 0.3, to: 1, period: 1400 }));
+  }
+
+  // The project, and what the page doesn't already say about the state.
+  taskPlace({ task, page, label }) {
+    return [task.project, page === "approval" && !this.elsewhere(task) ? "" : label].filter(Boolean).join(" · ");
+  }
+
+  // Sync
+
+  syncOn() {
+    const s = shared(SYNC);
+    return s && s.folder === this.folder ? s : null;
+  }
+
+  // The other computer a task runs on, or undefined.
+  elsewhere(task) {
+    return task.machine && task.machine.id !== shared(MACHINE)?.id ? task.machine.name || "another computer" : undefined;
+  }
+
+  // Fetches every two minutes while the window is visible.
+  keepSynced(cx) {
+    const pull = () => {
+      const last = Date.parse(shared(SYNC_STATUS)?.at ?? "") || 0;
+      if (this.syncOn() && Date.now() - last > 110000) cx.spawn(() => this.syncNow());
+    };
+    cx.timer.every(30000, () => { if (window()?.visible) pull(); });
+    pull();
+  }
+
+  // Sends changes, a few seconds later so that several go together.
+  syncSoon(cx) {
+    if (!this.syncOn() || this.syncPlanned) return;
+    this.syncPlanned = true;
+    cx.spawn(async (cx) => {
+      await cx.sleep(4000);
+      this.syncPlanned = false;
+      await this.syncNow({ onlyIfChanged: true });
+    });
+  }
+
+  async checkPrivate(repo) {
+    const r = await exec("gh", ["repo", "view", repo, "--json", "visibility", "--jq", ".visibility"]);
+    if (r.code) throw new Error(`GitHub CLI can't open ${repo}: ${r.stderr.trim().split("\n").at(-1)}`);
+    if (r.stdout.trim() !== "PRIVATE") throw new Error(`${repo} is not private. Nothing was sent.`);
+  }
+
+  async runSync(repo, options) {
+    const { folder } = this;
+    for (const name of ["tasks/", "projects.local.yaml"]) await this.requireIgnored(name);
+    const slug = (text) => text.replace(/[^\w-]+/g, "-");
+    return sync({ exec, read: readTextFile, write: writeTextFile }, {
+      folder,
+      dir: `${home()}/.local/state/task-center/${slug(folder)}--${slug(repo)}`,
+      url: `https://github.com/${repo}.git`,
+      me: shared(MACHINE),
+      checkPrivate: () => this.checkPrivate(repo),
+      ...options,
+    });
+  }
+
+  // Resolves to true when synced. Problems show under Projects.
+  async syncNow(options = {}) {
+    const s = this.syncOn();
+    // `herdr-app check` runs this code too.
+    if (!s || checking()) return false;
+    const before = shared(SYNC_STATUS);
+    try {
+      const done = await this.runSync(s.repo, options);
+      if (done && (!options.onlyIfChanged || before?.error)) setShared(SYNC_STATUS, { at: new Date().toISOString(), error: null });
+      return done;
+    } catch (e) {
+      setShared(SYNC_STATUS, { at: new Date().toISOString(), error: String(e?.message ?? e) });
+      return false;
+    }
+  }
+
+  turnSyncOn(cx) {
+    const repo = repoName(this.syncRepo.value());
+    if (!repo || this.syncing) return;
+    this.syncing = true;
+    this.attempt(cx, async () => {
+      try {
+        await this.checkPrivate(repo);
+        if (!shared(MACHINE)) {
+          const name = (await exec("hostname", ["-s"])).stdout.trim() || "Computer";
+          setShared(MACHINE, { id: Math.random().toString(36).slice(2, 12), name });
+        }
+        await this.runSync(repo);
+        setShared(SYNC_STATUS, { at: new Date().toISOString(), error: null });
+        setShared(SYNC, { folder: this.folder, repo });
+        this.settingSync = false;
+        await this.loadRegistry();
+      } finally {
+        this.syncing = false;
+      }
+    });
+  }
+
+  syncByHand(cx) {
+    if (this.syncing) return;
+    this.syncing = true;
+    this.attempt(cx, async () => {
+      try {
+        await this.syncNow();
+        await this.loadRegistry();
+      } finally {
+        this.syncing = false;
+      }
+    });
+  }
+
+  syncCard(t) {
+    const s = this.syncOn();
+    if (s) {
+      const { at, error } = shared(SYNC_STATUS) ?? {};
+      return this.card(t, [
+        this.item(t, icon("sync"), "Sync", s.repo, [
+          this.button(t, "tc-sync-off", "Turn Off", (_e, cx) => { setShared(SYNC, null); cx.notify(); }),
+          this.button(t, "tc-sync-now", this.syncing ? "Syncing…" : "Sync Now", (_e, cx) => this.syncByHand(cx), { enabled: !this.syncing }),
+        ]),
+        div().px(12).py(8).text_size(11.5).text_color(error ? t.blocked : t.muted).child(error || `Last synced ${timeLabel(at)}`),
+      ]);
+    }
+    if (!this.settingSync) {
+      return this.card(t, [this.item(t, icon("sync"), "Sync", "Off. Tasks stay on this computer.", [
+        this.button(t, "tc-sync-set", "Set Up…", (_e, cx) => { this.settingSync = true; this.syncRepo.focus(); cx.notify(); }),
+      ])]);
+    }
+    return this.card(t, [v_flex().px(12).py(10).gap(8)
+      .child(div().text_size(13).child("Sync with a private GitHub repository"))
+      .child(Input.new(this.syncRepo).w_full().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
+      .child(div().text_size(11.5).line_height("16px").text_color(t.muted).child("Create an empty private repository first. Tasks, checkpoints, and private projects without their folders are then pushed to it automatically, until you turn sync off."))
+      .child(h_flex().gap(6).justify_end()
+        .child(this.button(t, "tc-sync-cancel", "Cancel", (_e, cx) => { this.settingSync = false; this.error = null; cx.notify(); }))
+        .child(this.button(t, "tc-sync-on", this.syncing ? "Turning On…" : "Turn On", (_e, cx) => this.turnSyncOn(cx), { primary: true, enabled: Boolean(repoName(this.syncRepo.value())) && !this.syncing })))]);
+  }
+
+  limit(project = this.project) {
+    return Number(this.registry.projects[project]?.max_parallel_workers ?? this.registry.defaults.max_parallel_workers) || 1;
   }
 
   setProject(name) {
     this.project = name;
     this.workers = this.limit();
+    this.roles = projectDefaults(this.registry, name).roles;
+  }
+
+  // Remembers the chosen agents for this project, in the file that defines it.
+  saveProjectDefaults(cx) {
+    const { project, roles } = this;
+    this.attempt(cx, async () => {
+      const isPrivate = this.privates.includes(project);
+      const file = `${this.folder}/${isPrivate ? "projects.local.yaml" : "projects.yaml"}`;
+      if (isPrivate) await this.requireIgnored("projects.local.yaml");
+      const text = await readTextFile(file);
+      await writeTextFile(file, saveDefaults(text ?? "", project, roles), text);
+      await this.loadRegistry();
+    });
   }
 
   show(page, cx) {
@@ -194,6 +540,9 @@ export default class TaskCenter extends View {
     this.draft = null;
     this.error = null;
     if (page === "new") this.task.focus();
+    if (page === "usage") this.loadOthers(cx);
+    // Sync can have brought new ones.
+    if (page === "projects" && this.registry) this.attempt(cx, () => this.loadRegistry());
     cx.notify();
   }
 
@@ -232,6 +581,21 @@ export default class TaskCenter extends View {
     });
   }
 
+  // Sets the folder of a synced project on this computer.
+  placeProject(name, cx) {
+    this.attempt(cx, async () => {
+      const folder = await pickFolder({ prompt: "Choose" });
+      if (!folder) return;
+      const git = await exec("git", ["-C", folder, "rev-parse", "--show-toplevel"]);
+      if (git.code) throw new Error("That folder is not a Git repository.");
+      await this.requireIgnored("projects.local.yaml");
+      const file = `${this.folder}/projects.local.yaml`;
+      const text = await readTextFile(file);
+      await writeTextFile(file, addBlocks(text ?? "", new Map([[name, withPath(this.unplaced.get(name), tilde(git.stdout.trim()))]])), text);
+      await this.loadRegistry();
+    });
+  }
+
   saveProject(cx) {
     const { root, name, type, visibility } = this.draft;
     this.attempt(cx, async () => {
@@ -248,7 +612,8 @@ export default class TaskCenter extends View {
   // Tasks
 
   terminal(task) {
-    return task.terminal ? terminals().find((t) => t.address === task.terminal) : undefined;
+    // Another computer's terminal address can match one here.
+    return task.terminal && !this.elsewhere(task) ? terminals().find((t) => t.address === task.terminal) : undefined;
   }
 
   // Changes fields of a task file, keeping what the agent wrote meanwhile.
@@ -275,33 +640,83 @@ export default class TaskCenter extends View {
       try {
         await this.requireIgnored("tasks/");
         const now = new Date();
-        const id = now.toISOString().replace(/\D/g, "").slice(0, 17);
-        const file = `${this.tasksDir()}/${id}.json`;
         const task = this.task.value().trim();
+        const file = `${this.tasksDir()}/${taskId(now, task)}.json`;
         const title = taskTitle(task);
-        await writeTextFile(file, `${JSON.stringify({ title, project: this.project, created: now.toISOString(), state: "running", note: "", terminal: null }, null, 2)}\n`, null);
-        const before = new Set(terminals().map((t) => t.address));
-        const name = `${this.project}: ${title}`;
-        run("tab.new", {
-          name,
-          folder: this.folder,
-          ...launch(this.roles.coordinator, message({ task, project: this.project, isPrivate: this.privates.includes(this.project), developer: this.roles.developer, tester: this.roles.tester, reviewer: this.roles.reviewer, workers: this.workers, file })),
-        });
+        const { resume: _resume, ...roles } = this.roles;
+        // What it takes to start the task again later.
+        const record = { title, project: this.project, created: now.toISOString(), state: "running", note: "", terminal: null, task, workers: this.workers, roles };
+        await writeTextFile(file, `${JSON.stringify(record, null, 2)}\n`, null);
         this.task.set_value("");
-        this.page = "running";
+        await this.launchCoordinator({ ...record, file }, false, cx);
+      } finally {
+        this.starting = false;
+      }
+    });
+  }
+
+  // Opens a tab with the coordinator and records its terminal in the task file.
+  async launchCoordinator({ title, project, task, workers, roles, file, elsewhere }, resumed, cx) {
+    const before = new Set(terminals().map((t) => t.address));
+    const name = `${project}: ${title}`;
+    run("tab.new", {
+      name,
+      folder: this.folder,
+      ...launch(roles.coordinator, message({ ...roles, task, project, workers, file, resumed, elsewhere, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
+    });
+    this.page = "running";
+    await this.loadTasks();
+    cx.notify();
+    // tab.new does not return the terminal it starts.
+    for (let i = 0; i < 40; i++) {
+      const t = terminals().find((t) => !before.has(t.address) && t.labels?.where?.endsWith(` / ${name}`));
+      if (t) {
+        await this.update(file, { terminal: t.address });
         await this.loadTasks();
-        cx.notify();
-        // tab.new does not return the terminal it starts.
-        for (let i = 0; i < 40; i++) {
-          const t = terminals().find((t) => !before.has(t.address) && t.labels?.where?.endsWith(` / ${name}`));
-          if (t) {
-            await this.update(file, { terminal: t.address });
-            await this.loadTasks();
-            return;
-          }
-          await cx.sleep(250);
+        return;
+      }
+      await cx.sleep(250);
+    }
+    throw new Error("The coordinator's terminal did not start.");
+  }
+
+  toggleResume(task, cx) {
+    this.resuming = this.resuming === task.id ? null : task.id;
+    this.replyTo = null;
+    this.open = null;
+    this.roles.resume = { ...(task.roles?.coordinator ?? projectDefaults(this.registry, task.project).roles.coordinator) };
+    cx.notify();
+  }
+
+  // Continues a task with the chosen coordinator, after ending the old one.
+  resume(task, cx) {
+    if (this.starting) return;
+    this.starting = true;
+    const coordinator = { ...this.roles.resume };
+    this.attempt(cx, async (cx) => {
+      try {
+        const old = this.terminal(task);
+        if (old?.state === "live") {
+          if (old.status === "working") throw new Error("The agent is working again.");
+          // Two coordinators on one task would undo each other's work.
+          const r = await hc(["kill", task.terminal]);
+          if (r.code) throw new Error(`The old agent could not be stopped: ${(r.stderr || r.stdout).trim()}`);
         }
-        throw new Error("The coordinator's terminal did not start.");
+        const elsewhere = this.elsewhere(task);
+        if (elsewhere && this.syncOn()) {
+          // Start from the newest checkpoint.
+          if (!(await this.syncNow())) throw new Error("The task could not be synced. Try again.");
+          await this.loadRegistry();
+          await this.loadTasks();
+          task = this.tasks.find((x) => x.id === task.id) ?? task;
+          if (task.state === "done") throw new Error("The task was finished on the other computer.");
+        }
+        if (!this.registry.projects[task.project]) throw new Error(`Choose a folder for "${task.project}" under Projects first.`);
+        const defaults = projectDefaults(this.registry, task.project).roles;
+        const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...defaults, ...task.roles, coordinator } };
+        await this.update(task.file, { ...fields, state: "running", note: `Resumed with ${AGENTS[coordinator.agent].label}`, options: [], terminal: null, ...(elsewhere ? { machine: shared(MACHINE), moved: new Date().toISOString() } : {}) });
+        this.resuming = null;
+        await this.launchCoordinator({ ...task, ...fields, elsewhere }, true, cx);
       } finally {
         this.starting = false;
       }
@@ -328,6 +743,7 @@ export default class TaskCenter extends View {
 
   toggleReply(task, cx) {
     this.replyTo = this.replyTo === task.id ? null : task.id;
+    this.resuming = null;
     this.reply.set_value("");
     if (this.replyTo) this.reply.focus();
     cx.notify();
@@ -344,10 +760,24 @@ export default class TaskCenter extends View {
     else closeOverlay(props().overlay);
   }
 
-  openTerminal(task) {
-    run("agent.focus", { terminal: task.terminal });
-    // The window would cover the terminal it just showed.
-    if (!this.isPanel) this.close();
+  openTerminal(task, cx) {
+    this.attempt(cx, async () => {
+      await run("agent.focus", { terminal: task.terminal });
+      // The window would cover the terminal it just showed.
+      if (!this.isPanel) this.close();
+    });
+  }
+
+  // Opens the task's terminal. Dimmed when that terminal is already in front,
+  // where it would seem to do nothing.
+  openButton(t, task) {
+    const front = focused();
+    const inView = this.isPanel && [front?.shown, front?.terminal].includes(task.terminal);
+    return div().id(`tc-open-${task.id}`).size(24).flex_none().flex().items_center().justify_center().rounded(6)
+      .accessibility_label("Open terminal").tooltip(inView ? "Its terminal is already open" : "Open terminal")
+      .when(inView, (el) => el.opacity(0.35))
+      .when(!inView, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.openTerminal(task, cx)))
+      .child(icon("chevron").size(16).text_color(t.muted));
   }
 
   markDone(task, cx) {
@@ -434,8 +864,7 @@ export default class TaskCenter extends View {
       .text_color(enabled ? t.foreground : t.dim)
       .when(this.open === field, (el) => el.bg(t.selected))
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.toggle(field, cx)))
-      .children(glyph ? [glyph] : [])
-      .child(div().min_w(0).truncate().child(text))
+      .child(h_flex().min_w(0).gap(4).items_center().children(glyph ? [glyph] : []).child(div().min_w(0).truncate().child(text)))
       .when(enabled, (el) => el.child(icon("updown").size(11).flex_none().text_color(t.muted)));
   }
 
@@ -465,11 +894,22 @@ export default class TaskCenter extends View {
   // Building blocks
 
   agentIcon(agent) {
-    const { icon: name, tint } = AGENTS[agent];
+    const { icon: name, tint } = AGENTS[agent] ?? { icon: agent };
     return (tint ? svg(`icons/${name}.svg`) : image(`icons/${name}.svg`)).size(13).flex_none();
   }
 
   // A small glyph on a colored tile, as in a settings sidebar.
+  // Turns while an agent works.
+  spinner(color) {
+    return chrome("spinner").size(12).flex_none().text_color(color).spin(900);
+  }
+
+  // How many tasks wait for the person: a badge that pulses until they are answered.
+  waitingBadge(t, n) {
+    return h_flex().h(16).min_w(16).px(5).flex_none().items_center().justify_center().rounded(8).bg(t.blocked).text_color(t.background)
+      .text_size(10.5).font_semibold().loop("opacity", { from: 0.45, to: 1, period: 1400 }).child(String(n));
+  }
+
   tile(t, glyph, color) {
     return div().size(20).flex_none().flex().items_center().justify_center().rounded(5).bg(t[color]).text_color(t.background).child(glyph.size(12));
   }
@@ -497,9 +937,9 @@ export default class TaskCenter extends View {
   }
 
   // A two-line row with something at its right end.
-  item(t, glyph, title, sub, right) {
+  item(t, glyph, title, sub, right, picture = null) {
     return h_flex().flex_none().px(12).py(8).gap(10).items_center()
-      .children(glyph ? [glyph.size(15).flex_none().text_color(t.muted)] : [])
+      .children(glyph ? [glyph.size(15).flex_none().text_color(t.muted)] : picture ? [picture] : [])
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_size(13).child(title))
         .child(div().truncate().text_size(11.5).text_color(t.muted).child(sub)))
@@ -525,13 +965,17 @@ export default class TaskCenter extends View {
         .children(this.panel(t, key));
     };
     return [
-      this.card(t, [Textarea.new(this.task).w_full().h(84).px(12).py(9).text_size(13)]),
+      this.card(t, [v_flex()
+        .child(Textarea.new(this.task).w_full().h(this.taskHeight()).px(12).py(9).text_size(13))
+        .child(this.grip(t))]),
       this.card(t, [
         this.row(t, "project", "Project", [this.field(t, "project", this.project ?? "Add a project first", Boolean(this.project))], chrome("folder")),
         this.row(t, "workers", "Max workers", [this.field(t, "workers", String(this.workers))], chrome("layers")),
       ]),
       this.card(t, ROLES.map(role)),
-      h_flex().flex_none().justify_end().child(this.button(t, "tc-start", "Start", (_e, cx) => this.start(cx), { primary: true, enabled: this.ready() && !this.starting })),
+      h_flex().flex_none().gap(8).justify_end()
+        .children(this.project && !sameRoles(this.roles, projectDefaults(this.registry, this.project).roles) ? [this.button(t, "tc-default", "Save as Project Default", (_e, cx) => this.saveProjectDefaults(cx))] : [])
+        .child(this.button(t, "tc-start", "Start", (_e, cx) => this.start(cx), { primary: true, enabled: this.ready() && !this.starting })),
     ];
   }
 
@@ -540,34 +984,62 @@ export default class TaskCenter extends View {
     if (this.page === "done") list.sort((a, b) => byFinished(a.task, b.task));
     if (!list.length) return [v_flex().py(56).gap(10).items_center().text_size(12.5).text_color(t.dim)
       .child(PAGES.find(([p]) => p === this.page)[2]().size(26)).child(EMPTY[this.page])];
-    if (this.page === "approval") return list.map((p) => this.approvalCard(t, p));
-    return [this.card(t, list.map(({ task, label, stopped, live }) => {
-      const color = stopped ? t.blocked : this.page === "done" ? t.done : label === "Working" ? t.working : t.idle;
-      const closable = stopped && !task.broken;
+    if (this.page !== "done") return list.map((p) => this.taskCard(t, p));
+    return [this.card(t, list.map(({ task, label, live }) => {
       return this.item(t, null, task.title, [task.project, task.note || label].filter(Boolean).join(" · "), [
-        h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(color)).child((this.page === "done" && timeLabel(task.finished)) || label),
-        ...(closable ? [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))] : []),
-        ...(live ? [this.button(t, `tc-open-${task.id}`, "Open", () => this.openTerminal(task))] : []),
+        h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(timeLabel(task.finished) || label),
+        ...(live ? [this.openButton(t, task)] : []),
       ]);
     }))];
   }
 
-  // The whole request, with its answers under it.
-  approvalCard(t, { task, label, live, canReply }) {
+  resumeForm(t, task, live) {
+    const { agent, model, effort } = this.roles.resume;
+    const { efforts, label: name } = AGENTS[agent];
+    const fallback = projectDefaults(this.registry, task.project).fallbacks.coordinator;
+    // An agent that made its own task file may run in the person's own terminal.
+    const foreign = live && !task.roles;
+    const fields = [
+      this.field(t, "resume.agent", this.installed.includes(agent) ? name : `${name} (not installed)`, true, this.agentIcon(agent)),
+      this.field(t, "resume.model", model || "Default"),
+      this.field(t, "resume.effort", efforts ? effort || "Default" : "–", Boolean(efforts)),
+    ];
+    return v_flex().py(7).gap(6)
+      .child(h_flex().px(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
+      .children(this.panel(t, "resume"))
+      .child(div().px(12).text_size(11.5).text_color(t.muted).child(foreign
+        ? "This agent was not started from Task Center. Close its terminal first."
+        : this.elsewhere(task) ? `Stop its agent on ${this.elsewhere(task)} first, and push its branch there: sync does not send code.`
+        : `Continues from the last checkpoint.${live ? " The current agent and its workers are stopped first." : ""}`))
+      .child(h_flex().px(8).gap(6).justify_end()
+        .children(fallback ? [this.button(t, `tc-fallback-${task.id}`, "Use Fallback", (_e, cx) => { this.roles.resume = { ...fallback }; this.open = null; cx.notify(); })] : [])
+        .child(this.button(t, `tc-resume-go-${task.id}`, "Resume", (_e, cx) => this.resume(task, cx), { primary: true, enabled: !foreign && !this.starting && this.installed.includes(agent) })));
+  }
+
+  // A task with everything it says, and what can be done about it.
+  taskCard(t, placed) {
+    const { task, page, label, live, stopped, canReply } = placed;
+    const waiting = page === "approval";
+    const elsewhere = this.elsewhere(task);
+    const canResume = !task.broken && label !== "Working" && Boolean(this.registry);
     const replying = canReply && this.replyTo === task.id;
     const free = !this.answering;
     const choice = this.choice[task.id];
     const choosing = canReply && task.options.length > 0;
+    const canFinish = !task.broken && !elsewhere && (waiting || Boolean(stopped));
+    const hasActions = canFinish || canResume || canReply;
     const detail = task.note || (canReply ? "The agent is waiting for you. Open it to see why." : label);
     return this.card(t, [
       v_flex().px(12).py(10).gap(4)
         .child(h_flex().gap(8).items_center()
-          .child(div().size(7).flex_none().rounded(4).bg(t.blocked))
+          .child(this.statusMark(t, placed))
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title))
-          .child(div().flex_none().text_size(11.5).text_color(t.muted).child(task.project)))
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed)))
+          .children(live ? [this.openButton(t, task).mr(-6)] : []))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
-        .when(!live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Its terminal is closed, so it can't be answered.")))
-        .when(live && !canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("The agent shows a prompt. Answer it in its terminal."))),
+        .when(waiting && !live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
+        .when(waiting && live && !canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)
+          .child(label === "Agent error" ? "The agent reported an error. Open it, or resume with another agent." : "The agent shows a prompt. Answer it in its terminal."))),
       ...(choosing ? [v_flex().p(5).gap(1).children(task.options.map((option, i) =>
         h_flex().id(`tc-option-${task.id}-${i}`).px(7).py(6).gap(8).items_center().rounded(6).text_size(12.5).cursor_pointer()
           .hover((s) => s.bg(t.hover)).when(choice === option, (el) => el.bg(t.selected))
@@ -575,19 +1047,20 @@ export default class TaskCenter extends View {
           .child(div().size(14).flex_none().flex().items_center().justify_center().rounded(7).border_1().border_color(choice === option ? t.accent : t.input)
             .when(choice === option, (el) => el.child(div().size(7).rounded(4).bg(t.accent))))
           .child(div().flex_1().min_w(0).child(option))))] : []),
-      h_flex().px(8).py(7).gap(6).items_center()
-        .children(task.broken ? [] : [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))])
+      ...(hasActions ? [h_flex().px(8).py(7).gap(6).items_center().flex_wrap()
+        .children(!canFinish ? [] : [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))])
         .child(div().flex_1())
-        .children(live ? [this.button(t, `tc-open-${task.id}`, "Open", () => this.openTerminal(task), { primary: !canReply })] : [])
+        .children(canResume ? [this.button(t, `tc-resume-${task.id}`, "Resume…", (_e, cx) => this.toggleResume(task, cx), { primary: Boolean(stopped) })] : [])
         .children(canReply ? [
           this.button(t, `tc-reply-${task.id}`, "Reply…", (_e, cx) => this.toggleReply(task, cx)),
           // Nothing to approve unless the agent said what it wants.
           choosing ? this.button(t, `tc-choose-${task.id}`, "Send Choice", (_e, cx) => this.answer(task, chosen(task, choice), `Chosen: ${choice}`, cx), { primary: true, enabled: Boolean(choice) && free })
           : this.button(t, `tc-approve-${task.id}`, "Approve", (_e, cx) => this.answer(task, approval(task), "Approved, continuing", cx), { primary: true, enabled: Boolean(task.note) && free }),
-        ] : []),
+        ] : [])] : []),
       ...(replying ? [h_flex().px(8).py(7).gap(6).items_center()
         .child(Input.new(this.reply).flex_1().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
         .child(this.button(t, `tc-send-${task.id}`, "Send", (_e, cx) => this.sendReply(cx), { primary: true, enabled: Boolean(this.reply.value().trim()) && free }))] : []),
+      ...(canResume && this.resuming === task.id ? [this.resumeForm(t, task, live)] : []),
     ]);
   }
 
@@ -619,15 +1092,20 @@ export default class TaskCenter extends View {
       ...(projects.length ? [this.card(t, projects.map(([name, p]) => this.item(t, this.privates.includes(name) ? icon("lock") : chrome("folder"), name, p.path ?? "", [
         div().flex_none().text_size(11.5).text_color(t.muted).child(`${this.privates.includes(name) ? "Private · " : ""}${max(p)} workers max`),
       ])))] : []),
+      ...(this.unplaced.size ? [this.card(t, [...this.unplaced.keys()].map((name) => this.item(t, icon("lock"), name, "No folder on this computer", [
+        this.button(t, `tc-place-${name}`, "Choose Folder…", (_e, cx) => this.placeProject(name, cx)),
+      ])))] : []),
       ...(this.draft ? this.draftForm(t) : [
         h_flex().flex_none().justify_end().child(this.button(t, "tc-add", "Add Project…", (_e, cx) => this.pickProject(cx), { primary: true })),
       ]),
       this.card(t, [folder]),
+      this.syncCard(t),
     ];
   }
 
   buttonView(t, placed) {
     const n = placed.filter((p) => p.page === "approval").length;
+    const working = placed.some((p) => p.label === "Working");
     const narrow = this.width && this.width < 160;
     return h_flex().id("tc-button-root").size_full().px(narrow ? 4 : 8).items_center()
       .on_size_change((size, cx) => { this.width = size.width; cx.notify(); })
@@ -636,33 +1114,61 @@ export default class TaskCenter extends View {
         .text_color(narrow && n ? t.blocked : t.muted).cursor_pointer().tooltip("Task Center")
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click(() => (docked(layout()) ? run("layout.toggle", { id: PANEL }) : run("mod.open", { name: "task-center" })))
-        .child(icon("tasks").size(15).flex_none())
+        .child(narrow && n ? icon("tasks").size(15).flex_none().loop("opacity", { from: 0.35, to: 1, period: 1400 }) : icon("tasks").size(15).flex_none())
         .when(!narrow, (el) => el.child(div().flex_1().min_w(0).truncate().child("Task Center")))
-        .when(!narrow && n > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.blocked).child(String(n)))));
+        .when(!narrow && working, (el) => el.child(this.spinner(t.working)))
+        .when(!narrow && n > 0, (el) => el.child(this.waitingBadge(t, n))));
   }
 
   compact() {
-    return Boolean(this.width) && this.width < 560;
+    return Boolean(this.width) && this.width < 640;
   }
 
-  // The pages as a row of tiles, for a narrow panel.
-  tabs(t, placed) {
-    return h_flex().flex_none().h(44).px(12).gap(4).items_center().border_b_1().border_color(t.border)
-      .children(PAGES.map(([page, label, glyph, color]) => {
-        const n = page === "approval" || page === "running" ? placed.filter((p) => p.page === page).length : 0;
-        return h_flex().id(`tc-tab-${page}`).h(28).px(5).gap(5).items_center().rounded(6).cursor_pointer().tooltip(label)
-          .when(this.page === page, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => this.show(page, cx))
-          .child(this.tile(t, glyph(), color))
-          .when(n > 0, (el) => el.child(div().text_size(11.5).text_color(page === "approval" ? t.blocked : t.muted).child(String(n))));
-      }))
-      .child(div().flex_1())
-      .child(div().id("tc-hide").p(5).rounded(6).text_color(t.dim).cursor_pointer().tooltip("Close").hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => this.close()).child(chrome("x").size(14)));
+  // The height chosen by dragging, or what the rest of the New Task page leaves.
+  taskHeight() {
+    if (this.taskSize) return this.taskSize;
+    const rest = this.compact() ? 500 : 370;
+    return Math.max(130, Math.min(320, (this.height ?? 0) / (settings().zoom || 1) - rest));
+  }
+
+  dragTo(y, cx) {
+    this.taskSize = Math.round(Math.max(80, Math.min(700, this.drag.height + (y - this.drag.y) / (settings().zoom || 1))));
+    cx.notify();
+  }
+
+  endDrag(cx) {
+    this.drag = null;
+    setShared(TASK_SIZE, this.taskSize);
+    cx.notify();
+  }
+
+  // The lower edge of the task text: drag to resize, double-click for the automatic height.
+  grip(t) {
+    return h_flex().id("tc-grip").h(10).flex_none().items_center().justify_center().cursor_ns_resize()
+      .hover((s) => s.bg(t.hover))
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (e.click_count === 2) {
+          this.taskSize = null;
+          this.endDrag(cx);
+        } else {
+          this.drag = { y: e.position.y, height: this.taskHeight() };
+        }
+      })
+      .on_window_mouse_move((e, cx) => {
+        if (!this.drag) return;
+        if (e.pressed_button === "left") this.dragTo(e.position.y, cx);
+        else this.endDrag(cx);
+      })
+      .on_window_mouse_up("left", (_e, cx) => { if (this.drag) this.endDrag(cx); })
+      .child(div().w(28).h(3).rounded(2).bg(t.border));
   }
 
   sidebar(t, placed) {
     const count = (page) => placed.filter((p) => p.page === page).length;
+    const working = placed.some((p) => p.label === "Working");
+    // The fullest limit, shown once it matters.
+    const high = Math.max(0, ...this.claudeLimits().map((l) => l.used));
     return v_flex().w(176).flex_none().h_full().p(10).gap(2).bg(t.surface).border_r_1().border_color(t.border)
       .child(h_flex().h(22).mb(8).pl(4).items_center()
         .child(div().id("tc-close").size(12).rounded(6).bg(t.ansi1).cursor_pointer().hover((s) => s.opacity(0.7)).on_click(() => this.close())))
@@ -675,7 +1181,9 @@ export default class TaskCenter extends View {
           .on_click((_e, cx) => this.show(page, cx))
           .child(this.tile(t, glyph(), color))
           .child(div().flex_1().child(label))
-          .when(n > 0, (el) => el.child(div().text_size(11.5).text_color(on ? t.accent_foreground : page === "approval" ? t.blocked : t.muted).child(String(n))));
+          .when(page === "running" && working, (el) => el.child(this.spinner(on ? t.accent_foreground : t.working)))
+          .when(page === "usage" && high >= 70, (el) => el.child(div().text_size(11.5).text_color(on ? t.accent_foreground : high >= 90 ? t.blocked : t.working).child(`${Math.floor(high)}%`)))
+          .when(n > 0, (el) => el.child(page === "approval" ? this.waitingBadge(t, n) : div().text_size(11.5).text_color(on ? t.accent_foreground : t.muted).child(String(n))));
       }));
   }
 
@@ -684,19 +1192,23 @@ export default class TaskCenter extends View {
     const t = theme();
     const placed = this.tasks.map((task) => {
       const terminal = this.terminal(task);
-      return { task, live: terminal?.state === "live", ...placeTask(task, terminal) };
+      return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task)) };
     });
     if (this.isButton) return this.buttonView(t, placed);
-    const body = this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
+    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
     const compact = this.compact();
-    return (compact ? v_flex() : h_flex()).id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
-      .on_size_change((size, cx) => { this.width = size.width; cx.notify(); })
-      .child(compact ? this.tabs(t, placed) : this.sidebar(t, placed))
+    return h_flex().id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
+      .on_size_change((size, cx) => { this.width = size.width; this.height = size.height; cx.notify(); })
+      .child(this.sidebar(t, placed))
       // A press here must not drag the window: it has text fields and buttons.
-      .child(v_flex().id("tc-body").flex_1().min_w(0).min_h(0).when(compact, (el) => el.w_full()).when(!compact, (el) => el.h_full()).p(compact ? 12 : 16).gap(12).overflow_y_scroll()
+      .child(v_flex().id("tc-body").flex_1().min_w(0).h_full().overflow_y_scroll()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(div().flex_none().text_size(15).font_semibold().child(PAGES.find(([p]) => p === this.page)[1]))
+        // Padding on the scroll area itself would make every page scroll by that much.
+        .child(v_flex().flex_none().p(compact ? 12 : 16).gap(12)
+        .child(h_flex().flex_none().h(24).items_center()
+          .child(div().flex_1().text_size(15).font_semibold().child(PAGES.find(([p]) => p === this.page)[1]))
+          .children(this.page === "dashboard" && this.registry ? [this.button(t, "tc-dash-new", "New Task", (_e, cx) => this.show("new", cx), { primary: true })] : []))
         .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(this.error ?? "")))
-        .children(body));
+        .children(body)));
   }
 }
