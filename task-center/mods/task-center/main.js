@@ -494,9 +494,8 @@ export default class TaskCenter extends View {
       try {
         await this.requireIgnored("tasks/");
         const now = new Date();
-        const id = taskId(now, task);
-        const file = `${this.tasksDir()}/${id}.json`;
         const task = this.task.value().trim();
+        const file = `${this.tasksDir()}/${taskId(now, task)}.json`;
         const title = taskTitle(task);
         const { resume: _resume, ...roles } = this.roles;
         // What it takes to start the task again later.
