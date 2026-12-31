@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
+import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -83,6 +83,8 @@ test("names projects and tasks", () => {
   assert.equal(projectName("/Users/me/My Shop/"), "my-shop");
   assert.equal(taskTitle("\n Fix it\nmore"), "Fix it");
   assert.equal(taskTitle("x".repeat(80)).length, 60);
+  assert.equal(taskTitle("Title" + " ".repeat(60) + "\r\nbody"), "Title");
+  assert.equal(tabName({ project: "alpha", title: "Legacy  \r" }), "alpha: Legacy");
 });
 
 test("reads task files, newest first, and shows broken ones", () => {
@@ -118,7 +120,10 @@ test("places tasks by file state and live terminal", () => {
   // A permission prompt in the terminal must be answered there.
   assert.ok(!at("approval", "blocked").canReply);
   assert.equal(at("approval", "working").page, "running");
-  assert.ok(at("running").stopped);
+  assert.deepEqual(at("running"), { page: "running", label: "Unknown" });
+  assert.deepEqual(placeTask({ state: "approval" }, { state: "other" }), { page: "approval", label: "Unknown" });
+  assert.equal(placeTask({ state: "running" }, undefined, null, false, true).label, "Starting");
+  assert.deepEqual(placeTask({ state: "approval" }, { state: "finished" }), { page: "approval", label: "Stopped", stopped: true });
   assert.ok(placeTask({ state: "running" }, { state: "finished" }).stopped);
 });
 

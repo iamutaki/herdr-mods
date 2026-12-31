@@ -5,11 +5,11 @@ export const appHome = () => `${G.home}/apphome`, home = () => G.home, props = (
 export const checking = () => false, closeOverlay = (o) => G.runs.push(["closeOverlay", o]);
 export const busy = { n: 0 };
 export const exec = (bin, args) => G.execRejects?.(bin, args) ? Promise.reject(new Error("timed out")) : new Promise((ok) => (busy.n++, execFile(bin, args, { env: { PATH: `${G.home}/bin:/usr/bin:/bin`, HOME: G.home } }, (e, stdout, stderr) => { busy.n--; ok({ code: e ? e.code : 0, stdout, stderr }); })));
-export const hc = async (a) => (G.runs.push(["hc", a]), { code: 0, stdout: "", stderr: "" });
+export const hc = async (a) => (G.runs.push(["hc", a]), G.hc ? G.hc(a) : { code: 0, stdout: "", stderr: "" });
 export const pickFiles = async () => G.files, pickFolder = async () => G.pick, settings = () => ({ zoom: 1 }), focused = () => null;
 export const readTextFile = async (f) => (existsSync(f) ? readFileSync(f, "utf8") : null);
 export const writeTextFile = async (f, t) => { if (G.writeFails) throw new Error("disk full"); G.writes.push(f); writeFileSync(f, t); };
-export const run = (name, args) => { G.runs.push([name, args]); if (name === "tab.new" && G.termFor) G.terminals.push(G.termFor(args)); };
+export const run = (name, args) => { G.runs.push([name, args]); if (name === "tab.new" && G.termFor) G.terminals.push(G.termFor({ ...args, name: args.name.trim() })); };
 export const setShared = (k, v) => { G.shared[k] = v; }, shared = (k) => G.shared[k];
 export const terminals = () => G.terminals, theme = () => new Proxy({}, { get: (_t, k) => k });
 // G.changed() reports a change in the watched folder.

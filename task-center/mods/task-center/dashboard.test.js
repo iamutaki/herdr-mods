@@ -39,7 +39,7 @@ test("counts match lists, limit of 3, every link", async () => {
     if (m > 3) { await go("tc-all-approval", "approval"); await go("tc-all-running", "running"); }
     await go("tc-dash-new", "new");
     assert.ok(v.task.focused > 0);
-    for (const p of ["approval", "running"]) { await click(v, `tc-page-${p}`); assert.equal(ids(v, p === "approval" ? "tc-done-" : "tc-done-").length, m); }
+    for (const p of ["approval", "running"]) { await click(v, `tc-page-${p}`); assert.equal(ids(v, p === "approval" ? "tc-done-" : "tc-recover-").length, m); }
     v.page = "dashboard";
     if (!m) { assert.match(body(v), /Nothing needs your approval\./); assert.match(body(v), /No tasks are running\./); assert.match(body(v), /last 7 days\|0\|/); }
     else assert.match(body(v), new RegExp(`last 7 days\\|${m}\\|`));
@@ -109,9 +109,12 @@ test("start negative: empty, double click, no terminal", async () => {
   const v = await boot(); await click(v, "tc-dash-new");
   v.task.set_value("   "); assert.equal(v.ready(), false); v.start(cx); await idle(); assert.equal(G.writes.length, 0);
   v.task.set_value("a"); v.start(cx); v.start(cx); await idle();
-  assert.equal(G.writes.length, 1); assert.match(v.error, /did not start/);
+  assert.equal(G.writes.length, 1); assert.match(v.error, /Check Herdr/);
+  assert.match(body(v), /Unknown/);
+  assert.doesNotMatch(body(v), /Stopped|Resume…/);
 });
 
+const exited = () => [{ address: "t1", state: "finished" }];
 const withCodex = async (options) => {
   const v = await boot(options);
   await withBins(v, ["codex"]);
@@ -168,7 +171,7 @@ test("Projects saves the Codex model and New Task uses it after reload", async (
 
 test("Resume sends Codex the original task and checkpoint with either model choice", async () => {
   for (const model of ["", "custom-model"]) {
-    const v = await withCodex({ tasks: { "1-a": task("running", 1, { task: "Fix the title" }) } });
+    const v = await withCodex({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", task: "Fix the title" }) } });
     await click(v, "tc-page-running");
     await click(v, "tc-resume-1-a");
     await pickCodex(v, "resume", model);
@@ -186,7 +189,7 @@ test("Resume sends Codex the original task and checkpoint with either model choi
 
 test("missing Codex is absent from all pickers and blocks Start and Resume", async () => {
   const roles = { coordinator: { agent: "codex" } };
-  const v = await withCodex({ tasks: { "1-a": task("running", 1, { roles }) } });
+  const v = await withCodex({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } });
   await click(v, "tc-page-new");
   await pickCodex(v, "coordinator");
   await click(v, "tc-default");
@@ -500,7 +503,7 @@ test("Open does not create a missing coordinator folder", async () => {
 });
 
 test("resume lists the task's images again", async () => {
-  const v = await boot({ tasks: { "1-a": task("running", 1, { task: "go", images: ["1-a.image-1.png"] }) } });
+  const v = await boot({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", task: "go", images: ["1-a.image-1.png"] }) } });
   G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
   v.page = "running";
   await click(v, "tc-resume-1-a");
@@ -608,7 +611,7 @@ test("Open shows an error for a missing tasks folder", async () => {
 
 test("resume ignores bad image values and keeps only plain image names", async () => {
   for (const images of ["a.png", { length: 1 }, null, 3, ["../a.png", "/etc/b.png", "..", "c.txt", 7, "d\ne.png", "ok.png"]]) {
-    const v = await boot({ tasks: { "1-a": task("running", 1, { task: "go", images }) } });
+    const v = await boot({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", task: "go", images }) } });
     G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
     v.page = "running";
     await click(v, "tc-resume-1-a");
@@ -924,4 +927,193 @@ test("a shared change offers Save as Project Default and writes it", async () =>
   const saved = readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
   assert.equal((saved.match(/effort: "high"/g) ?? []).length, 4);
   assert.equal(byId(v, "tc-default"), undefined); // they are the defaults now
+});
+
+const root = (address, name, status = "working") => ({ address, state: "live", status, labels: { where: `workspace / ${name}` } });
+const launches = () => G.runs.filter(([name]) => name === "tab.new").map(([, args]) => args);
+const calls = () => G.runs.filter(([name]) => name === "hc").map(([, args]) => args);
+
+test("Start and legacy Resume link the trimmed root for all agents and preserve the multiline task", async () => {
+  for (const [agent, bin] of Object.entries({ hermes: "hermes", cursor: "cursor-agent", claude: "claude", codex: "codex", gemini: "gemini", opencode: "opencode" })) {
+    const v = await boot();
+    await withBins(v, [bin]);
+    const original = `Fix it  ${agent === "hermes" ? "\n" : "\r\n"}  keep this body`;
+    v.roles.coordinator = { agent };
+    v.task.set_value(original);
+    G.termFor = ({ name }) => {
+      G.terminals.push({ ...root("child", name), parent: "t9" });
+      return root("t9", name);
+    };
+    v.start(cx);
+    await idle();
+    assert.equal(v.error, null, agent);
+    const [saved] = v.tasks;
+    assert.deepEqual([saved.title, saved.task, saved.terminal], ["Fix it", original, "t9"]);
+    assert.match(body(v), /Working/);
+
+    const legacy = { ...JSON.parse(readFileSync(saved.file)), title: "Fix it  \r" };
+    writeFileSync(saved.file, JSON.stringify(legacy));
+    G.terminals = [root("older", "alpha: Fix it")];
+    G.hc = () => ({ code: 0, stdout: JSON.stringify({ terminals: [{ address: "t9", state: "finished" }] }) });
+    await v.loadTasks();
+    assert.match(body(v), /Stopped/);
+    G.termFor = ({ name }) => root("t10", name);
+    await click(v, `tc-resume-${saved.id}`);
+    await click(v, `tc-resume-go-${saved.id}`);
+    assert.equal(v.error, null, agent);
+    assert.equal(launches().length, 2);
+    for (const tab of launches()) {
+      assert.equal(tab.name, "alpha: Fix it");
+      assert.equal(tab.argv[0], bin);
+      assert.ok((tab.task ?? tab.argv.at(-1)).endsWith(original));
+    }
+    assert.deepEqual([v.tasks[0].task, v.tasks[0].terminal], [original, "t10"]);
+    assert.ok(calls().every(([command]) => command === "ls"));
+  }
+});
+
+test("Starting has no Resume, and two new roots stay unlinked even after a timeout", async () => {
+  const v = await boot();
+  v.task.set_value("Same");
+  let release;
+  const sleep = cx.sleep;
+  cx.sleep = () => new Promise((resolve) => { release = resolve; });
+  try {
+    v.start(cx);
+    await idle();
+    assert.match(body(v), /Starting/);
+    assert.doesNotMatch(body(v), /Stopped|Unknown|Resume|Recover/);
+    G.terminals.push(root("t1", "alpha: Same"), root("t2", "alpha: Same"));
+  } finally {
+    cx.sleep = sleep;
+    release?.();
+  }
+  await idle();
+  assert.equal(v.tasks[0].terminal, null);
+  assert.match(body(v), /Unknown/);
+  assert.doesNotMatch(body(v), /Stopped|Resume…|Recover…/);
+  assert.deepEqual(calls(), []);
+});
+
+test("history batches missing local addresses, including an exit without a task file change", async () => {
+  const v = await boot({ terminals: [root("t1", "alpha: One")], hc: () => ({ terminals: exited() }), tasks: {
+    one: task("running", 1, { terminal: "t1" }),
+    two: task("approval", 2, { terminal: "t2" }),
+    three: task("done", 3, { terminal: "t3" }),
+    four: task("running", 4, { terminal: "t1", machine: { id: "other", name: "Studio" } }),
+  } });
+  v.page = "approval";
+  assert.match(body(v), /Unknown/);
+  assert.doesNotMatch(body(v), /terminal is closed|Stopped/);
+  assert.deepEqual(calls(), [["ls", "--all"]]);
+  G.terminals = [];
+  const tick = timers.find(([ms]) => ms === 3000)[1];
+  tick(cx);
+  await idle();
+  v.page = "running";
+  assert.match(body(v), /Stopped/);
+  assert.match(body(v), /On Studio/);
+  assert.ok(byId(v, "tc-resume-one"));
+  tick(cx);
+  await v.loadTasks();
+  assert.deepEqual(calls(), [["ls", "--all"], ["ls", "--all"]]);
+  await click(v, "tc-resume-one");
+  G.hc = () => ({ code: 1, stdout: JSON.stringify({ terminals: exited() }) });
+  await click(v, "tc-resume-go-one");
+  assert.equal(launches().length, 0);
+  assert.match(body(v), /Unknown/);
+  assert.equal(G.writes.length, 0);
+});
+
+test("missing, failed, ambiguous or live history never counts as an exit", async () => {
+  for (const hc of [() => { throw new Error("offline"); }, () => ({ stdout: "invalid" }), () => ({ terminals: [] }),
+    () => ({ terminals: [...exited(), ...exited()] }), () => ({ terminals: [{ address: "t1", state: "live" }] })]) {
+    const v = await boot({ hc, tasks: { one: task("running", 1, { terminal: "t1" }) } });
+    v.page = "running";
+    assert.match(body(v), /Unknown.*Check its terminal/);
+    assert.doesNotMatch(body(v), /Stopped|Resume…/);
+    assert.deepEqual(calls(), [["ls", "--all"]]);
+  }
+});
+
+test("unlinked recovery requires confirmation and consumes it once", async () => {
+  const v = await boot({ tasks: { one: task("running", 1) } });
+  v.page = "running";
+  await click(v, "tc-recover-one");
+  const confirm = byId(v, "tc-recover-go-one");
+  assert.match(text(confirm), /I checked/);
+  v.resume(v.resuming, cx);
+  await idle();
+  assert.equal(G.writes.length, 0);
+  G.termFor = ({ name }) => root("t1", name);
+  confirm.a.on_click({}, cx);
+  confirm.a.on_click({}, cx);
+  await idle();
+  confirm.a.on_click({}, cx);
+  await idle();
+  assert.equal(launches().length, 1);
+  assert.equal(v.tasks[0].terminal, "t1");
+  assert.deepEqual(calls(), []);
+});
+
+test("a late matching root blocks even a stale recovery confirmation", async () => {
+  const v = await boot({ tasks: { one: task("running", 1) } });
+  v.page = "running";
+  await click(v, "tc-recover-one");
+  const confirm = byId(v, "tc-recover-go-one");
+  G.terminals.push(root("t1", "alpha: running task 1"));
+  assert.equal(byId(v, "tc-recover-one"), undefined);
+  confirm.a.on_click({}, cx);
+  await idle();
+  assert.deepEqual([G.runs, G.writes], [[], []]);
+});
+
+test("Resume rechecks the file, live status and parent before stopping a coordinator", async () => {
+  const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
+  for (const change of [{ status: null }, { status: "unknown" }, { status: "working" }, { parent: "t0" }, { file: "done" }, { file: "moved" }]) {
+    const old = root("t1", "alpha: running task 1", "idle");
+    const v = await boot({ tasks: { one }, terminals: [old] });
+    v.page = "running";
+    await click(v, "tc-resume-one");
+    const go = byId(v, "tc-resume-go-one");
+    if (change.file) writeFileSync(v.tasks[0].file, JSON.stringify({ ...one, ...(change.file === "done" ? { state: "done" } : { terminal: "t2" }) }));
+    else {
+      Object.assign(old, change);
+      assert.ok(byId(v, "tc-open-one").a.on_click);
+      assert.equal(byId(v, "tc-resume-one"), undefined);
+      assert.equal(byId(v, "tc-resume-go-one"), undefined);
+    }
+    go.a.on_click({}, cx);
+    await idle();
+    assert.equal(launches().length, 0);
+    assert.ok(!calls().some(([cmd]) => cmd === "kill"));
+    assert.equal(G.writes.length, 0);
+  }
+});
+
+test("only a verified idle coordinator is replaced, never a local namesake of a remote task", async () => {
+  for (const remote of [false, true]) {
+    const roles = { coordinator: { agent: "claude" } };
+    const one = task("running", 1, { terminal: "t1", roles, ...(remote ? { machine: { id: "other", name: "Studio" } } : {}) });
+    const v = await boot({ tasks: { one }, terminals: [root("t1", "alpha: running task 1", "idle")] });
+    G.shared["task-center.machine"] = { id: "here", name: "Laptop" };
+    G.termFor = ({ name }) => root("t2", name);
+    v.page = "running";
+    await click(v, "tc-resume-one");
+    await click(v, "tc-resume-go-one");
+    assert.equal(v.error, null);
+    assert.deepEqual(calls(), remote ? [] : [["kill", "t1"]]);
+    assert.equal(v.tasks[0].terminal, "t2");
+    assert.equal(launches().length, 1);
+    if (remote) assert.match(launches()[0].task, /another computer, Studio/);
+  }
+});
+
+test("an approval task with a confirmed exit stays on the approval page and can resume", async () => {
+  const v = await boot({ tasks: { one: task("approval", 1, { terminal: "t1" }) }, hc: () => ({ terminals: exited() }) });
+  v.page = "approval";
+  assert.match(body(v), /Stopped/);
+  assert.ok(byId(v, "tc-resume-one").a.on_click);
+  assert.equal(byId(v, "tc-approve-one"), undefined);
+  assert.equal(byId(v, "tc-reply-one"), undefined);
 });
