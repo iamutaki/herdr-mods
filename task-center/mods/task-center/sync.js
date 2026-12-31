@@ -149,7 +149,8 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
       if (theirs.has(rec)) continue;
       const unchanged = (p) => local.get(p) === known.get(p) || local.get(p) === theirs.get(beside(p, to));
       // A changed record keeps its whole copy where it is.
-      if (local.has(rec) && !unchanged(rec)) continue;
+      // Nor is a task of this computer moved, or files whose record is not here.
+      if (!local.has(rec) || !unchanged(rec) || (await record(rec))?.machine?.id === me.id) continue;
       // The record last, so that an interrupted move is finished the next time.
       for (const path of all.filter((p) => !ARCHIVED.test(p) && belongsTo(p, rec)).sort((a, b) => (a === rec) - (b === rec))) {
         if (!TASK.test(path) || unchanged(path)) await move(path, beside(path, to));

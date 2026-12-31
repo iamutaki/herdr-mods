@@ -503,3 +503,14 @@ test("a folder is sent only when it belongs to a task", async (t) => {
   await a.sync();
   assert.deepEqual(await files(git), ["tasks/2.md"]);
 });
+
+test("an invented archive moves neither own tasks nor files without a record", async (t) => {
+  const { root, url, pcs: [a] } = await setup(t);
+  a.put("tasks/1.json", { title: "x", state: "running" });
+  a.put("tasks/1.md", "v1\n");
+  await a.sync();
+  a.put("tasks/notes/private.pdf", "pdf");
+  await attack(url, root, { "tasks/1.json": null, "tasks/1.md": null, [`${MONTH}/1.json`]: a.get("tasks/1.json"), [`${MONTH}/notes.json`]: EVIL });
+  await a.sync();
+  for (const f of ["tasks/1.json", "tasks/1.md", "tasks/notes/private.pdf"]) assert.ok(a.get(f), f);
+});
