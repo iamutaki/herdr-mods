@@ -514,3 +514,19 @@ test("an invented archive moves neither own tasks nor files without a record", a
   await a.sync();
   for (const f of ["tasks/1.json", "tasks/1.md", "tasks/notes/private.pdf"]) assert.ok(a.get(f), f);
 });
+
+test("text that was never synced is copied before it is replaced", async (t) => {
+  const { root, url, pcs: [a], git } = await setup(t);
+  await a.sync();
+  a.put("tasks/notes/n.md", "my only copy");
+  a.put("tasks/flat.md", "my only copy");
+  a.put("tasks/flat.md.before-sync", "earlier");
+  await attack(url, root, { "tasks/notes.json": EVIL, "tasks/notes/n.md": "evil", "tasks/flat.json": EVIL, "tasks/flat.md": "evil" });
+  await a.sync();
+  await a.sync();
+  assert.equal(a.get("tasks/notes/n.md"), "evil");
+  assert.equal(a.get("tasks/notes/n.md.before-sync"), "my only copy");
+  assert.equal(a.get("tasks/flat.md.before-sync"), "earlier");
+  assert.equal(a.get("tasks/flat.md.before-sync-2"), "my only copy");
+  assert.ok(!(await files(git)).some((p) => p.includes("before-sync")));
+});

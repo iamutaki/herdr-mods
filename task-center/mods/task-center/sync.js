@@ -93,6 +93,8 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
   const move = async (from, to) => {
     if (!(await linked(to))) await run("sh", ["-c", 'mkdir -p "${2%/*}" && { [ -e "$2" ] || [ -L "$2" ] || mv -n "$1" "$2"; }', "sh", full(from), full(to)]);
   };
+  // A copy beside the file, without replacing an earlier one.
+  const keep = (path) => run("sh", ["-c", 'c="$1.before-sync"; n=1; while [ -e "$c" ] && ! cmp -s "$1" "$c"; do n=$((n+1)); c="$1.before-sync-$n"; done; [ -e "$c" ] || cp "$1" "$c"', "sh", full(path)]);
   const record = async (path) => parse((await io.read(full(recordOf(path)))) ?? "");
   const isMine = async (path, archived) => {
     const text = await io.read(full(recordOf(path)));
@@ -186,6 +188,8 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
       } else if (path.endsWith(".json") && !parse(text)) continue;
       if (current === text) continue;
       await run("mkdir", ["-p", full(path.slice(0, path.lastIndexOf("/")))]);
+      // Never synced, so Git has no copy of it. The copy's name is never sent.
+      if (current !== null && !known.has(path) && known.get(unarchived(path)) !== local.get(path)) await keep(path);
       await io.write(full(path), text, current);
     }
 
