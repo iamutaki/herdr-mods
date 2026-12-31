@@ -129,9 +129,7 @@ export default class TaskCenter extends View {
     this.attempt(cx, () => this.load(cx));
     // Exiting a terminal does not necessarily change the task file.
     cx.timer.every(3000, (cx) => {
-      if (window()?.visible) cx.spawn(async (cx) => {
-        if (await this.checkHistory()) cx.notify();
-      });
+      if (window()?.visible) this.refreshHistory(cx);
     });
     this.keepSynced(cx);
     this.usage = null; // Claude Code's plan limits, or null when none are saved
@@ -155,12 +153,12 @@ export default class TaskCenter extends View {
     if (folder === this.folder) return;
     this.folder = folder;
     this.watching?.cancel();
+    this.watching = null;
     this.tasks = [];
     if (!folder) return;
     cx.spawn(async (cx) => {
-      await this.loadTasks();
+      await this.follow(cx);
       cx.notify();
-      this.follow(cx);
       await this.archive(cx);
     });
   }
@@ -200,8 +198,7 @@ export default class TaskCenter extends View {
     }
     const made = await exec("mkdir", ["-p", this.tasksDir()]);
     if (made.code) throw new Error(made.stderr.trim());
-    await this.loadTasks();
-    this.follow(cx);
+    await this.follow(cx);
     cx.spawn((cx) => this.archive(cx));
     // A docked panel must not take the keyboard when Herdr starts.
     if (!this.isPanel && this.page === "new") this.task.focus();
@@ -287,21 +284,28 @@ export default class TaskCenter extends View {
       if (JSON.stringify(current) === JSON.stringify(this.resuming.task)) this.resuming.task = current;
       else this.resuming = null;
     }
-    if (!this.isButton) await this.checkHistory();
   }
 
-  // Reloads the tasks when a file changes, until another folder is chosen.
-  follow(cx) {
-    const folder = this.folder;
+  // Arm the next watch before reading. Changes during the read will wake it
+  // as soon as we finish, even if terminal history is still pending.
+  async follow(cx) {
+    const watch = watchFolder(this.tasksDir());
+    this.watching = watch;
+    await this.loadTasks();
+    if (watch !== this.watching) return;
+    if (!this.isButton) this.refreshHistory(cx);
     cx.spawn(async (cx) => {
-      while (this.folder === folder) {
-        this.watching = watchFolder(this.tasksDir());
-        await this.watching;
-        if (this.folder !== folder) return;
-        await this.loadTasks();
-        cx.notify();
-        this.syncSoon(cx);
-      }
+      await watch;
+      if (watch !== this.watching) return;
+      await this.follow(cx);
+      cx.notify();
+      this.syncSoon(cx);
+    });
+  }
+
+  refreshHistory(cx) {
+    cx.spawn(async (cx) => {
+      if (await this.checkHistory()) cx.notify();
     });
   }
 
@@ -734,7 +738,7 @@ export default class TaskCenter extends View {
   // Tasks
 
   // Herdr drops exited terminals from terminals(). Batch missing local addresses
-  // outside render, retry inconclusive results slowly, and recheck before Resume.
+  // outside render, retry inconclusive results slowly, and recheck before acting.
   async checkHistory(recheck) {
     if (checking()) return;
     const visible = new Set(terminals().map((t) => t.address));
@@ -745,7 +749,7 @@ export default class TaskCenter extends View {
     }
     for (const id of this.history.keys()) if (!missing.has(id)) this.history.delete(id);
     const now = Date.now();
-    const due = [...missing].filter((id) => id === recheck || !(this.history.get(id)?.until > now));
+    const due = [...missing].filter((id) => recheck ? id === recheck : !(this.history.get(id)?.until > now));
     if (!due.length) return;
     const pending = { until: now + 30000 };
     for (const id of due) this.history.set(id, pending);
@@ -770,6 +774,10 @@ export default class TaskCenter extends View {
     const found = terminals().filter((t) => t.address === task.terminal);
     if (found.length) return found.length === 1 ? found[0] : undefined;
     if (this.history.get(task.terminal)?.finished) return { state: "finished" };
+  }
+
+  sameTask(task, current) {
+    return task.file === `${this.tasksDir()}/${task.id}.json` && JSON.stringify(current) === JSON.stringify(task);
   }
 
   // Changes fields of a task file, keeping what the agent wrote meanwhile.
@@ -911,10 +919,7 @@ export default class TaskCenter extends View {
   }
 
   // Opens a tab with the coordinator and records its terminal in the task file.
-  async launchCoordinator({ title, project, task, images, workers, roles, file, elsewhere }, resumed, cx) {
-    // A task from before tasks had folders goes on with its flat checkpoint.
-    const flat = resumed && !(await exec("test", ["-f", checkpointFile(file, true)])).code;
-    if (resumed && !flat) await exec("mkdir", ["-p", file.replace(/\.json$/, "")]);
+  async launchCoordinator({ title, project, task, images, workers, roles, file, elsewhere, flat = false }, resumed, cx) {
     const before = new Set(terminals().map((t) => t.address));
     const name = tabName({ project, title });
     run("tab.new", {
@@ -955,11 +960,13 @@ export default class TaskCenter extends View {
       if (["idle", "done", "blocked", "error"].includes(old.status) && matchesTab(old, tabName(task))) return "replace";
       return;
     }
-    // A same-name tab is a reason to wait, never proof of ownership.
-    if (this.history.get(task.terminal)?.present) return;
+    if (this.canRecover(task)) return "recover";
+  }
+
+  // A same-name tab is a reason to wait, never proof of ownership.
+  canRecover(task) {
     const name = tabName(task);
-    if (terminals().some((t) => t.address === task.terminal || (t.state !== "finished" && matchesTab(t, name)))) return;
-    return "recover";
+    return !this.history.get(task.terminal)?.present && !terminals().some((t) => t.address === task.terminal || (t.state !== "finished" && matchesTab(t, name)));
   }
 
   toggleResume(task, mode, cx) {
@@ -985,16 +992,25 @@ export default class TaskCenter extends View {
           if (!(await this.syncNow())) throw new Error("The task could not be synced. Try again.");
           await this.loadRegistry();
         }
-        // Recheck the exact task and action the user saw, even before a kill.
-        if (mode === "replace") await this.loadTasks(); // Another task may now share this terminal.
-        else if (!elsewhere && task.terminal) await this.checkHistory(task.terminal);
+        if (!this.registry.projects[task.project]) throw new Error(`Choose a folder for "${task.project}" under Projects first.`);
+        // Older tasks keep a flat checkpoint. Finish preparing the folder
+        // before the final checks or any change to the task.
+        const flat = !(await exec("test", ["-f", checkpointFile(task.file, true)])).code;
+        if (mode !== this.resumeMode(task)) throw new Error("The terminal changed. Check it again before resuming.");
+        if (!flat) {
+          const made = await exec("mkdir", ["-p", task.file.replace(/\.json$/, "")]);
+          if (made.code) throw new Error(made.stderr.trim());
+        }
+        if (!elsewhere && mode !== "replace" && task.terminal) await this.checkHistory(task.terminal);
         const text = await readTextFile(task.file);
-        const current = parseTask(task.file, text);
-        if (task.file !== `${this.tasksDir()}/${task.id}.json` || JSON.stringify(current) !== JSON.stringify(task) || mode !== this.resumeMode(task)) {
+        // Read all users of a live terminal last, with no history lookup or
+        // other asynchronous work between this snapshot and the kill.
+        if (mode === "replace") await this.loadTasks();
+        const current = this.tasks.find((t) => t.file === task.file);
+        if (!this.sameTask(task, current) || !this.sameTask(task, parseTask(task.file, text)) || mode !== this.resumeMode(task)) {
           await this.loadTasks();
           throw new Error("The task or its terminal changed. Check it again before resuming.");
         }
-        if (!this.registry.projects[task.project]) throw new Error(`Choose a folder for "${task.project}" under Projects first.`);
         const defaults = projectDefaults(this.registry, task.project).roles;
         const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...defaults, ...task.roles, coordinator } };
         if (mode === "replace") {
@@ -1004,8 +1020,14 @@ export default class TaskCenter extends View {
         this.starting = task.file;
         const record = { ...JSON.parse(text), ...fields, state: "running", note: `Resumed with ${AGENTS[coordinator.agent].label}`, options: [], terminal: null, ...(elsewhere ? { machine: shared(MACHINE), moved: new Date().toISOString() } : {}) };
         // A concurrent change must cancel this launch, not be overwritten by a retry.
-        await writeTextFile(task.file, `${JSON.stringify(record, null, 2)}\n`, text);
-        await this.launchCoordinator({ ...task, ...fields, elsewhere }, true, cx);
+        const saved = `${JSON.stringify(record, null, 2)}\n`;
+        await writeTextFile(task.file, saved, text);
+        if (mode === "recover" && !this.canRecover(task)) {
+          // Restore the question only if nobody has changed our write.
+          await writeTextFile(task.file, text, saved);
+          throw new Error("A possible coordinator appeared. Check Herdr before recovering.");
+        }
+        await this.launchCoordinator({ ...task, ...fields, elsewhere, flat }, true, cx);
       } finally {
         this.starting = false;
       }
@@ -1093,10 +1115,28 @@ export default class TaskCenter extends View {
       .child(icon("chevron").size(16).text_color(t.muted));
   }
 
+  placement(task) {
+    const terminal = this.terminal(task);
+    return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task), this.together(task), this.starting === task.file) };
+  }
+
+  canFinish({ task, page, stopped }) {
+    return !this.starting && !task.broken && !this.elsewhere(task) && (page === "approval" || Boolean(stopped));
+  }
+
   markDone(task, cx) {
     this.attempt(cx, async () => {
-      await this.update(task.file, { state: "done", finished: new Date().toISOString() });
-      await this.loadTasks();
+      try {
+        if (task.terminal && !this.elsewhere(task)) await this.checkHistory(task.terminal);
+        const text = await readTextFile(task.file);
+        if (!this.sameTask(task, parseTask(task.file, text)) || !this.canFinish(this.placement(task))) {
+          throw new Error("The task or its terminal changed. Check it again before marking it done.");
+        }
+        const record = { ...JSON.parse(text), state: "done", finished: new Date().toISOString() };
+        await writeTextFile(task.file, `${JSON.stringify(record, null, 2)}\n`, text);
+      } finally {
+        await this.loadTasks();
+      }
     });
   }
 
@@ -1457,7 +1497,7 @@ export default class TaskCenter extends View {
     const free = !this.answering;
     const choice = this.chosenOption(task);
     const choosing = canReply && task.options.length > 0;
-    const canFinish = !task.broken && !elsewhere && label !== "Starting" && (waiting || Boolean(stopped));
+    const canFinish = this.canFinish(placed);
     const hasActions = canFinish || mode || canReply;
     const detail = task.note || (canReply ? "The agent is waiting for you. Open it to see why." : label);
     return this.card(t, [
@@ -1661,10 +1701,7 @@ export default class TaskCenter extends View {
   render() {
     if (this.redirect) return div();
     const t = theme();
-    const placed = this.tasks.map((task) => {
-      const terminal = this.terminal(task);
-      return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task), this.together(task), this.starting === task.file) };
-    });
+    const placed = this.tasks.map((task) => this.placement(task));
     if (this.isButton) return this.buttonView(t, placed);
     const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "settings" ? this.settingsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
     const compact = this.compact();

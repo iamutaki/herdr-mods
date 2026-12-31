@@ -960,7 +960,8 @@ test("Start and legacy Resume link the trimmed root for all agents and preserve 
     writeFileSync(saved.file, JSON.stringify(legacy));
     G.terminals = [root("older", "alpha: Fix it")];
     G.hc = () => ({ code: 0, stdout: JSON.stringify({ terminals: [{ address: "t9", state: "finished" }] }) });
-    await v.loadTasks();
+    G.changed();
+    await idle();
     assert.match(body(v), /Stopped/);
     G.termFor = ({ name }) => root("t10", name);
     await click(v, `tc-resume-${saved.id}`);
@@ -1262,4 +1263,107 @@ test("a failed sync leaves old tasks in place, without an error", async () => {
   await v.archive(cx);
   await idle();
   assert.deepEqual([v.error, existsSync(`${G.home}/coord/tasks/1-a.json`)], [null, true]);
+});
+
+test("a slow history lookup cannot hide a relink during initial load or a later reload", async () => {
+  let release;
+  const hc = () => new Promise((resolve) => { release = resolve; });
+  const one = task("running", 1, { terminal: "t1" });
+  const v = await boot({ tasks: { one }, hc, terminals: [root("active", "alpha: active")] });
+  v.page = "running";
+  const relink = (terminal) => {
+    writeFileSync(v.tasks[0].file, JSON.stringify({ ...one, terminal }));
+    G.changed?.();
+  };
+  for (const missing of ["t1", "t2"]) {
+    if (missing === "t2") {
+      relink(missing);
+      await idle();
+    }
+    assert.equal(v.tasks[0].terminal, missing);
+    relink("active");
+    await idle();
+    const during = body(v);
+    release({ terminals: [{ address: missing, state: "finished" }] });
+    await idle();
+    assert.match(during, /Working/);
+    assert.match(body(v), /Working/);
+    assert.equal(byId(v, "tc-done-one"), undefined);
+  }
+});
+
+test("Mark Done rejects a changed file, a working terminal and an unconfirmed exit", async () => {
+  const one = task("running", 1, { terminal: "t1" });
+  for (const change of ["relink", "working", "unknown", "none"]) {
+    const v = await boot({ tasks: { one }, listed: exited() });
+    v.page = "running";
+    const file = v.tasks[0].file;
+    const done = byId(v, "tc-done-one");
+    if (change === "relink") writeFileSync(file, JSON.stringify({ ...one, terminal: "t2" }));
+    if (change === "working") G.terminals.push(root("t1", "alpha: running task 1"));
+    if (change === "unknown") G.hcFails = true;
+    const before = readFileSync(file, "utf8");
+    done.a.on_click({}, cx);
+    await idle();
+    if (change === "none") assert.equal(JSON.parse(readFileSync(file)).state, "done");
+    else {
+      assert.equal(readFileSync(file, "utf8"), before, change);
+      assert.deepEqual(G.writes, []);
+    }
+  }
+});
+
+test("Resume checks for shared use after checkpoint preparation without waiting for unrelated history", async () => {
+  const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
+  const v = await boot({ tasks: { one }, terminals: [root("t1", "alpha: running task 1", "idle")] });
+  v.page = "running";
+  await click(v, "tc-resume-one");
+  writeFileSync(`${v.tasksDir()}/other.json`, JSON.stringify(task("running", 2, { terminal: "missing" })));
+  G.execRejects = (bin, args) => {
+    if (bin === "test" && args[1].endsWith("/one.md")) {
+      writeFileSync(`${v.tasksDir()}/shared.json`, JSON.stringify(task("approval", 3, { terminal: "t1" })));
+    }
+    return false;
+  };
+  try {
+    await click(v, "tc-resume-go-one");
+  } finally {
+    G.execRejects = null;
+  }
+  assert.match(v.error, /task or its terminal changed/);
+  assert.deepEqual([taskRuns(), G.writes], [[], []]);
+});
+
+test("Recovery cancels without rewriting the task if a root appears during checkpoint preparation", async () => {
+  const one = task("approval", 1, { note: "Keep this question", options: ["Yes", "No"] });
+  const v = await boot({ tasks: { one } });
+  v.page = "approval";
+  await click(v, "tc-recover-one");
+  G.execRejects = (bin, args) => {
+    if (bin === "mkdir" && args[1].endsWith("/one")) G.terminals.push(root("late", "alpha: approval task 1"));
+    return false;
+  };
+  try {
+    await click(v, "tc-recover-go-one");
+  } finally {
+    G.execRejects = null;
+  }
+  assert.equal(G.terminals[0].address, "late");
+  assert.deepEqual([taskRuns(), G.writes], [[], []]);
+  assert.deepEqual(JSON.parse(readFileSync(v.tasks[0].file)), one);
+});
+
+test("Recovery restores the approval if a matching root appears during the task write", async () => {
+  const one = task("approval", 1, { note: "Keep this question", options: ["Yes", "No"] });
+  const v = await boot({ tasks: { one } });
+  v.page = "approval";
+  await click(v, "tc-recover-one");
+  G.writes.push = function (file) {
+    if (!this.length) G.terminals.push(root("late", "alpha: approval task 1"));
+    return Array.prototype.push.call(this, file);
+  };
+  await click(v, "tc-recover-go-one");
+  assert.match(v.error, /Check Herdr/);
+  assert.deepEqual(taskRuns(), []);
+  assert.deepEqual(JSON.parse(readFileSync(v.tasks[0].file)), one);
 });
