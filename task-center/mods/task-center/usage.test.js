@@ -109,6 +109,6 @@ test("keeps a history of changed Claude Code limits", (t) => {
   assert.equal(files.length, 1);
   assert.match(files[0], /^history-claude-\d{4}-\d\d\.jsonl$/);
   const lines = readFileSync(join(dir, files[0]), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(lines.map((l) => l.rate_limits.five_hour.used_percentage), [10, 10, 12, 15]);
+  assert.deepEqual(lines.map((l) => l.rate_limits.five_hour.used_percentage), [10, 12, 15]);
   assert.deepEqual(Object.keys(lines[0]), ["at", "rate_limits"]);
 });

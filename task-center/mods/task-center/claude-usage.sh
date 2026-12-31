@@ -10,8 +10,11 @@ limits=$(printf %s "$input" | grep -oE '"rate_limits" *: *\{([^{}]|\{[^{}]*\})*\
 [ -n "$session" ] && [ -n "$limits" ] || exit 0
 
 mkdir -p "$dir" && file="$dir/claude-$session.json" && line="{\"at\":$(date +%s),$limits}"
-# Compared with this session's own last report, so idle sessions add nothing.
-grep -qF "$limits" "$file" 2>/dev/null || printf '%s\n' "$line" >> "$dir/history-claude-$(date +%Y-%m).jsonl"
+# Idle sessions repeat their own last report, and several sessions report the
+# same change: neither adds a line.
+history="$dir/history-claude-$(date +%Y-%m).jsonl"
+grep -qF "$limits" "$file" 2>/dev/null || tail -n 1 "$history" 2>/dev/null | grep -qF "$limits" ||
+  printf '%s\n' "$line" >> "$history"
 printf '%s\n' "$line" > "$file.$$" && mv "$file.$$" "$file"
 find "$dir" -name 'claude-*' -mtime +8 -delete 2>/dev/null
 find "$dir" -name 'history-claude-*' -mtime +92 -delete 2>/dev/null
