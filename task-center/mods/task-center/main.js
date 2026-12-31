@@ -10,9 +10,10 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { checking, closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskTitle, timeLabel, validModel } from "./core.js";
+import { appHome, checking, closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel } from "./core.js";
 import { repoName, sync } from "./sync.js";
+import { readUsage, setUsage, timeUntil, usageState } from "./usage.js";
 
 const FOLDER = "task-center.folder";
 const SYNC = "task-center.sync"; // { folder, repo } while sync is on
@@ -30,6 +31,8 @@ const ROLES = [
 ];
 // Page, label, icon, and the theme color of its tile.
 const PAGES = [
+  ["dashboard", "Dashboard", () => icon("dashboard"), "muted"],
+  ["usage", "Usage", () => icon("usage"), "ansi6"],
   ["new", "New Task", () => chrome("square-pen"), "ansi4"],
   ["approval", "Needs Approval", () => icon("bell"), "ansi1"],
   ["running", "Running", () => icon("play"), "ansi3"],
@@ -42,6 +45,7 @@ const DRAFT = {
 };
 const PANEL = "task-center";
 const docked = (node) => node?.id === PANEL || Boolean(node?.children?.some(docked));
+const LISTED = 3; // tasks per list on the dashboard
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
@@ -66,7 +70,7 @@ export default class TaskCenter extends View {
       });
       return;
     }
-    this.page = "new";
+    this.page = "dashboard";
     this.registry = null;
     this.installed = [];
     this.models = {}; // agent -> string[], or "loading"
@@ -94,6 +98,14 @@ export default class TaskCenter extends View {
     this.settingSync = false; // the sync form shows
     this.attempt(cx, () => this.load(cx));
     this.keepSynced(cx);
+    this.usage = null; // Claude Code's plan limits, or null when none are saved
+    this.usageOn = null; // "on", "off", or "other"
+    const usage = () => cx.spawn(async (cx) => {
+      await this.loadUsage();
+      cx.notify();
+    });
+    cx.timer.every(30000, () => { if (window()?.visible) usage(); });
+    usage();
   }
 
   // The button follows the folder chosen in the window.
@@ -149,7 +161,7 @@ export default class TaskCenter extends View {
     await this.loadTasks();
     this.follow(cx);
     // A docked panel must not take the keyboard when Herdr starts.
-    if (!this.isPanel) this.task.focus();
+    if (!this.isPanel && this.page === "new") this.task.focus();
   }
 
   tasksDir() {
@@ -189,6 +201,114 @@ export default class TaskCenter extends View {
         this.syncSoon(cx);
       }
     });
+  }
+
+  // Usage
+
+  async claudeSettings() {
+    // The real file, so that a link to it stays a link.
+    const r = await exec("sh", ["-c", 'f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; realpath "$f" 2>/dev/null || echo "$f"']);
+    return r.stdout.trim();
+  }
+
+  async loadUsage() {
+    const r = await exec("sh", ["-c", 'cat "$1"/claude-*.json 2>/dev/null; true', "sh", `${home()}/.local/state/task-center/usage`]);
+    this.usage = readUsage(r.stdout, Date.now());
+    try {
+      this.usageOn = usageState(await readTextFile(await this.claudeSettings()));
+    } catch {
+      this.usageOn = "other";
+    }
+  }
+
+  switchUsage(on, cx) {
+    this.attempt(cx, async () => {
+      const file = await this.claudeSettings();
+      const text = await readTextFile(file);
+      await writeTextFile(file, setUsage(text, on, `${appHome()}/mods/task-center/claude-usage.sh`), text);
+      await this.loadUsage();
+    });
+  }
+
+  usageColor(t, used) {
+    return used >= 90 ? t.blocked : used >= 70 ? t.working : null;
+  }
+
+  usagePage(t) {
+    const { usage, usageOn } = this;
+    const on = usageOn === "on";
+    const limits = on ? usage?.limits ?? [] : [];
+    const limit = ({ key, label, used, resets }) => h_flex().id(`tc-limit-${key}`).flex_none().h(32).px(12).gap(10).items_center().text_size(12.5)
+      .tooltip(`${resets ? `Resets ${timeLabel(resets)}` : "Reset. The next answer brings new numbers"}. Updated ${timeLabel(usage.at)}.`)
+      .child(div().w(48).flex_none().child(label))
+      .child(div().flex_1().h(4).rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(this.usageColor(t, used) ?? t.accent).w(`${used}%`)))
+      .child(h_flex().w(34).flex_none().justify_end().text_color(this.usageColor(t, used) ?? t.foreground).child(`${Math.floor(used)}%`))
+      .child(h_flex().w(52).flex_none().justify_end().text_size(11.5).text_color(t.muted).child(resets ? timeUntil(resets - Date.now()) : "–"));
+    const about = usageOn === null ? null
+      : usageOn === "other" ? "Claude Code already has another status line, so its limits can't be read."
+      : !on ? "Adds a status line to Claude Code that shows your plan limits and saves them on this computer."
+      : limits.length ? null : "Waiting for Claude Code's next answer. API keys have no limits to show.";
+    return [this.card(t, [
+      h_flex().flex_none().h(36).pl(12).pr(6).gap(8).items_center().text_size(13)
+        .child(this.agentIcon("claude")).child(div().flex_1().child("Claude Code"))
+        .children(usageOn === null || usageOn === "other" ? [] : [this.button(t, "tc-usage", on ? "Turn Off" : "Turn On", (_e, cx) => this.switchUsage(!on, cx), { primary: !on })]),
+      ...limits.map(limit),
+      ...(about ? [div().px(12).py(7).text_size(11.5).line_height("16px").text_color(t.muted).child(about)] : []),
+    ])];
+  }
+
+  // Dashboard
+
+  dashboardPage(t, placed) {
+    const compact = this.compact();
+    const of = (page) => placed.filter((p) => p.page === page);
+    const [approval, running, done] = ["approval", "running", "done"].map(of);
+    const stat = ([page, label, n, color]) => v_flex().id(`tc-stat-${page}`).flex_1().flex_basis(0).min_w(0).px(compact ? 6 : 10).py(8).gap(1).rounded(10).bg(t.surface).border_1().border_color(t.border)
+      .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.show(page, cx))
+      .child(div().text_size(17).font_semibold().text_color(n && color ? color : t.foreground).child(String(n)))
+      .child(div().truncate().text_size(11).text_color(t.muted).child(label));
+    const list = (page, label, items) => {
+      const line = (p) => h_flex().id(`tc-dash-${p.task.id}`).flex_none().h(30).px(12).gap(8).items_center().text_size(12.5)
+        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.show(page, cx))
+        .child(this.statusMark(t, p))
+        .child(div().flex_1().min_w(0).truncate().child(p.task.title))
+        .child(div().flex_none().max_w("45%").truncate().text_size(11.5).text_color(t.muted).child(p.label === "Working" ? p.task.project : this.taskPlace(p)));
+      return v_flex().flex_none().gap(5)
+        .child(h_flex().px(4).items_center().text_size(11.5).text_color(t.muted).child(div().flex_1().child(label))
+          .children(items.length > LISTED ? [div().id(`tc-all-${page}`).text_color(t.accent).cursor_pointer().on_click((_e, cx) => this.show(page, cx)).child(`Show all ${items.length}`)] : []))
+        .child(items.length ? this.card(t, items.slice(0, LISTED).map(line)) : div().px(4).text_size(12).text_color(t.dim).child(EMPTY[page]));
+    };
+    const today = new Date().toDateString();
+    const finished = done.filter((p) => new Date(p.task.finished ?? "").toDateString() === today).length;
+    const limits = this.usageOn === "on" ? this.usage?.limits ?? [] : [];
+    return [
+      h_flex().flex_none().gap(compact ? 6 : 8).children([
+        ["approval", "Approval", approval.length, t.blocked],
+        ["running", "Running", running.length],
+        ["done", compact ? "Done" : "Completed", done.length],
+        ["projects", "Projects", Object.keys(this.registry?.projects ?? {}).length],
+      ].map(stat)),
+      list("approval", "Needs Approval", approval),
+      list("running", "Running", running),
+      ...(finished || limits.length ? [h_flex().flex_none().px(4).gap(10).items_center().text_size(11.5).text_color(t.muted)
+        .child(div().flex_1().min_w(0).truncate().child(finished ? `${finished} completed today` : ""))
+        .children(limits.length ? [h_flex().id("tc-dash-usage").flex_none().gap(8).items_center().cursor_pointer().on_click((_e, cx) => this.show("usage", cx))
+          .child(this.agentIcon("claude"))
+          .children(limits.map((l) => div().text_color(this.usageColor(t, l.used) ?? t.muted).child(`${l.label} ${Math.floor(l.used)}%`)))] : [])] : []),
+    ];
+  }
+
+  // What a task is doing: a spinner, or a dot that pulses when it waits for the person.
+  statusMark(t, { page, label, stopped }) {
+    if (label === "Working") return this.spinner(t.working);
+    const waiting = page === "approval";
+    return div().size(7).flex_none().rounded(4).bg(waiting || stopped ? t.blocked : t.idle)
+      .when(waiting, (el) => el.loop("opacity", { from: 0.3, to: 1, period: 1400 }));
+  }
+
+  // The project, and what the page doesn't already say about the state.
+  taskPlace({ task, page, label }) {
+    return [task.project, page === "approval" && !this.elsewhere(task) ? "" : label].filter(Boolean).join(" · ");
   }
 
   // Sync
@@ -432,9 +552,8 @@ export default class TaskCenter extends View {
       try {
         await this.requireIgnored("tasks/");
         const now = new Date();
-        const id = now.toISOString().replace(/\D/g, "").slice(0, 17);
-        const file = `${this.tasksDir()}/${id}.json`;
         const task = this.task.value().trim();
+        const file = `${this.tasksDir()}/${taskId(now, task)}.json`;
         const title = taskTitle(task);
         const { resume: _resume, ...roles } = this.roles;
         // What it takes to start the task again later.
@@ -716,9 +835,9 @@ export default class TaskCenter extends View {
   }
 
   // A two-line row with something at its right end.
-  item(t, glyph, title, sub, right) {
+  item(t, glyph, title, sub, right, picture = null) {
     return h_flex().flex_none().px(12).py(8).gap(10).items_center()
-      .children(glyph ? [glyph.size(15).flex_none().text_color(t.muted)] : [])
+      .children(glyph ? [glyph.size(15).flex_none().text_color(t.muted)] : picture ? [picture] : [])
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_size(13).child(title))
         .child(div().truncate().text_size(11.5).text_color(t.muted).child(sub)))
@@ -796,10 +915,10 @@ export default class TaskCenter extends View {
   }
 
   // A task with everything it says, and what can be done about it.
-  taskCard(t, { task, page, label, live, stopped, canReply }) {
+  taskCard(t, placed) {
+    const { task, page, label, live, stopped, canReply } = placed;
     const waiting = page === "approval";
     const elsewhere = this.elsewhere(task);
-    const color = waiting || stopped ? t.blocked : label === "Working" ? t.working : t.idle;
     const canResume = !task.broken && label !== "Working" && Boolean(this.registry);
     const replying = canReply && this.replyTo === task.id;
     const free = !this.answering;
@@ -809,10 +928,9 @@ export default class TaskCenter extends View {
     return this.card(t, [
       v_flex().px(12).py(10).gap(4)
         .child(h_flex().gap(8).items_center()
-          .child(label === "Working" ? this.spinner(color)
-            : div().size(7).flex_none().rounded(4).bg(color).when(waiting, (el) => el.loop("opacity", { from: 0.3, to: 1, period: 1400 })))
+          .child(this.statusMark(t, placed))
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title))
-          .child(div().flex_none().text_size(11.5).text_color(t.muted).child([task.project, waiting && !elsewhere ? "" : label].filter(Boolean).join(" · "))))
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
         .when(waiting && !live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
         .when(waiting && live && !canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)
@@ -942,6 +1060,8 @@ export default class TaskCenter extends View {
   sidebar(t, placed) {
     const count = (page) => placed.filter((p) => p.page === page).length;
     const working = placed.some((p) => p.label === "Working");
+    // The fullest limit, shown once it matters.
+    const high = this.usageOn === "on" ? Math.max(0, ...(this.usage?.limits ?? []).map((l) => l.used)) : 0;
     return v_flex().w(176).flex_none().h_full().p(10).gap(2).bg(t.surface).border_r_1().border_color(t.border)
       .child(h_flex().h(22).mb(8).pl(4).items_center()
         .child(div().id("tc-close").size(12).rounded(6).bg(t.ansi1).cursor_pointer().hover((s) => s.opacity(0.7)).on_click(() => this.close())))
@@ -955,6 +1075,7 @@ export default class TaskCenter extends View {
           .child(this.tile(t, glyph(), color))
           .child(div().flex_1().child(label))
           .when(page === "running" && working, (el) => el.child(this.spinner(on ? t.accent_foreground : t.working)))
+          .when(page === "usage" && high >= 70, (el) => el.child(div().text_size(11.5).text_color(on ? t.accent_foreground : high >= 90 ? t.blocked : t.working).child(`${Math.floor(high)}%`)))
           .when(n > 0, (el) => el.child(page === "approval" ? this.waitingBadge(t, n) : div().text_size(11.5).text_color(on ? t.accent_foreground : t.muted).child(String(n))));
       }));
   }
@@ -967,7 +1088,7 @@ export default class TaskCenter extends View {
       return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task)) };
     });
     if (this.isButton) return this.buttonView(t, placed);
-    const body = this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
+    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
     const compact = this.compact();
     return h_flex().id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
       .on_size_change((size, cx) => { this.width = size.width; this.height = size.height; cx.notify(); })
@@ -977,7 +1098,9 @@ export default class TaskCenter extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         // Padding on the scroll area itself would make every page scroll by that much.
         .child(v_flex().flex_none().p(compact ? 12 : 16).gap(12)
-        .child(div().flex_none().text_size(15).font_semibold().child(PAGES.find(([p]) => p === this.page)[1]))
+        .child(h_flex().flex_none().h(24).items_center()
+          .child(div().flex_1().text_size(15).font_semibold().child(PAGES.find(([p]) => p === this.page)[1]))
+          .children(this.page === "dashboard" && this.registry ? [this.button(t, "tc-dash-new", "New Task", (_e, cx) => this.show("new", cx), { primary: true })] : []))
         .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(this.error ?? "")))
         .children(body)));
   }

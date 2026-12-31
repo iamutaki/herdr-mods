@@ -2,11 +2,11 @@
 
 A small floating window, styled like a settings app, for starting coding tasks and seeing which ones need you. A sidebar on the left lists the pages; rounded cards with hairline-split rows fill the right.
 
-![New Task](screenshots/new-task.png)
+![Dashboard](screenshots/dashboard.png)
 
 ## What you see
 
-- A 720 × 500 window. The 176 px sidebar has a red 12 px close dot, then New Task, Needs Approval, Running, Completed, and Projects. Needs Approval and Running show a count when it is not zero. The selected page has the accent color.
+- A 720 × 500 window. The 176 px sidebar has a red 12 px close dot, then Dashboard, Usage, New Task, Needs Approval, Running, Completed, and Projects. Needs Approval and Running show a count when it is not zero. The selected page has the accent color.
 - **New Task:** a text field; a card with Project and Max workers; a card with Coordinator, Developer, Tester, and Reviewer, each with agent, model, and effort; a Start button.
 - **Needs Approval, Running:** one card per task with its whole note, then the actions that apply: Mark Done, Open, Resume…, Reply…, and Approve.
 - **Completed:** a card with one row per task: title, project and note, and a colored status dot. Completed tasks show when they finished, newest first.
@@ -26,6 +26,8 @@ A small floating window, styled like a settings app, for starting coding tasks a
 - Approve sends the agent a message quoting the request that was shown; Reply sends typed text. Both use `hc send` and set the file state to `running`. When the agent shows a prompt of its own, only Open is offered.
 - Needs Approval has a badge that pulses, and Running a spinner that turns only while an agent works. Both also show in the sidebar button. Use the native `loop` and `spin`, never a timer.
 - Choosing a project fills in its `defaults`, then the general ones. When the choices differ, Save as Project Default writes them to the file that defines the project.
+- The app opens on the Dashboard: a row of counts that open their pages, up to three tasks each for Needs Approval and Running, and one line with today's completed tasks and the Claude limits. It uses only data that is already loaded.
+- Usage has one line per limit, and explains itself only when it is off or has no data. It shows Claude Code's plan limits. `claude-usage.sh` is its status line, the documented source of `rate_limits`, and saves one small file per session. Never read the Claude sign-in, and never replace another status line. Within one window use only grows, so the highest number wins over idle sessions.
 - Sync is off by default. `sync.js` pushes tasks, checkpoints, and private projects to a private GitHub repository, checked with `gh` before every push. Its Git folder is in `~/.local/state/task-center/`, outside the coordinator folder.
 - A task records its `machine`. Never look up the terminal of a task from another computer: the same address can be another agent here. Such a task offers only Resume…, which moves it.
 - Resume… is offered unless the agent is working. It asks for agent, model, and effort, ends the old terminal, and starts a new coordinator told to read the checkpoint `tasks/<id>.md`. It refuses while the old agent runs in a terminal Task Center did not start.

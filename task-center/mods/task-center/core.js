@@ -197,6 +197,18 @@ export const taskTitle = (task) => {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line;
 };
 
+// A task's file name: the UTC time, so that files sort by age, then its first words.
+export function taskId(date, task) {
+  const words = task.trim().split("\n")[0].normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  let slug = "";
+  for (const word of words) {
+    const next = slug ? `${slug}-${word}` : word.slice(0, 40);
+    if (next.length > 40) break;
+    slug = next;
+  }
+  return [date.toISOString().replace(/\D/g, "").slice(0, 17), slug].filter(Boolean).join("-");
+}
+
 // Input: for each file, \x1e, its path, a newline, its text.
 export function parseTasks(out) {
   return out.split("\x1e").slice(1).map((part) => {

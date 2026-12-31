@@ -167,6 +167,16 @@ test("a deleted task stays on the other computer, and a broken one is not sent",
   assert.equal(b.get("tasks/2.json"), null);
 });
 
+test("syncs named tasks with their worker checkpoints", async (t) => {
+  const { pcs: [a, b] } = await setup(t);
+  a.put("tasks/20260102030405006-fix-cart.json", { title: "x" });
+  a.put("tasks/20260102030405006-fix-cart.dev-api.md", "step 1\n");
+  await a.sync();
+  await b.sync();
+  assert.equal(b.task("20260102030405006-fix-cart").machine.id, "a");
+  assert.equal(b.get("tasks/20260102030405006-fix-cart.dev-api.md"), "step 1\n");
+});
+
 test("changes made while offline are sent later", async (t) => {
   const { pcs: [a, b] } = await setup(t);
   await a.sync();
