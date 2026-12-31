@@ -94,8 +94,9 @@ test("start builds file name and record, launch stubbed", async () => {
     v.task.set_value(input);
     await click(v, "tc-start");
     assert.equal(v.error, null);
-    const files = readdirSync(`${G.home}/coord/tasks`);
+    const [folder, ...files] = readdirSync(`${G.home}/coord/tasks`).sort();
     assert.equal(files.length, 1);
+    assert.equal(files[0], `${folder}.json`);
     const r = JSON.parse(readFileSync(`${G.home}/coord/tasks/${files[0]}`));
     assert.match(files[0], /^\d{17}(-[a-z0-9-]{1,40})?\.json$/);
     assert.equal(r.task, input.trim()); assert.equal(r.state, "running"); assert.equal(r.terminal, "t9"); assert.equal(r.project, "alpha"); assert.equal(r.workers, 1);
@@ -543,8 +544,9 @@ test("Start waits for a running paste and takes it into that task", async () => 
   assert.deepEqual(taskFiles(), []);
   writeFileSync(`${G.home}/go`, "");
   await idle();
-  const [image, record] = taskFiles();
-  assert.deepEqual(JSON.parse(readFileSync(`${G.home}/coord/tasks/${record}`, "utf8")).images, [image]);
+  const [folder, record] = taskFiles();
+  assert.deepEqual(JSON.parse(readFileSync(`${G.home}/coord/tasks/${record}`, "utf8")).images, [`${folder}/image-1.png`]);
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks/${folder}`), ["image-1.png"]);
   assert.deepEqual([v.images, readdirSync(pastedDir())], [[], []]);
 });
 
@@ -607,7 +609,7 @@ test("Open shows an error for a missing tasks folder", async () => {
 });
 
 test("resume ignores bad image values and keeps only plain image names", async () => {
-  for (const images of ["a.png", { length: 1 }, null, 3, ["../a.png", "/etc/b.png", "..", "c.txt", 7, "d\ne.png", "ok.png"]]) {
+  for (const images of ["a.png", { length: 1 }, null, 3, ["../a.png", "/etc/b.png", "..", "c.txt", 7, "d\ne.png", "ok.png", "1-a.image-1.png", "1-a/image-2.png"]]) {
     const v = await boot({ tasks: { "1-a": task("running", 1, { task: "go", images }) } });
     G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
     v.page = "running";
@@ -615,7 +617,7 @@ test("resume ignores bad image values and keeps only plain image names", async (
     await click(v, "tc-resume-go-1-a");
     assert.equal(v.error, null);
     const sent = G.runs.find(([n]) => n === "tab.new")[1].task;
-    assert.deepEqual(sent.split("\n").filter((l) => l.startsWith("- ")), Array.isArray(images) ? [`- ${G.home}/coord/tasks/ok.png`] : []);
+    assert.deepEqual(sent.split("\n").filter((l) => l.startsWith("- ")), Array.isArray(images) ? ["1-a.image-1.png", "1-a/image-2.png"].map((n) => `- ${G.home}/coord/tasks/${n}`) : []);
   }
 });
 
@@ -664,7 +666,7 @@ test("a paste that failed earlier does not block a later Start", async () => {
   assert.ok(v.error);
   await click(v, "tc-start");
   assert.equal(v.error, null);
-  assert.equal(taskFiles().length, 1);
+  assert.equal(taskFiles().filter((f) => f.endsWith(".json")).length, 1);
 });
 
 test("a paste script that is stopped leaves no file", async () => {
@@ -925,3 +927,23 @@ test("a shared change offers Save as Project Default and writes it", async () =>
   assert.equal((saved.match(/effort: "high"/g) ?? []).length, 4);
   assert.equal(byId(v, "tc-default"), undefined); // they are the defaults now
 });
+
+test("Start makes the task folder; Resume keeps the flat checkpoint of an older task", async () => {
+  const v = await newTask();
+  await click(v, "tc-start");
+  const [folder] = taskFiles();
+  assert.ok(statSync(`${G.home}/coord/tasks/${folder}`).isDirectory());
+  assert.ok(JSON.stringify(G.runs.find(([n]) => n === "tab.new")).includes(`${folder}/checkpoint.md`));
+  for (const flat of [true, false]) {
+    const w = await boot({ tasks: { "1-a": task("running", 1, { task: "go" }) } });
+    if (flat) writeFileSync(`${G.home}/coord/tasks/1-a.md`, "step 1");
+    await click(w, "tc-page-running");
+    await click(w, "tc-resume-1-a");
+    await click(w, "tc-resume-go-1-a");
+    const sent = JSON.stringify(G.runs.find(([n]) => n === "tab.new"));
+    assert.equal(sent.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a.md`), flat);
+    assert.equal(sent.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a/checkpoint.md`), !flat);
+    assert.equal(existsSync(`${G.home}/coord/tasks/1-a`), !flat);
+  }
+});
+

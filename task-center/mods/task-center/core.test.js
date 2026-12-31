@@ -135,13 +135,15 @@ test("writes the coordinator's first message", () => {
   assert.match(m, /^Project: shop\nDeveloper command: claude --model sonnet --effort medium "<brief>"\nTester command: claude --model haiku --effort medium "<brief>"\nReviewer command: claude --model opus --effort medium "<brief>"\nMax parallel workers: 2\nTask file: \/t\/1\.json\n/);
   assert.ok(!m.includes("private"));
   assert.match(message({ task: "x", project: "s", isPrivate: true, developer: c, tester: c, reviewer: c, workers: 1, file: "/f" }), /This project is private/);
-  assert.ok(m.includes("Checkpoint file: /t/1.md\n") && m.includes("/t/1.<worker>.md"));
+  assert.ok(m.includes("Checkpoint file: /t/1/checkpoint.md\nWorker briefs: /t/1/brief-<worker>.md\n") && m.includes("/t/1/<worker>.md"));
+  const old = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json", resumed: true, flat: true });
+  assert.ok(old.includes("Checkpoint file: /t/1.md\n") && old.includes("/t/1.<worker>.md") && !old.includes("brief-<"));
   assert.ok(!m.includes("take over") && !m.includes("fallback:"));
   const again = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, fallbacks: { tester: { agent: "opencode" } }, workers: 1, file: "/t/1.json", resumed: true });
   assert.match(again, /^You take over a task/);
   assert.match(again, /do not carry over/);
   assert.match(again, /\nTester fallback: opencode mini --prompt "<brief>"\n/);
-  assert.equal(checkpointFile("/a.json/1.json"), "/a.json/1.md");
+  assert.deepEqual([checkpointFile("/a.json/1.json"), checkpointFile("/a.json/1.json", true)], ["/a.json/1/checkpoint.md", "/a.json/1.md"]);
   assert.ok(m.endsWith("\n\nTask:\nFix it\nnow"));
 });
 
@@ -234,11 +236,13 @@ test("an answer names its task, and a question is its note and options", () => {
 
 test("names images after their task and tells the coordinator where they are", () => {
   assert.deepEqual(["/a/B c.PNG", "x.jpeg", "x.heic", "png", "x.png.sh"].map(isImage), [true, true, false, false, false]);
-  assert.equal(imageName("1-fix", 2, "/a/Screen.shot.JPG"), "1-fix.image-2.jpg");
+  assert.equal(imageName("1-fix", 2, "/a/Screen.shot.JPG"), "1-fix/image-2.jpg");
   const c = { agent: "claude" };
   const base = { task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1-fix.json" };
   assert.match(message({ ...base, images: ["1-fix.image-1.png"] }), /\nx\n\nImages that belong[^\n]*needs\.\n- \/t\/1-fix\.image-1\.png$/);
-  assert.match(message({ ...base, images: ["a.png"], resumed: true, elsewhere: "Studio" }), /were not synced/);
+  assert.match(message({ ...base, images: ["1-fix/image-1.png"], resumed: true, elsewhere: "Studio" }), /were not synced[\s\S]*\n- \/t\/1-fix\/image-1\.png$/);
+  // Only this task's own images.
+  for (const bad of ["a.png", "1.image-1.png", "1-fix/../2/image-1.png", "1-fix/image-1.png/x", "1-fix/image-x.png", "1-fix.image-1.txt", "/t/1-fix.image-1.png"]) assert.ok(!message({ ...base, images: [bad] }).includes("Images"), bad);
   assert.ok(!message(base).includes("Images"));
 });
 

@@ -288,11 +288,13 @@ export const MAX_IMAGES = 10;
 const imageType = (path) => path.match(/\.(png|jpe?g|gif|webp)$/i)?.[1].toLowerCase();
 export const isImage = (path) => Boolean(imageType(path));
 // The name of a task's nth image, beside the task file.
-export const imageName = (id, n, path) => `${id}.image-${n}.${imageType(path)}`;
+export const imageName = (id, n, path) => `${id}/image-${n}.${imageType(path)}`;
+// Beside the task file, or in the folder of the task.
+export const isTaskImage = (name, id) => [`${id}.image-`, `${id}/image-`].some((start) => name.startsWith(start) && /^\d+\.(png|jpe?g|gif|webp)$/i.test(name.slice(start.length)));
 
-// The image names of a task file. An agent writes that file too, so only plain
-// names of images beside it count.
-export const taskImages = (images) => (Array.isArray(images) ? images.filter((n) => typeof n === "string" && !/[/\x00-\x1f]/.test(n) && n !== ".." && isImage(n)) : []);
+// The image names of a task file. An agent writes that file too, so only names
+// of that task's own images count.
+export const taskImages = (images, id) => (Array.isArray(images) ? images.filter((n) => typeof n === "string" && isTaskImage(n, id)) : []);
 
 // The agents chosen for a task, coordinator first: [{ agent, roles }], `roles`
 // naming who does what. A task without choices was made by an agent itself:
@@ -311,13 +313,15 @@ export function taskAgents(task, app) {
   return found.length || !Object.hasOwn(AGENTS, own ?? "") ? found : [{ agent: own, roles: ["Coordinator"] }];
 }
 
-export const checkpointFile = (file) => file.replace(/\.json$/, ".md");
+// `flat`: a task from before tasks had folders keeps its files beside its record.
+export const checkpointFile = (file, flat = false) => file.replace(/\.json$/, flat ? ".md" : "/checkpoint.md");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere }) {
-  const checkpoint = checkpointFile(file);
-  const attached = taskImages(images);
-  const perWorker = checkpoint.replace(/\.md$/, ".<worker>.md");
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere, flat = false }) {
+  const checkpoint = checkpointFile(file, flat);
+  const base = file.replace(/\.json$/, "");
+  const attached = taskImages(images, base.slice(base.lastIndexOf("/") + 1));
+  const perWorker = `${base}${flat ? "." : "/"}<worker>.md`;
   const role = (label, choice, fallback) => [
     `${label} command: ${workerCommand(choice)}`,
     ...(fallback ? [`${label} fallback: ${workerCommand(fallback)}`] : []),
@@ -339,6 +343,7 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     `Task file: ${file}`,
     'Keep the task file current. Change only "state", "note", "options", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, or "done" when the task is finished. "note" says in one or two sentences what you need or what the result is. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
     `Checkpoint file: ${checkpoint}`,
+    ...(flat ? [] : [`Worker briefs: ${base}/brief-<worker>.md`]),
     `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, start a new one from its checkpoint. Ask the user before you switch it to a fallback command.`,
     "",
     "Task:",

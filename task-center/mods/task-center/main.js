@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, question, replied, imageName, isImage } from "./core.js";
+import { MAX_IMAGES, AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -786,6 +786,9 @@ export default class TaskCenter extends View {
         const file = `${this.tasksDir()}/${id}.json`;
         const copies = [];
         let record;
+        const folder = file.replace(/\.json$/, "");
+        const made = await exec("mkdir", [folder]);
+        if (made.code) throw new Error(`The task can't be saved in the tasks folder: ${made.stderr.trim()}`);
         try {
           const images = await this.keepImages(id, draft, copies);
           // What it takes to start the task again later.
@@ -795,6 +798,7 @@ export default class TaskCenter extends View {
           });
         } catch (e) {
           if (copies.length) await exec("rm", ["-f", ...copies]);
+          await exec("rmdir", [folder]);
           throw e;
         }
         if (this.task.value() === text) this.task.set_value("");
@@ -809,12 +813,15 @@ export default class TaskCenter extends View {
 
   // Opens a tab with the coordinator and records its terminal in the task file.
   async launchCoordinator({ title, project, task, images, workers, roles, file, elsewhere }, resumed, cx) {
+    // A task from before tasks had folders goes on with its flat checkpoint.
+    const flat = resumed && !(await exec("test", ["-f", checkpointFile(file, true)])).code;
+    if (resumed && !flat) await exec("mkdir", ["-p", file.replace(/\.json$/, "")]);
     const before = new Set(terminals().map((t) => t.address));
     const name = `${project}: ${title}`;
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, images, project, workers, file, resumed, elsewhere, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
+      ...launch(roles.coordinator, message({ ...roles, task, images, project, workers, file, resumed, elsewhere, flat, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
     });
     this.page = "running";
     await this.loadTasks();
