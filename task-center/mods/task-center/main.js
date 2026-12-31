@@ -10,10 +10,11 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, shared, terminals, theme, watchFolder, writeTextFile } from "herdr";
+import { closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, writeTextFile } from "herdr";
 import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectName, taskTitle, timeLabel, validModel } from "./core.js";
 
 const FOLDER = "task-center.folder";
+const TASK_SIZE = "task-center.task-size";
 const icon = (name) => svg(`mods/task-center/${name}.svg`);
 // Herdr's own icons.
 const chrome = (name) => svg(`mods/workspace-chrome/${name}.svg`);
@@ -77,6 +78,8 @@ export default class TaskCenter extends View {
     this.choice = {}; // task id -> the option selected
     this.replyTo = null; // the id of the task being answered
     this.resuming = null; // the id of the task being resumed; its choice is this.roles.resume
+    this.drag = null; // where a drag of the task text's lower edge began
+    this.taskSize = shared(TASK_SIZE) ?? null; // the height chosen by dragging
     this.reply = InputState.new({ placeholder: "Reply to the agent" });
     this.reply.on("change", (_e, cx) => cx.notify());
     this.reply.on("submit", (_e, cx) => this.sendReply(cx));
@@ -572,7 +575,9 @@ export default class TaskCenter extends View {
         .children(this.panel(t, key));
     };
     return [
-      this.card(t, [Textarea.new(this.task).w_full().h(84).px(12).py(9).text_size(13)]),
+      this.card(t, [v_flex()
+        .child(Textarea.new(this.task).w_full().h(this.taskHeight()).px(12).py(9).text_size(13))
+        .child(this.grip(t))]),
       this.card(t, [
         this.row(t, "project", "Project", [this.field(t, "project", this.project ?? "Add a project first", Boolean(this.project))], chrome("folder")),
         this.row(t, "workers", "Max workers", [this.field(t, "workers", String(this.workers))], chrome("layers")),
@@ -717,6 +722,46 @@ export default class TaskCenter extends View {
     return Boolean(this.width) && this.width < 640;
   }
 
+  // The height chosen by dragging, or what the rest of the New Task page leaves.
+  taskHeight() {
+    if (this.taskSize) return this.taskSize;
+    const rest = this.compact() ? 500 : 370;
+    return Math.max(130, Math.min(320, (this.height ?? 0) / (settings().zoom || 1) - rest));
+  }
+
+  dragTo(y, cx) {
+    this.taskSize = Math.round(Math.max(80, Math.min(700, this.drag.height + (y - this.drag.y) / (settings().zoom || 1))));
+    cx.notify();
+  }
+
+  endDrag(cx) {
+    this.drag = null;
+    setShared(TASK_SIZE, this.taskSize);
+    cx.notify();
+  }
+
+  // The lower edge of the task text: drag to resize, double-click for the automatic height.
+  grip(t) {
+    return h_flex().id("tc-grip").h(10).flex_none().items_center().justify_center().cursor_ns_resize()
+      .hover((s) => s.bg(t.hover))
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (e.click_count === 2) {
+          this.taskSize = null;
+          this.endDrag(cx);
+        } else {
+          this.drag = { y: e.position.y, height: this.taskHeight() };
+        }
+      })
+      .on_window_mouse_move((e, cx) => {
+        if (!this.drag) return;
+        if (e.pressed_button === "left") this.dragTo(e.position.y, cx);
+        else this.endDrag(cx);
+      })
+      .on_window_mouse_up("left", (_e, cx) => { if (this.drag) this.endDrag(cx); })
+      .child(div().w(28).h(3).rounded(2).bg(t.border));
+  }
+
   sidebar(t, placed) {
     const count = (page) => placed.filter((p) => p.page === page).length;
     return v_flex().w(176).flex_none().h_full().p(10).gap(2).bg(t.surface).border_r_1().border_color(t.border)
@@ -746,13 +791,15 @@ export default class TaskCenter extends View {
     const body = this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
     const compact = this.compact();
     return h_flex().id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
-      .on_size_change((size, cx) => { this.width = size.width; cx.notify(); })
+      .on_size_change((size, cx) => { this.width = size.width; this.height = size.height; cx.notify(); })
       .child(this.sidebar(t, placed))
       // A press here must not drag the window: it has text fields and buttons.
-      .child(v_flex().id("tc-body").flex_1().min_w(0).h_full().p(compact ? 12 : 16).gap(12).overflow_y_scroll()
+      .child(v_flex().id("tc-body").flex_1().min_w(0).h_full().overflow_y_scroll()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        // Padding on the scroll area itself would make every page scroll by that much.
+        .child(v_flex().flex_none().p(compact ? 12 : 16).gap(12)
         .child(div().flex_none().text_size(15).font_semibold().child(PAGES.find(([p]) => p === this.page)[1]))
         .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(this.error ?? "")))
-        .children(body));
+        .children(body)));
   }
 }

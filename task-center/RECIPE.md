@@ -14,7 +14,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 
 - **Sidebar button** (optional, props `{"part": "button"}`): a 28 px row with an icon, "Task Center", and the number of tasks that need approval. In a sidebar narrower than 160 px only the icon shows, in the blocked color when something waits.
 
-- **Docked panel** (optional, props `{"part": "panel"}`, node id `task-center`): the same app in the layout. Under 640 px each role's choices go under its label. The sidebar button then shows and hides the panel, and opening the window shows the panel instead.
+- **Docked panel** (optional, props `{"part": "panel"}`, node id `task-center`): the same app in the layout. Under 640 px each role's choices go under its label. The task text grows with the page; drag its lower edge to resize it, or double-click the edge for the automatic height. Keep padding off the scroll area itself, or every page scrolls by that much. The sidebar button then shows and hides the panel, and opening the window shows the panel instead.
 
 ## How it behaves
 
