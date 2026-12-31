@@ -972,6 +972,25 @@ test("Start and legacy Resume link the trimmed root for all agents and preserve 
   }
 });
 
+test("Start waits for a delayed root even when its worker and an older namesake are visible", async (t) => {
+  const name = "alpha: Same";
+  const v = await boot({ terminals: [root("old", name)] });
+  G.termFor = () => ({ ...root("worker", name), parent: "new" });
+  t.mock.method(cx, "sleep", async () => {
+    assert.equal(v.tasks[0].terminal, null);
+    assert.match(body(v), /Starting/);
+    G.terminals.push(root("new", name));
+  });
+  v.task.set_value("Same  \r\nDetails");
+  v.start(cx);
+  await idle();
+  assert.equal(v.error, null);
+  assert.equal(v.tasks[0].terminal, "new");
+  assert.match(body(v), /Working/);
+  assert.equal(launches().length, 1);
+  assert.deepEqual(calls(), []);
+});
+
 test("Starting has no Resume, and two new roots stay unlinked even after a timeout", async () => {
   const v = await boot();
   v.task.set_value("Same");
@@ -1089,6 +1108,21 @@ test("Resume rechecks the file, live status and parent before stopping a coordin
     assert.ok(!calls().some(([cmd]) => cmd === "kill"));
     assert.equal(G.writes.length, 0);
   }
+});
+
+test("Resume cannot replace an idle coordinator that became shared while the form was open", async () => {
+  const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
+  const v = await boot({ tasks: { one }, terminals: [root("t1", "alpha: running task 1", "idle")] });
+  v.page = "running";
+  await click(v, "tc-resume-one");
+  // The folder watcher has not yet reported the second task.
+  writeFileSync(`${v.tasksDir()}/two.json`, JSON.stringify(task("approval", 2, { terminal: "t1" })));
+  await click(v, "tc-resume-go-one");
+  assert.match(v.error, /task or its terminal changed/);
+  assert.ok(byId(v, "tc-open-one"));
+  assert.equal(byId(v, "tc-resume-one"), undefined);
+  assert.equal(byId(v, "tc-recover-one"), undefined);
+  assert.deepEqual([G.runs, G.writes], [[], []]);
 });
 
 test("only a verified idle coordinator is replaced, never a local namesake of a remote task", async () => {
