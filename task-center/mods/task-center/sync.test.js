@@ -572,9 +572,36 @@ test("the monthly archive reaches the other computer", async (t) => {
   a.put("tasks/1.image-1.png", "old");
   await a.sync();
   await b.sync();
-  assert.equal(await archiveTasks({ exec, read }, { folder: a.folder, state: join(root, "a-state"), me: "a", isLive: () => false, sync: () => a.sync() }), true);
+  assert.equal(await archiveTasks({ exec, read }, { folder: a.folder, state: join(root, "a-state"), me: "a", isLive: () => false, sync: () => a.sync(), dir: join(root, "a-git") }), true);
   await b.sync();
   assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
   for (const f of FILES) assert.ok(a.get(`${MONTH}/${f}`) && b.get(`${MONTH}/${f}`) && !b.get(`tasks/${f}`), f);
   assert.equal(a.get(`${MONTH}/1.image-1.png`), "old");
+});
+
+test("archive does not move a task while sync holds its lock", async (t) => {
+  const { root, pcs: [a, b], git } = await shared(t);
+  a.put("tasks/1.json", { ...a.task("1"), finished: "2026-01-05T00:00:00Z" });
+  await a.sync();
+  await b.sync();
+  const dir = join(root, "a-git");
+  const archive = () => archiveTasks({ exec, read }, { folder: a.folder, state: join(root, "a-state"), me: "a", isLive: () => false, sync: async () => true, dir });
+  let during = null;
+  const racy = async (...x) => {
+    // mkdir of the lock is the first call that can see it; later calls run while it is held.
+    const out = await exec(...x);
+    if (during === null && existsSync(join(dir, "task-center.lock"))) during = await archive();
+    return out;
+  };
+  assert.equal(await a.sync({ io: { exec: racy } }), true);
+  assert.equal(during, false);
+  assert.ok(a.get("tasks/1.json"));
+  assert.equal(await archive(), true);
+  await a.sync();
+  await b.sync();
+  for (const f of FILES) {
+    assert.equal(a.get(`tasks/${f}`), null, f);
+    assert.ok(b.get(`${MONTH}/${f}`), f);
+  }
+  assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
 });

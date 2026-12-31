@@ -11,7 +11,7 @@
 // Private projects are shared without their folder, which differs per computer:
 // projects.local.yaml stays here, and tasks/projects.yaml lists all of them.
 
-import { ARCHIVED, TASK, addBlocks, archivedRecords, belongsTo, beside, isLinked, projectBlocks, recordOf, taskFiles, unarchived, withoutPath } from "./core.js";
+import { ARCHIVED, TASK, addBlocks, archivedRecords, belongsTo, beside, isLinked, projectBlocks, recordOf, syncLock, takeLock, taskFiles, unarchived, withoutPath } from "./core.js";
 
 const LOCAL = "projects.local.yaml";
 const SHARED = "tasks/projects.yaml";
@@ -232,10 +232,8 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
   };
 
   await run("mkdir", ["-p", dir, `${folder}/tasks`]);
-  const lock = `${dir}/task-center.lock`;
-  // A lock this old was left by a crash.
-  await io.exec("find", [lock, "-maxdepth", "0", "-mmin", "+10", "-exec", "rmdir", "{}", ";"]);
-  if ((await io.exec("mkdir", [lock])).code) return false;
+  const lock = syncLock(dir);
+  if (!(await takeLock(io, lock))) return false;
   try {
     await git("init", "-q");
     for (let tries = 0; tries < 4; tries++) if (await round()) return true;

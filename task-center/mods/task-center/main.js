@@ -247,6 +247,7 @@ export default class TaskCenter extends View {
         me: shared(MACHINE)?.id,
         isLive: (task) => this.terminal(task)?.state === "live",
         sync: s && synced,
+        dir: s && `${home()}/.local/state/task-center/${folder.replace(/[^\w-]+/g, "-")}--${s.repo.replace(/[^\w-]+/g, "-")}`,
       });
       if (!moved || this.folder !== folder) return;
       await this.loadTasks();

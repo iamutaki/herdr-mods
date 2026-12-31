@@ -382,6 +382,13 @@ export async function isLinked(io, folder, path) {
   return false;
 }
 
+// One lock for sync and, with sync on, for the archive move. A lock this old was left by a crash.
+export const syncLock = (dir) => `${dir}/task-center.lock`;
+export async function takeLock(io, lock) {
+  await io.exec("find", [lock, "-maxdepth", "0", "-mmin", "+10", "-exec", "rmdir", "{}", ";"]);
+  return !(await io.exec("mkdir", [lock])).code;
+}
+
 // The monthly archive
 
 const DAY = 86400000;
@@ -419,31 +426,39 @@ async function moveTask(io, folder, record, month, files, ids) {
 // Archives the old completed tasks of this computer, at most once a day. `state`:
 // a path for this folder's lock and date. `sync`, when sync is on, resolves to
 // true once synced. Resolves to true when a task moved.
-export async function archiveTasks(io, { folder, state, me, isLive, sync, now = Date.now() }) {
+export async function archiveTasks(io, { folder, state, me, isLive, sync, dir, now = Date.now() }) {
   const lock = `${state}.lock`;
   const stamp = `${state}.done`;
   await io.exec("mkdir", ["-p", state.slice(0, state.lastIndexOf("/"))]);
-  // A lock this old was left by a crash.
-  await io.exec("find", [lock, "-maxdepth", "0", "-mmin", "+10", "-exec", "rmdir", "{}", ";"]);
   // The window, panel, and button load together: one of them archives.
-  if ((await io.exec("mkdir", [lock])).code) return false;
+  if (!(await takeLock(io, lock))) return false;
   try {
     if ((await io.exec("find", [stamp, "-mmin", "-1440"])).stdout.trim()) return false;
     if (sync && !(await sync())) return false;
-    const files = await taskFiles(io, folder);
-    const records = files.filter((p) => /^tasks\/[^/]+\.json$/.test(p));
-    const ids = records.map((p) => p.slice(6, -5));
+    // With sync on, move only while sync cannot run, then sync.
+    const held = dir ? syncLock(dir) : null;
+    if (held) {
+      await io.exec("mkdir", ["-p", dir]);
+      if (!(await takeLock(io, held))) return false;
+    }
     let moved = false;
-    for (const record of records.filter((p) => TASK.test(p))) {
-      let task;
-      try {
-        task = JSON.parse(await io.read(`${folder}/${record}`));
-      } catch {
-        continue;
+    try {
+      const files = await taskFiles(io, folder);
+      const records = files.filter((p) => /^tasks\/[^/]+\.json$/.test(p));
+      const ids = records.map((p) => p.slice(6, -5));
+      for (const record of records.filter((p) => TASK.test(p))) {
+        let task;
+        try {
+          task = JSON.parse(await io.read(`${folder}/${record}`));
+        } catch {
+          continue;
+        }
+        const month = typeof task?.title === "string" ? archiveMonth(task, now) : null;
+        if (!month || (task.machine && task.machine.id !== me) || isLive(task)) continue;
+        if (await moveTask(io, folder, record, month, files, ids)) moved = true;
       }
-      const month = typeof task?.title === "string" ? archiveMonth(task, now) : null;
-      if (!month || (task.machine && task.machine.id !== me) || isLive(task)) continue;
-      if (await moveTask(io, folder, record, month, files, ids)) moved = true;
+    } finally {
+      if (held) await io.exec("rmdir", [held]);
     }
     if (moved && sync) await sync();
     await io.exec("touch", [stamp]);
