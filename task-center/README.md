@@ -81,10 +81,11 @@ Another agent can mean other costs and another company reading your code, so Tas
 
 Off unless you turn it on. You need the [GitHub CLI](https://cli.github.com), signed in, and an empty private repository. On each computer, open **Projects → Sync → Set Up…** and enter the same `owner/repository`.
 
-- **What is sent:** `tasks/` with its checkpoints, and the projects in `projects.local.yaml`. This includes your task texts and agent notes. It is pushed automatically after each change until you press **Turn Off**, and stays in that repository's history.
+- **What is sent:** `tasks/` with its checkpoints, and the names and settings of your private projects, without their folders. This includes your task texts and agent notes. It is pushed automatically after each change until you press **Turn Off**, and stays in that repository's history.
 - **Private only:** before every push, Task Center asks GitHub whether the repository is private, and sends nothing if it is not.
 - **One computer per task:** the others show the task and where it runs. To move it, stop its agent, push its branch, then press **Resume…** on the other computer. Sync does not send code or open terminals.
-- **Projects are only added.** Later changes to a project's folder or default agents stay on that computer, because folders can differ.
+- **Folders stay on each computer.** `projects.local.yaml` is never sent. A project from another computer appears under **Projects** with **Choose Folder…**; choose where it is on this one.
+- **Projects are only added.** Later changes to a project's settings stay on that computer.
 - Deleting a task file deletes it on that computer only.
 
 ## Private projects

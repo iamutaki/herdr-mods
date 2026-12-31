@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel } from "./core.js";
+import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -73,6 +73,7 @@ export default class TaskCenter extends View {
     }
     this.page = "dashboard";
     this.registry = null;
+    this.unplaced = new Map(); // synced projects without a folder here
     this.installed = [];
     this.models = {}; // agent -> string[], or "loading"
     this.roles = {};
@@ -185,6 +186,9 @@ export default class TaskCenter extends View {
     // A local entry without a path only adjusts a public project.
     this.privates = Object.keys(local.projects ?? {}).filter((n) => local.projects[n].path);
     this.registry = registry;
+    // Synced from another computer, without a folder here yet.
+    const synced = this.syncOn() ? projectBlocks((await readTextFile(`${this.tasksDir()}/projects.yaml`)) ?? "") : new Map();
+    this.unplaced = new Map([...synced].filter(([name]) => !registry.projects[name]));
     if (!Object.keys(this.roles).length) this.roles = projectDefaults(registry, null).roles;
     if (!registry.projects[this.project]) this.setProject(Object.keys(registry.projects)[0] ?? null);
   }
@@ -254,12 +258,10 @@ export default class TaskCenter extends View {
     });
   }
 
-  // The fullest limit of each agent; for Codex, of the account used last.
-  fullest() {
-    const claude = this.usageOn === "on" ? this.usage?.limits ?? [] : [];
-    return [["claude", claude], ["codex", this.codex[0]?.limits ?? []]]
-      .filter(([, limits]) => limits.length)
-      .map(([agent, limits]) => ({ agent, ...limits.reduce((a, b) => (b.used > a.used ? b : a)) }));
+  // Claude Code's limits. Only these show outside the Usage page: a full Codex
+  // account does not stop the tasks started here.
+  claudeLimits() {
+    return this.usageOn === "on" ? this.usage?.limits ?? [] : [];
   }
 
   usageColor(t, used) {
@@ -329,7 +331,7 @@ export default class TaskCenter extends View {
     };
     const today = new Date().toDateString();
     const finished = done.filter((p) => new Date(p.task.finished ?? "").toDateString() === today).length;
-    const limits = this.fullest();
+    const limits = this.claudeLimits();
     return [
       h_flex().flex_none().gap(compact ? 6 : 8).children([
         ["approval", "Approval", approval.length, t.blocked],
@@ -342,8 +344,8 @@ export default class TaskCenter extends View {
       ...(finished || limits.length ? [h_flex().flex_none().px(4).gap(10).items_center().text_size(11.5).text_color(t.muted)
         .child(div().flex_1().min_w(0).truncate().child(finished ? `${finished} completed today` : ""))
         .children(limits.length ? [h_flex().id("tc-dash-usage").flex_none().gap(8).items_center().cursor_pointer().on_click((_e, cx) => this.show("usage", cx))
-          .children(limits.map((l) => h_flex().gap(5).items_center().text_color(this.usageColor(t, l.used) ?? t.muted)
-            .child(this.agentIcon(l.agent)).child(`${compact ? "" : `${l.label} `}${Math.floor(l.used)}%`)))] : [])] : []),
+          .child(this.agentIcon("claude"))
+          .children(limits.map((l) => div().text_color(this.usageColor(t, l.used) ?? t.muted).child(`${l.label} ${Math.floor(l.used)}%`)))] : [])] : []),
     ];
   }
 
@@ -484,7 +486,7 @@ export default class TaskCenter extends View {
     return this.card(t, [v_flex().px(12).py(10).gap(8)
       .child(div().text_size(13).child("Sync with a private GitHub repository"))
       .child(Input.new(this.syncRepo).w_full().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
-      .child(div().text_size(11.5).line_height("16px").text_color(t.muted).child("Create an empty private repository first. Tasks, checkpoints, and private projects are then pushed to it automatically, until you turn sync off."))
+      .child(div().text_size(11.5).line_height("16px").text_color(t.muted).child("Create an empty private repository first. Tasks, checkpoints, and private projects without their folders are then pushed to it automatically, until you turn sync off."))
       .child(h_flex().gap(6).justify_end()
         .child(this.button(t, "tc-sync-cancel", "Cancel", (_e, cx) => { this.settingSync = false; this.error = null; cx.notify(); }))
         .child(this.button(t, "tc-sync-on", this.syncing ? "Turning On…" : "Turn On", (_e, cx) => this.turnSyncOn(cx), { primary: true, enabled: Boolean(repoName(this.syncRepo.value())) && !this.syncing })))]);
@@ -520,6 +522,8 @@ export default class TaskCenter extends View {
     this.error = null;
     if (page === "new") this.task.focus();
     if (page === "usage") this.loadOthers(cx);
+    // Sync can have brought new ones.
+    if (page === "projects" && this.registry) this.attempt(cx, () => this.loadRegistry());
     cx.notify();
   }
 
@@ -555,6 +559,21 @@ export default class TaskCenter extends View {
       if (this.registry.projects[name]) throw new Error(`Project "${name}" already exists`);
       const multi = (await readTextFile(`${root}/.gitmodules`)) !== null;
       this.draft = { root, name, type: multi ? "multi" : "single", visibility: "private" };
+    });
+  }
+
+  // Sets the folder of a synced project on this computer.
+  placeProject(name, cx) {
+    this.attempt(cx, async () => {
+      const folder = await pickFolder({ prompt: "Choose" });
+      if (!folder) return;
+      const git = await exec("git", ["-C", folder, "rev-parse", "--show-toplevel"]);
+      if (git.code) throw new Error("That folder is not a Git repository.");
+      await this.requireIgnored("projects.local.yaml");
+      const file = `${this.folder}/projects.local.yaml`;
+      const text = await readTextFile(file);
+      await writeTextFile(file, addBlocks(text ?? "", new Map([[name, withPath(this.unplaced.get(name), tilde(git.stdout.trim()))]])), text);
+      await this.loadRegistry();
     });
   }
 
@@ -673,7 +692,7 @@ export default class TaskCenter extends View {
           task = this.tasks.find((x) => x.id === task.id) ?? task;
           if (task.state === "done") throw new Error("The task was finished on the other computer.");
         }
-        if (!this.registry.projects[task.project]) throw new Error(`Add the project "${task.project}" on this computer first.`);
+        if (!this.registry.projects[task.project]) throw new Error(`Choose a folder for "${task.project}" under Projects first.`);
         const defaults = projectDefaults(this.registry, task.project).roles;
         const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...defaults, ...task.roles, coordinator } };
         await this.update(task.file, { ...fields, state: "running", note: `Resumed with ${AGENTS[coordinator.agent].label}`, options: [], terminal: null, ...(elsewhere ? { machine: shared(MACHINE), moved: new Date().toISOString() } : {}) });
@@ -1038,6 +1057,9 @@ export default class TaskCenter extends View {
       ...(projects.length ? [this.card(t, projects.map(([name, p]) => this.item(t, this.privates.includes(name) ? icon("lock") : chrome("folder"), name, p.path ?? "", [
         div().flex_none().text_size(11.5).text_color(t.muted).child(`${this.privates.includes(name) ? "Private · " : ""}${max(p)} workers max`),
       ])))] : []),
+      ...(this.unplaced.size ? [this.card(t, [...this.unplaced.keys()].map((name) => this.item(t, icon("lock"), name, "No folder on this computer", [
+        this.button(t, `tc-place-${name}`, "Choose Folder…", (_e, cx) => this.placeProject(name, cx)),
+      ])))] : []),
       ...(this.draft ? this.draftForm(t) : [
         h_flex().flex_none().justify_end().child(this.button(t, "tc-add", "Add Project…", (_e, cx) => this.pickProject(cx), { primary: true })),
       ]),
@@ -1111,7 +1133,7 @@ export default class TaskCenter extends View {
     const count = (page) => placed.filter((p) => p.page === page).length;
     const working = placed.some((p) => p.label === "Working");
     // The fullest limit, shown once it matters.
-    const high = Math.max(0, ...this.fullest().map((l) => l.used));
+    const high = Math.max(0, ...this.claudeLimits().map((l) => l.used));
     return v_flex().w(176).flex_none().h_full().p(10).gap(2).bg(t.surface).border_r_1().border_color(t.border)
       .child(h_flex().h(22).mb(8).pl(4).items_center()
         .child(div().id("tc-close").size(12).rounded(6).bg(t.ansi1).cursor_pointer().hover((s) => s.opacity(0.7)).on_click(() => this.close())))

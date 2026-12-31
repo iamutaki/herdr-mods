@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectBlocks } from "./core.js";
 import { pickTask, repoName, sync } from "./sync.js";
 
 const exec = (command, args) => new Promise((done) => execFile(command, args, (e, stdout, stderr) => done({ code: e ? e.code ?? 1 : 0, stdout, stderr })));
@@ -135,22 +136,41 @@ test("refuses a repository with other content, and never writes other files", as
   assert.equal(await git("rev-parse", "main"), head);
 });
 
-test("projects are added, and each computer keeps its own folders", async (t) => {
+test("projects are shared without their folders", async (t) => {
   const { pcs: [a, b], git } = await setup(t);
-  a.put("projects.local.yaml", "# mine\nprojects:\n  shop:\n    path: /a/shop\n  website:\n    path: /a/website\n");
-  b.put("projects.local.yaml", "projects:\n    shop:\n        path: /b/shop\n    blog:\n        path: /b/blog\n        type: repository\n");
+  const mine = "# mine\nprojects:\n  shop:\n    path: /a/shop\n    type: repository\n    defaults:\n      tester:\n        agent: hermes\n  bare:\n    path: /a/only\n";
+  const yours = "projects:\n    shop:\n        path: /b/shop\n    blog:\n        path: /b/blog\n        type: repository\n";
+  a.put("projects.local.yaml", mine);
+  b.put("projects.local.yaml", yours);
   await a.sync();
   await b.sync();
+  await a.sync({ onlyIfChanged: true });
   await a.sync();
-  assert.match(a.get("projects.local.yaml"), /^# mine\n[^]*\/a\/shop[^]*  blog:\n +path: \/b\/blog/);
-  assert.match(b.get("projects.local.yaml"), /\/b\/shop/);
-  // Public on this computer: not turned into a private one.
-  assert.doesNotMatch(b.get("projects.local.yaml"), /website/);
-  assert.doesNotMatch(await git("show", "main:projects.local.yaml"), /mine/);
-  // Removed here: it does not come back.
+  // Each computer's own file is never touched or sent.
+  assert.equal(a.get("projects.local.yaml"), mine);
+  assert.equal(b.get("projects.local.yaml"), yours);
+  assert.equal(a.get("tasks/projects.yaml"), b.get("tasks/projects.yaml"));
+  assert.deepEqual([...projectBlocks(a.get("tasks/projects.yaml")).keys()], ["shop", "bare", "blog"]);
+  assert.match(a.get("tasks/projects.yaml"), /agent: hermes/);
+  for (const text of [a.get("tasks/projects.yaml"), await git("log", "-p", "main")]) assert.doesNotMatch(text, /path:|\/a\/|\/b\/|mine/);
+  assert.equal(await git("ls-tree", "-r", "--name-only", "main"), ".task-center\ntasks/projects.yaml");
+});
+
+test("takes out the folders an earlier version sent", async (t) => {
+  const { root, url, pcs: [a, b], git } = await setup(t);
+  await a.sync();
+  const work = join(root, "work");
+  await exec("git", ["clone", "-q", url, work]);
+  writeFileSync(join(work, "projects.local.yaml"), "projects:\n  old:\n    path: /x\n    type: repository\n");
+  await exec("git", ["-C", work, "add", "-A"]);
+  await exec("git", ["-C", work, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "x"]);
+  await exec("git", ["-C", work, "push", "-q", "origin", "HEAD:main"]);
   a.put("projects.local.yaml", "projects:\n  shop:\n    path: /a/shop\n");
   await a.sync();
-  assert.doesNotMatch(a.get("projects.local.yaml"), /blog/);
+  assert.equal(await git("ls-tree", "-r", "--name-only", "main"), ".task-center\ntasks/projects.yaml");
+  await b.sync();
+  assert.deepEqual([...projectBlocks(b.get("tasks/projects.yaml")).keys()], ["old", "shop"]);
+  assert.equal(b.get("projects.local.yaml"), null);
 });
 
 test("a deleted task stays on the other computer, and a broken one is not sent", async (t) => {
