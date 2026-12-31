@@ -1,0 +1,16 @@
+import { execFile } from "node:child_process";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
+export const G = { shared: {}, props: {}, layout: null, terminals: [], runs: [], writes: [], home: "", termFor: null, pick: null };
+export const appHome = () => `${G.home}/apphome`, home = () => G.home, props = () => G.props, layout = () => G.layout;
+export const checking = () => false, closeOverlay = (o) => G.runs.push(["closeOverlay", o]);
+export const busy = { n: 0 };
+export const exec = (bin, args) => new Promise((ok) => (busy.n++, execFile(bin, args, { env: { PATH: `${G.home}/bin:/usr/bin:/bin`, HOME: G.home } }, (e, stdout, stderr) => { busy.n--; ok({ code: e ? e.code : 0, stdout, stderr }); })));
+export const hc = async (a) => (G.runs.push(["hc", a]), { code: 0, stdout: "", stderr: "" });
+export const pickFolder = async () => G.pick, settings = () => ({ zoom: 1 });
+export const readTextFile = async (f) => (existsSync(f) ? readFileSync(f, "utf8") : null);
+export const writeTextFile = async (f, t) => { G.writes.push(f); writeFileSync(f, t); };
+export const run = (name, args) => { G.runs.push([name, args]); if (name === "tab.new" && G.termFor) G.terminals.push(G.termFor(args)); };
+export const setShared = (k, v) => { G.shared[k] = v; }, shared = (k) => G.shared[k];
+export const terminals = () => G.terminals, theme = () => new Proxy({}, { get: (_t, k) => k });
+export const watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
+export const window = () => ({ visible: true });
