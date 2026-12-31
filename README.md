@@ -1,14 +1,10 @@
-# Herdr Mods
+# Task Center
 
-Mods for the [Herdr](https://herdr.dev) desktop app.
-
-## Task Center
-
-Give a coding task to a team of AI agents, answer their questions, and follow the work, all inside Herdr.
+Give a coding task to a team of AI agents, answer their questions, and follow the work, all inside the [Herdr](https://herdr.dev) desktop app.
 
 ![Dashboard: tasks that need approval, running tasks, and limits](task-center/screenshots/dashboard.png)
 
-### Why use it
+## Why use it
 
 - **You choose who does what.** Pick the agent, model, and effort for the coordinator, developer, tester, and reviewer.
 - **Each project remembers its agents.** Choose the project, describe the work, and start.
@@ -19,27 +15,27 @@ Give a coding task to a team of AI agents, answer their questions, and follow th
 - **Private projects stay out of Git.** Your agents know them, but they are saved in a file that Git ignores. Only sync, if you turn it on, sends them to your private repository.
 - **It uses what you have.** Claude Code, Cursor, Gemini, Hermes, and OpenCode, with your own accounts.
 
-### Install
+## Install
 
 You need the Herdr desktop app and at least one of those agents.
 
 **With your coding agent:** send it this message.
 
-> Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/iamutaki/herdr-mods/tree/main/task-center
+> Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/iamutaki/task-center/tree/main/task-center
 
 **By hand:**
 
 ```sh
-git clone https://github.com/iamutaki/herdr-mods.git
-cp -R herdr-mods/task-center/mods/task-center ~/.config/herdr-app/mods/
-cp -R herdr-mods/task-center/example ~/coordinator
+git clone https://github.com/iamutaki/task-center.git
+cp -R task-center/task-center/mods/task-center ~/.config/herdr-app/mods/
+cp -R task-center/task-center/example ~/coordinator
 ```
 
 `~/coordinator` is your coordinator folder: it holds the rules for your agents, your project list, and your tasks. Then press `Cmd+Shift+P` in Herdr, open **Task Center**, and choose that folder under **Settings**.
 
 To keep Task Center at the right of the main window, see [Dock it in the main window](task-center/README.md#dock-it-in-the-main-window).
 
-### Use
+## Use
 
 **1. Add your projects.** Open **Projects → Add Project…** and choose a folder. New projects are private unless you change that. Remove the two example projects from `projects.yaml`.
 
