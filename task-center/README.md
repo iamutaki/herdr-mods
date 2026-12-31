@@ -65,6 +65,14 @@ Open the task and choose **Resume…**, then an agent, model, and effort. **Use 
 
 Another agent can mean other costs and another company reading your code, so Task Center never switches by itself.
 
+## Claude Code limits
+
+**Usage** shows how much of your 5-hour and weekly limits is used, and when they reset. Press **Turn On** once: it adds a [status line](https://code.claude.com/docs/en/statusline) to Claude Code's `settings.json`, which shows the limits in Claude Code and saves them in `~/.local/state/task-center/usage/`. **Turn Off** removes it.
+
+- The numbers come from Claude Code itself, after each answer. Task Center does not read your sign-in and makes no requests for them. Use on other devices shows after the next answer here.
+- Only Claude subscriptions report limits, not API keys.
+- If you already have another status line, Task Center leaves it alone and can't show the limits.
+
 ## Sync between computers
 
 Off unless you turn it on. You need the [GitHub CLI](https://cli.github.com), signed in, and an empty private repository. On each computer, open **Projects → Sync → Set Up…** and enter the same `owner/repository`.
@@ -84,6 +92,7 @@ This does not remove a project that was already committed: it stays in the Git h
 ## Good to know
 
 - Agents: Claude Code, Cursor, Gemini, Hermes, and OpenCode. Only installed ones are offered. Starting a coordinator has been tested with Claude Code, Hermes, and OpenCode.
+- Task files are named by UTC time and the first words of the task, such as `20260102030405006-fix-the-empty-cart.json`.
 - Task status comes from two places: the live terminal, and the `tasks/*.json` file the coordinator is asked to keep current.
 - The mod runs programs: it looks for agent CLIs, lists their models, runs `git`, and reads and writes files in the coordinator folder. It uses the network only for sync, when that is on.
 - Agents use your own accounts and limits.

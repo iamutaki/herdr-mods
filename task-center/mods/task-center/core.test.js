@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AGENTS, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskTitle, timeLabel, validModel, workerCommand } from "./core.js";
+import { AGENTS, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, workerCommand } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -180,4 +180,13 @@ test("a task on another computer can only be resumed here", () => {
   const c = { agent: "claude" };
   const m = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json", resumed: true, elsewhere: "Studio" });
   assert.match(m, /another computer, Studio\. .*fetch the branch/);
+});
+
+test("names a task file by time and first words", () => {
+  const at = new Date("2026-01-02T03:04:05.006Z");
+  assert.equal(taskId(at, "Fix the café's cart: it's empty!\nMore"), "20260102030405006-fix-the-cafe-s-cart-it-s-empty");
+  assert.equal(taskId(at, "Perbaiki tampilan daftar pesanan supaya mudah dibaca"), "20260102030405006-perbaiki-tampilan-daftar-pesanan-supaya");
+  assert.equal(taskId(at, "../../etc/x.json"), "20260102030405006-etc-x-json");
+  assert.equal(taskId(at, "修复"), "20260102030405006");
+  assert.equal(taskId(at, "a".repeat(90)).length, 58);
 });

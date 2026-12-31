@@ -14,6 +14,7 @@ Give a coding task to a team of AI agents, answer their questions, and follow th
 - **Each project remembers its agents.** Choose the project, describe the work, and start.
 - **You see when you are needed.** Questions and approvals from all tasks are on one page.
 - **Work can continue after an agent stops.** Resume from the last checkpoint, with the same agent or another one.
+- **You see your Claude Code limits.** The 5-hour and weekly use, and when they reset.
 - **Your tasks can follow you.** Optional sync between computers through your own private repository.
 - **Private projects stay out of Git.** Your agents know them, but they are saved in a file that Git ignores. Only sync, if you turn it on, sends them to your private repository.
 - **It uses what you have.** Claude Code, Cursor, Gemini, Hermes, and OpenCode, with your own accounts.

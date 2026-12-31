@@ -10,9 +10,10 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { checking, closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskTitle, timeLabel, validModel } from "./core.js";
+import { appHome, checking, closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel } from "./core.js";
 import { repoName, sync } from "./sync.js";
+import { readUsage, setUsage, timeUntil, usageState } from "./usage.js";
 
 const FOLDER = "task-center.folder";
 const SYNC = "task-center.sync"; // { folder, repo } while sync is on
@@ -35,6 +36,7 @@ const PAGES = [
   ["running", "Running", () => icon("play"), "ansi3"],
   ["done", "Completed", () => chrome("check"), "ansi2"],
   ["projects", "Projects", () => chrome("folder"), "ansi5"],
+  ["usage", "Usage", () => icon("usage"), "ansi6"],
 ];
 const DRAFT = {
   type: [["single", "Single repository"], ["multi", "With submodules"]],
@@ -94,6 +96,14 @@ export default class TaskCenter extends View {
     this.settingSync = false; // the sync form shows
     this.attempt(cx, () => this.load(cx));
     this.keepSynced(cx);
+    this.usage = null; // Claude Code's plan limits, or null when none are saved
+    this.usageOn = null; // "on", "off", or "other"
+    const usage = () => cx.spawn(async (cx) => {
+      await this.loadUsage();
+      cx.notify();
+    });
+    cx.timer.every(30000, () => { if (window()?.visible) usage(); });
+    usage();
   }
 
   // The button follows the folder chosen in the window.
@@ -189,6 +199,58 @@ export default class TaskCenter extends View {
         this.syncSoon(cx);
       }
     });
+  }
+
+  // Usage
+
+  async claudeSettings() {
+    // The real file, so that a link to it stays a link.
+    const r = await exec("sh", ["-c", 'f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; realpath "$f" 2>/dev/null || echo "$f"']);
+    return r.stdout.trim();
+  }
+
+  async loadUsage() {
+    const r = await exec("sh", ["-c", 'cat "$1"/claude-*.json 2>/dev/null; true', "sh", `${home()}/.local/state/task-center/usage`]);
+    this.usage = readUsage(r.stdout, Date.now());
+    try {
+      this.usageOn = usageState(await readTextFile(await this.claudeSettings()));
+    } catch {
+      this.usageOn = "other";
+    }
+  }
+
+  switchUsage(on, cx) {
+    this.attempt(cx, async () => {
+      const file = await this.claudeSettings();
+      const text = await readTextFile(file);
+      await writeTextFile(file, setUsage(text, on, `${appHome()}/mods/task-center/claude-usage.sh`), text);
+      await this.loadUsage();
+    });
+  }
+
+  usagePage(t) {
+    const { usage, usageOn } = this;
+    const on = usageOn === "on";
+    const limits = on ? usage?.limits ?? [] : [];
+    const bar = ({ label, used, resets }) => {
+      const color = used >= 90 ? t.blocked : used >= 70 ? t.working : t.accent;
+      return v_flex().flex_none().px(12).py(10).gap(7)
+        .child(h_flex().items_center().text_size(13).child(div().flex_1().child(label))
+          .child(div().text_color(used >= 70 ? color : t.foreground).child(`${Math.floor(used)}% used`)))
+        .child(div().w_full().h(6).rounded(3).bg(t.raised).child(div().h(6).rounded(3).bg(color).w(`${used}%`)))
+        .child(div().text_size(11.5).text_color(t.muted).child(resets ? `Resets in ${timeUntil(resets - Date.now())} · ${timeLabel(resets)}` : "Reset. The next answer brings new numbers."));
+    };
+    const about = usageOn === "other" ? "Claude Code already has another status line, so its limits can't be read."
+      : !on ? "Turn on to add a status line to Claude Code. It shows your plan limits there and saves them on this computer."
+      : limits.length ? `From Claude Code on this computer, ${timeLabel(usage.at)}.`
+      : "Waiting for Claude Code's next answer. Limits are reported for Claude subscriptions, not API keys.";
+    return [this.card(t, [
+      this.item(t, null, "Claude Code", on ? "Plan limits" : "Off", usageOn === null || usageOn === "other" ? [] : [
+        this.button(t, "tc-usage", on ? "Turn Off" : "Turn On", (_e, cx) => this.switchUsage(!on, cx), { primary: !on }),
+      ], this.agentIcon("claude")),
+      ...limits.map(bar),
+      div().px(12).py(8).text_size(11.5).line_height("16px").text_color(t.muted).child(about),
+    ])];
   }
 
   // Sync
@@ -432,7 +494,7 @@ export default class TaskCenter extends View {
       try {
         await this.requireIgnored("tasks/");
         const now = new Date();
-        const id = now.toISOString().replace(/\D/g, "").slice(0, 17);
+        const id = taskId(now, task);
         const file = `${this.tasksDir()}/${id}.json`;
         const task = this.task.value().trim();
         const title = taskTitle(task);
@@ -716,9 +778,9 @@ export default class TaskCenter extends View {
   }
 
   // A two-line row with something at its right end.
-  item(t, glyph, title, sub, right) {
+  item(t, glyph, title, sub, right, picture = null) {
     return h_flex().flex_none().px(12).py(8).gap(10).items_center()
-      .children(glyph ? [glyph.size(15).flex_none().text_color(t.muted)] : [])
+      .children(glyph ? [glyph.size(15).flex_none().text_color(t.muted)] : picture ? [picture] : [])
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_size(13).child(title))
         .child(div().truncate().text_size(11.5).text_color(t.muted).child(sub)))
@@ -942,6 +1004,8 @@ export default class TaskCenter extends View {
   sidebar(t, placed) {
     const count = (page) => placed.filter((p) => p.page === page).length;
     const working = placed.some((p) => p.label === "Working");
+    // The fullest limit, shown once it matters.
+    const high = this.usageOn === "on" ? Math.max(0, ...(this.usage?.limits ?? []).map((l) => l.used)) : 0;
     return v_flex().w(176).flex_none().h_full().p(10).gap(2).bg(t.surface).border_r_1().border_color(t.border)
       .child(h_flex().h(22).mb(8).pl(4).items_center()
         .child(div().id("tc-close").size(12).rounded(6).bg(t.ansi1).cursor_pointer().hover((s) => s.opacity(0.7)).on_click(() => this.close())))
@@ -955,6 +1019,7 @@ export default class TaskCenter extends View {
           .child(this.tile(t, glyph(), color))
           .child(div().flex_1().child(label))
           .when(page === "running" && working, (el) => el.child(this.spinner(on ? t.accent_foreground : t.working)))
+          .when(page === "usage" && high >= 70, (el) => el.child(div().text_size(11.5).text_color(on ? t.accent_foreground : high >= 90 ? t.blocked : t.working).child(`${Math.floor(high)}%`)))
           .when(n > 0, (el) => el.child(page === "approval" ? this.waitingBadge(t, n) : div().text_size(11.5).text_color(on ? t.accent_foreground : t.muted).child(String(n))));
       }));
   }
@@ -967,7 +1032,7 @@ export default class TaskCenter extends View {
       return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task)) };
     });
     if (this.isButton) return this.buttonView(t, placed);
-    const body = this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
+    const body = this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
     const compact = this.compact();
     return h_flex().id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
       .on_size_change((size, cx) => { this.width = size.width; this.height = size.height; cx.notify(); })
