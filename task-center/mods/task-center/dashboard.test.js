@@ -983,6 +983,7 @@ test("archive asks hc for terminals, and skips a live one or a failed listing", 
   const old = task("done", 1, { finished: "2020-03-05T00:00:00Z", terminal: "t1" });
   await boot({ tasks: { "1-a": old }, terminals: [{ address: "t1", state: "live", status: "working", labels: {} }] });
   await idle();
+  assert.ok(G.runs.some(([n, a]) => n === "hc" && a[0] === "ls" && a[1] === "--json"));
   assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
   assert.equal(existsSync(`${G.home}/coord/tasks/archive/2020-03/1-a.json`), false);
   const v = await boot({ tasks: { "1-a": old } });
@@ -993,10 +994,29 @@ test("archive asks hc for terminals, and skips a live one or a failed listing", 
   await v.archive(cx);
   await idle();
   assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
+  assert.equal(existsSync(`${G.home}/.local/state/task-center/archive`) && readdirSync(`${G.home}/.local/state/task-center/archive`).some((n) => n.endsWith(".done")), false);
   G.hcFails = false;
   await v.archive(cx);
   await idle();
   assert.deepEqual(readdirSync(`${G.home}/coord/tasks/archive/2020-03`), ["1-a.json"]);
+});
+
+test("archive uses the hc listing, not terminals()", async () => {
+  const old = task("done", 1, { finished: "2020-03-05T00:00:00Z", terminal: "t1" });
+  const live = [{ address: "t1", state: "live", status: "working", labels: {} }];
+  await boot({ tasks: { "1-a": old }, terminals: [], listed: live });
+  await idle();
+  assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
+  const v = await boot({ tasks: { "1-a": old }, terminals: live, listed: [] });
+  await idle();
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks/archive/2020-03`), ["1-a.json"]);
+  G.hcBad = true;
+  rmSync(`${G.home}/.local/state/task-center/archive`, { recursive: true, force: true });
+  writeFileSync(`${G.home}/coord/tasks/1-a.json`, JSON.stringify(old));
+  rmSync(`${G.home}/coord/tasks/archive`, { recursive: true, force: true });
+  await v.archive(cx);
+  await idle();
+  assert.ok(existsSync(`${G.home}/coord/tasks/1-a.json`));
 });
 
 test("a failed sync leaves old tasks in place, without an error", async () => {

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
-export const G = { shared: {}, props: {}, layout: null, terminals: [], runs: [], writes: [], home: "", termFor: null, pick: null };
+export const G = { shared: {}, props: {}, layout: null, terminals: [], listed: null, runs: [], writes: [], home: "", termFor: null, pick: null };
 export const appHome = () => `${G.home}/apphome`, home = () => G.home, props = () => G.props, layout = () => G.layout;
 export const checking = () => false, closeOverlay = (o) => G.runs.push(["closeOverlay", o]);
 export const busy = { n: 0 };
@@ -8,7 +8,8 @@ export const exec = (bin, args) => G.execRejects?.(bin, args) ? Promise.reject(n
 export const hc = async (a) => {
   G.runs.push(["hc", a]);
   if (G.hcFails) return { code: 1, stdout: "", stderr: "hc failed" };
-  if (a[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: G.terminals }), stderr: "" };
+  if (G.hcBad) return { code: 0, stdout: "{", stderr: "" };
+  if (a[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: G.listed ?? G.terminals }), stderr: "" };
   return { code: 0, stdout: "", stderr: "" };
 };
 export const pickFiles = async () => G.files, pickFolder = async () => G.pick, settings = () => ({ zoom: 1 }), focused = () => null;

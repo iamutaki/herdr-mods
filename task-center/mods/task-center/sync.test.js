@@ -571,14 +571,19 @@ test("following an archive leaves another name's local files in place", async (t
   b.put("tasks/1.x.json", "unsynced other task");
   b.put("tasks/1.notes.txt", "private notes");
   b.put("tasks/1-fix.json", { title: "fix", state: "running" });
+  b.put("tasks/1-fix.md", "fix notes");
+  b.put("tasks/1-fix/checkpoint.md", "fix folder");
   archive(a, "1");
   await a.sync();
   await b.sync();
   assert.equal(b.get("tasks/1.x.json"), "unsynced other task");
   assert.equal(b.get("tasks/1.notes.txt"), "private notes");
   assert.ok(b.get("tasks/1-fix.json"));
+  assert.equal(b.get("tasks/1-fix.md"), "fix notes");
+  assert.equal(b.get("tasks/1-fix/checkpoint.md"), "fix folder");
   assert.equal(b.get(`${MONTH}/1.x.json`), null);
   assert.equal(b.get(`${MONTH}/1.notes.txt`), null);
+  assert.equal(b.get(`${MONTH}/1-fix.json`), null);
   for (const f of FILES) {
     assert.equal(b.get(`tasks/${f}`), null, f);
     assert.ok(b.get(`${MONTH}/${f}`), f);
@@ -623,4 +628,21 @@ test("archive does not move a task while sync holds its lock", async (t) => {
     assert.ok(b.get(`${MONTH}/${f}`), f);
   }
   assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+});
+
+test("sync does not run while archive holds the lock", async (t) => {
+  const { root, pcs: [a] } = await shared(t);
+  a.put("tasks/1.json", { ...a.task("1"), finished: "2026-01-05T00:00:00Z" });
+  await a.sync();
+  const dir = join(root, "a-git");
+  let during = null;
+  const racy = async (...x) => {
+    const out = await exec(...x);
+    if (during === null && existsSync(join(dir, "task-center.lock"))) during = await a.sync();
+    return out;
+  };
+  assert.equal(await archiveTasks({ exec: racy, read }, { folder: a.folder, state: join(root, "a-state"), me: "a", isLive: () => false, sync: async () => true, dir }), true);
+  assert.equal(during, false);
+  assert.equal(a.get("tasks/1.json"), null);
+  assert.ok(a.get(`${MONTH}/1.json`));
 });
