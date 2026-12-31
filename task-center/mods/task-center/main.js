@@ -325,39 +325,44 @@ export default class TaskCenter extends View {
 
   dashboardPage(t, placed) {
     const compact = this.compact();
+    const narrow = this.narrow();
     const of = (page) => placed.filter((p) => p.page === page);
     const [approval, running, done] = ["approval", "running", "done"].map(of);
     const stat = ([page, label, n, color]) => v_flex().id(`tc-stat-${page}`).flex_1().flex_basis(0).min_w(0).px(compact ? 6 : 10).py(8).gap(1).rounded(10).bg(t.surface).border_1().border_color(t.border)
       .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.show(page, cx))
       .child(div().text_size(17).font_semibold().text_color(n && color ? color : t.foreground).child(String(n)))
       .child(div().truncate().text_size(11).text_color(t.muted).child(label));
+    const place = (p) => (p.label === "Working" ? p.task.project : this.taskPlace(p));
     const list = (page, label, items) => {
-      const line = (p) => h_flex().id(`tc-dash-${p.task.id}`).flex_none().h(30).px(12).gap(8).items_center().text_size(12.5)
+      const line = (p) => h_flex().id(`tc-dash-${p.task.id}`).flex_none().h(narrow ? 44 : 30).px(12).gap(8).items_center().text_size(12.5)
         .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.show(page, cx))
         .child(this.statusMark(t, p))
-        .child(div().flex_1().min_w(0).truncate().child(p.task.title))
-        .child(div().flex_none().max_w("45%").truncate().text_size(11.5).text_color(t.muted).child(p.label === "Working" ? p.task.project : this.taskPlace(p)));
+        .children(narrow
+          ? [v_flex().flex_1().min_w(0).child(div().truncate().child(p.task.title)).child(div().truncate().text_size(11.5).text_color(t.muted).child(place(p)))]
+          : [div().flex_1().min_w(0).truncate().child(p.task.title), div().flex_none().max_w("45%").truncate().text_size(11.5).text_color(t.muted).child(place(p))]);
       return v_flex().flex_none().gap(5)
         .child(h_flex().px(4).items_center().text_size(11.5).text_color(t.muted).child(div().flex_1().child(label))
-          .children(items.length > LISTED ? [div().id(`tc-all-${page}`).text_color(t.accent).cursor_pointer().on_click((_e, cx) => this.show(page, cx)).child(`Show all ${items.length}`)] : []))
+          .children(items.length > LISTED ? [div().id(`tc-all-${page}`).text_color(t.accent).cursor_pointer().on_click((_e, cx) => this.show(page, cx)).child(`${narrow ? "All" : "Show all"} ${items.length}`)] : []))
         .child(items.length ? this.card(t, items.slice(0, LISTED).map(line)) : div().px(4).text_size(12).text_color(t.dim).child(EMPTY[page]));
     };
     const limits = this.claudeLimits();
+    const stats = [
+      ["approval", "Approval", approval.length, t.blocked],
+      ["running", "Running", running.length],
+      ["done", compact ? "Done" : "Completed", done.length],
+      ["projects", "Projects", Object.keys(this.registry?.projects ?? {}).length],
+    ].map(stat);
+    const row = (items) => h_flex().flex_none().gap(compact ? 6 : 8).children(items);
     return [
-      h_flex().flex_none().gap(compact ? 6 : 8).children([
-        ["approval", "Approval", approval.length, t.blocked],
-        ["running", "Running", running.length],
-        ["done", compact ? "Done" : "Completed", done.length],
-        ["projects", "Projects", Object.keys(this.registry?.projects ?? {}).length],
-      ].map(stat)),
+      ...(narrow ? [v_flex().flex_none().gap(6).child(row(stats.slice(0, 2))).child(row(stats.slice(2)))] : [row(stats)]),
       list("approval", "Needs Approval", approval),
       list("running", "Running", running),
       this.doneChart(t, done.map((p) => p.task)),
-      ...(limits.length ? [h_flex().flex_none().px(4).gap(10).items_center().text_size(11.5).text_color(t.muted)
-        .child(div().flex_1().min_w(0).truncate().child("Plan limits"))
+      ...(limits.length ? [(narrow ? v_flex().gap(4) : h_flex().gap(10).items_center()).flex_none().px(4).text_size(11.5).text_color(t.muted)
+        .child(div().when(!narrow, (el) => el.flex_1().min_w(0)).truncate().child("Plan limits"))
         .children(limits.length ? [h_flex().id("tc-dash-usage").flex_none().gap(8).items_center().cursor_pointer().on_click((_e, cx) => this.show("usage", cx))
           .child(this.agentIcon("claude"))
-          .children(limits.map((l) => div().text_color(this.usageColor(t, l.used) ?? t.muted).child(`${l.label} ${Math.floor(l.used)}%`)))] : [])] : []),
+          .children(limits.map((l) => div().text_color(this.usageColor(t, l.used) ?? t.muted).child(`${narrow ? { "5-hour": "5h", Weekly: "Wk" }[l.label] : l.label} ${Math.floor(l.used)}%`)))] : [])] : []),
     ];
   }
 
@@ -372,8 +377,8 @@ export default class TaskCenter extends View {
         .tooltip(`${timeLabel(day).split(",")[0]}: ${count} completed`)
         .child(v_flex().h(58).w_full().items_center().justify_end().gap(3).border_b_1().border_color(t.border)
           .children(count ? [div().text_size(11).line_height("12px").text_color(t.foreground).child(String(count)),
-            div().w(20).h(Math.max(3, Math.round((count / most) * 40))).rounded_t(4).bg(t.accent)] : []))
-        .child(div().text_size(10.5).text_color(today ? t.foreground : t.muted).child(today ? "Today" : WEEKDAYS[new Date(day).getDay()]));
+            div().w(this.narrow() ? 12 : 20).h(Math.max(3, Math.round((count / most) * 40))).rounded_t(4).bg(t.accent)] : []))
+        .child(div().text_size(10.5).text_color(today ? t.foreground : t.muted).child(this.narrow() ? WEEKDAYS[new Date(day).getDay()][0] : today ? "Today" : WEEKDAYS[new Date(day).getDay()]));
     };
     return v_flex().flex_none().gap(5)
       .child(h_flex().px(4).text_size(11.5).text_color(t.muted).child(div().flex_1().child("Completed, last 7 days")).child(String(total)))
@@ -568,10 +573,13 @@ export default class TaskCenter extends View {
 
   show(page, cx) {
     this.stopEditing();
+    // Without projects these pages are empty: go where that can be fixed.
+    const lost = !this.registry && ["dashboard", "new"].includes(page);
+    if (lost) page = "projects";
     this.page = page;
     this.open = null;
     this.draft = null;
-    this.error = null;
+    if (!lost) this.error = null;
     if (page === "new") this.task.focus();
     if (page === "usage") this.loadOthers(cx);
     // Sync can have brought new ones.
@@ -1167,6 +1175,11 @@ export default class TaskCenter extends View {
     return Boolean(this.width) && this.width < 640;
   }
 
+  // A docked panel can be this small: the sidebar leaves less than 300 px.
+  narrow() {
+    return Boolean(this.width) && this.width < 470;
+  }
+
   // The height chosen by dragging, or what the rest of the New Task page leaves.
   taskHeight() {
     if (this.taskSize) return this.taskSize;
@@ -1235,7 +1248,8 @@ export default class TaskCenter extends View {
     const t = theme();
     const placed = this.tasks.map((task) => {
       const terminal = this.terminal(task);
-      return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task)) };
+      const together = this.tasks.some((other) => other !== task && other.state !== "done" && task.terminal && other.terminal === task.terminal && !this.elsewhere(other));
+      return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task), together) };
     });
     if (this.isButton) return this.buttonView(t, placed);
     const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
@@ -1250,7 +1264,7 @@ export default class TaskCenter extends View {
         .child(v_flex().flex_none().p(compact ? 12 : 16).gap(12)
         .child(h_flex().flex_none().h(24).items_center()
           .child(div().flex_1().text_size(15).font_semibold().child(PAGES.find(([p]) => p === this.page)[1]))
-          .children(this.page === "dashboard" && this.registry ? [this.button(t, "tc-dash-new", "New Task", (_e, cx) => this.show("new", cx), { primary: true })] : []))
+          .children(this.page === "dashboard" && this.registry ? [this.button(t, "tc-dash-new", this.narrow() ? "New" : "New Task", (_e, cx) => this.show("new", cx), { primary: true })] : []))
         .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(this.error ?? "")))
         .children(body)));
   }

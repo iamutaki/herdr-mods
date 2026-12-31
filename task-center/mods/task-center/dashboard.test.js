@@ -1,0 +1,145 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { register } from "node:module";
+register("./test-stubs/hooks.mjs", import.meta.url);
+const { boot, byId, ids, click, body, G, walk, text, cx, idle } = await import("./test-stubs/lib.js");
+
+const now = new Date().toISOString();
+const task = (state, i, extra = {}) => ({ title: `${state} task ${i}`, project: "alpha", created: now, state, note: "n", terminal: null, ...extra });
+const many = (state, n, extra) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`2026010${i}-${state}`, task(state, i, extra)]));
+const nums = (v) => ["approval", "running", "done", "projects"].map((p) => Number(byId(v, `tc-stat-${p}`).kids[0].kids[0]));
+const ON = JSON.stringify({ statusLine: { type: "command", command: "sh '/a/task-center/claude-usage.sh'" } });
+const usage = (a, b, at = Math.floor(Date.now() / 1000)) => ({ at, rate_limits: { five_hour: { used_percentage: a, resets_at: at + 3600 }, seven_day: { used_percentage: b, resets_at: at + 300000 } } });
+
+test("sidebar order and first page", async () => {
+  const v = await boot();
+  assert.equal(v.page, "dashboard");
+  assert.deepEqual(ids(v, "tc-page-").map((i) => i.slice(8)), ["dashboard", "usage", "new", "approval", "running", "done", "projects"]);
+  assert.equal(v.task.focused, 0);
+});
+test("no folder opens Projects; bad registry opens Projects", async () => {
+  const v = await boot({ folder: false });
+  assert.equal(v.page, "projects");
+  await click(v, "tc-page-dashboard");
+  assert.equal(byId(v, "tc-dash-new"), undefined);
+});
+test("counts match lists, limit of 3, every link", async () => {
+  for (const n of [0, 1, 3, 4, 12]) {
+    const v = await boot({ tasks: { ...many("approval", n > 9 ? 9 : n), ...many("running", n > 9 ? 9 : n), ...many("done", n > 9 ? 9 : n, { finished: now }) }, names: ["a", "b", "c"] });
+    const m = Math.min(n, 9);
+    assert.deepEqual(nums(v), [m, m, m, 3]);
+    assert.equal(ids(v, "tc-dash-2026").length, Math.min(m, 3) * 2);
+    assert.equal(Boolean(byId(v, "tc-all-approval")), m > 3);
+    assert.equal(Boolean(byId(v, "tc-all-running")), m > 3);
+    const go = async (id, page) => { v.page = "dashboard"; await click(v, id); assert.equal(v.page, page, id); };
+    for (const p of ["approval", "running", "done", "projects"]) await go(`tc-stat-${p}`, p);
+    for (const id of (v.page = "dashboard", ids(v, "tc-dash-2026"))) await go(id, id.includes("approval") ? "approval" : "running");
+    if (m > 3) { await go("tc-all-approval", "approval"); await go("tc-all-running", "running"); }
+    await go("tc-dash-new", "new");
+    assert.ok(v.task.focused > 0);
+    for (const p of ["approval", "running"]) { await click(v, `tc-page-${p}`); assert.equal(ids(v, p === "approval" ? "tc-done-" : "tc-done-").length, m); }
+    v.page = "dashboard";
+    if (!m) { assert.match(body(v), /Nothing needs your approval\./); assert.match(body(v), /No tasks are running\./); assert.match(body(v), /last 7 days\|0\|/); }
+    else assert.match(body(v), new RegExp(`last 7 days\\|${m}\\|`));
+  }
+});
+test("Show all count, order, live states, broken file, long title", async () => {
+  const long = "x".repeat(400);
+  const v = await boot({ terminals: [{ address: "t1", state: "live", status: "working", labels: {} }, { address: "t2", state: "live", status: "blocked", labels: {} }],
+    tasks: { "5-a": task("running", 1, { terminal: "t1", title: long, project: "p".repeat(200) }), "4-b": task("running", 2, { terminal: "t2" }), "3-c": "{bad", "2-d": task("done", 1, { finished: "2020-01-01T00:00:00Z" }), "1-e": task("done", 2, { finished: undefined }), "0-f": task("running", 3, { machine: { id: "o", name: "laptop" } }) } });
+  assert.deepEqual(nums(v), [2, 2, 2, 2]);
+  const row = byId(v, "tc-dash-5-a");
+  const [, title, place] = row.kids;
+  assert.ok(title.a.truncate && title.a.min_w === 0 && place.a.truncate);
+});
+test("usage states on Usage, Dashboard, sidebar", async () => {
+  const cases = { off: ["{}"], missing: [undefined], waiting: [ON], on: [ON, usage(10, 20)], other: ['{"statusLine":{"command":"mine"}}', usage(95, 95)], offData: ["{}", usage(95, 95)], broken: ["{nope"] };
+  for (const [name, [settings, u]] of Object.entries(cases)) {
+    const v = await boot({ settings, usage: u });
+    const dash = Boolean(byId(v, "tc-dash-usage"));
+    assert.equal(dash, name === "on", name);
+    await click(v, "tc-page-usage");
+    assert.equal(G.writes.length, 0);
+  }
+});
+test("usage percentages, colours, widths, tooltip", async () => {
+  for (const [pct, color] of [[0, null], [69.9, null], [70, "working"], [89.9, "working"], [90, "blocked"], [100, "blocked"], [130, "blocked"], [-5, null]]) {
+    const v = await boot({ settings: ON, usage: usage(pct, 1) });
+    const shown = Math.floor(Math.min(100, Math.max(0, pct)));
+    const d = byId(v, "tc-dash-usage");
+    const item = walk(d).find((n) => text(n) === `5-hour ${shown}%`);
+    assert.equal(item.a.text_color, color ?? "muted", `dash ${pct}`);
+    const side = text(byId(v, "tc-page-usage"));
+    assert.equal(side.includes("%"), pct >= 70, `side ${pct} ${side}`);
+    await click(v, "tc-dash-usage"); assert.equal(v.page, "usage");
+    const row = byId(v, "tc-limit-five_hour");
+    const fill = row.kids[1].kids[0];
+    assert.equal(fill.a.bg, color ?? "accent"); assert.equal(fill.a.w, `${Math.min(100, Math.max(0, pct))}%`);
+    assert.equal(row.kids[2].a.text_color, color ?? "foreground");
+    assert.match(row.a.tooltip, /^Resets .+ Updated .+\.$/);
+  }
+  const past = Math.floor(Date.now() / 1000) - 900000;
+  const v = await boot({ settings: ON, usage: usage(80, 80, past) });
+  await click(v, "tc-page-usage");
+  const one = await boot({ settings: ON, usage: { at: 1, rate_limits: {} } });
+  await click(one, "tc-page-usage"); assert.match(body(one), /Waiting for/);
+});
+test("start builds file name and record, launch stubbed", async () => {
+  for (const input of ["Fix the Login bug\nmore", "  Ünïcode — tëst  ", "日本語のタスク", "word ".repeat(40)]) {
+    const v = await boot();
+    G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+    await click(v, "tc-dash-new");
+    v.task.set_value(input);
+    await click(v, "tc-start");
+    assert.equal(v.error, null);
+    const files = readdirSync(`${G.home}/coord/tasks`);
+    assert.equal(files.length, 1);
+    const r = JSON.parse(readFileSync(`${G.home}/coord/tasks/${files[0]}`));
+    assert.match(files[0], /^\d{17}(-[a-z0-9-]{1,40})?\.json$/);
+    assert.equal(r.task, input.trim()); assert.equal(r.state, "running"); assert.equal(r.terminal, "t9"); assert.equal(r.project, "alpha"); assert.equal(r.workers, 1);
+    assert.deepEqual(Object.keys(r.roles), ["coordinator", "developer", "tester", "reviewer"]);
+    assert.equal(G.runs.filter((x) => x[0] === "tab.new").length, 1);
+    assert.equal(v.page, "running"); assert.equal(v.task.value(), "");
+    v.page = "dashboard"; assert.deepEqual(nums(v).slice(0, 2), [0, 1]);
+  }
+});
+test("start negative: empty, double click, no terminal", async () => {
+  const v = await boot(); await click(v, "tc-dash-new");
+  v.task.set_value("   "); assert.equal(v.ready(), false); v.start(cx); await idle(); assert.equal(G.writes.length, 0);
+  v.task.set_value("a"); v.start(cx); v.start(cx); await idle();
+  assert.equal(G.writes.length, 1); assert.match(v.error, /did not start/);
+});
+test("redirects and dashboard button only on dashboard", async () => {
+  const v = await boot({ layout: { id: "r", children: [{ id: "task-center" }] }, props: { overlay: "o1" } });
+  assert.deepEqual(G.runs, [["layout.show", { id: "task-center" }], ["closeOverlay", "o1"]]);
+  const p = await boot({ props: { part: "panel" } }); assert.equal(p.page, "dashboard");
+  await click(p, "tc-page-new"); assert.equal(byId(p, "tc-dash-new"), undefined);
+});
+test("narrow panels: two stats per row, titles above projects, short labels", async () => {
+  const v = await boot({ tasks: { ...many("approval", 4), ...many("done", 1, { finished: now }) }, settings: ON, usage: usage(10, 20) });
+  const shape = (width) => { v.width = width; const all = walk(byId(v, "tc-body")); return { rows: all.filter((n) => n.kids.length && n.kids.every((k) => k?.a?.id?.startsWith?.("tc-stat-"))).map((n) => n.kids.length), text: body(v) }; };
+  for (const width of [480, 720]) {
+    assert.deepEqual(shape(width).rows, [4]);
+    assert.match(shape(width).text, /Show all 4.*5-hour 10%/s);
+  }
+  for (const width of [340, 420]) {
+    assert.deepEqual(shape(width).rows, [2, 2]);
+    assert.match(shape(width).text, /All 4.*5h 10%\|Wk 20%/s);
+    assert.equal(byId(v, ids(v, "tc-dash-2026")[0]).kids[1].kids.length, 2);
+  }
+});
+test("without projects, Dashboard and New Task lead to Projects and keep the error", async () => {
+  const v = await boot();
+  Object.assign(v, { registry: null, error: "projects.yaml can't be read" });
+  for (const page of ["dashboard", "new"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "projects"); assert.equal(v.error, "projects.yaml can't be read"); }
+});
+test("approving one task keeps the others of the same terminal waiting", async () => {
+  const v = await boot({ terminals: [{ address: "t1", state: "live", status: "idle", labels: {} }], tasks: { "2-a": task("approval", 1, { terminal: "t1" }), "1-b": task("approval", 2, { terminal: "t1" }) } });
+  await click(v, "tc-page-approval");
+  G.terminals[0].status = "working";
+  await click(v, "tc-approve-2-a");
+  assert.equal(byId(v, "tc-approve-2-a"), undefined);
+  assert.ok(byId(v, "tc-approve-1-b"));
+  assert.deepEqual(G.runs.filter(([n]) => n === "hc").map(([, a]) => a.slice(0, 2)), [["send", "t1"]]);
+});
