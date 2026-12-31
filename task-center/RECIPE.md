@@ -2,7 +2,7 @@
 
 A small floating window, styled like a settings app, for starting coding tasks and seeing which ones need you. A sidebar on the left lists the pages; rounded cards with hairline-split rows fill the right.
 
-![Task Center](preview.png)
+![New Task](screenshots/new-task.png)
 
 ## What you see
 
