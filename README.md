@@ -13,7 +13,7 @@ Give a coding task to a team of AI agents, answer their questions, and follow th
 - **You see your limits.** 5-hour and weekly use of Claude Code and Codex, and when they reset.
 - **Your tasks can follow you.** Optional sync between computers through your own private repository.
 - **Private projects stay out of Git.** Your agents know them, but they are saved in a file that Git ignores. Only sync, if you turn it on, sends them to your private repository.
-- **It uses what you have.** Claude Code, Cursor, Gemini, Hermes, and OpenCode, with your own accounts.
+- **It uses what you have.** Claude Code, Codex, Cursor, Gemini, Hermes, and OpenCode, with your own accounts.
 
 ## Install
 

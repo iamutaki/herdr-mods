@@ -10,6 +10,7 @@ const HERMES_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "ma
 // own; `tint` when it is a one-color glyph.
 export const AGENTS = {
   claude: { label: "Claude Code", icon: "claude", bin: "claude", args: [], models: ["fable", "opus", "sonnet", "haiku"], efforts: CLAUDE_EFFORTS, effortFlag: "--effort" },
+  codex: { label: "Codex", icon: "codex", bin: "codex", args: ["--no-daemon"] },
   cursor: { label: "Cursor", icon: "cursor", tint: true, bin: "cursor-agent", args: [], list: ["--list-models"] },
   gemini: { label: "Gemini", icon: "gemini", tint: true, bin: "gemini", args: [] },
   hermes: { label: "Hermes", icon: "hermes", tint: true, bin: "hermes", args: ["chat"], prompt: "-q", efforts: HERMES_EFFORTS, effortFlag: "--reasoning" },

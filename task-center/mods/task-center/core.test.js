@@ -18,6 +18,13 @@ test("passes the first message the way each agent takes it", () => {
   assert.equal(workerCommand({ agent: "hermes" }), 'hermes chat -q "<brief>"');
 });
 
+test("starts Codex without a daemon and passes the prompt positionally", () => {
+  const choice = { agent: "codex", model: "custom-model", effort: "high" };
+  assert.deepEqual(launch({ agent: "codex" }, "Hi"), { argv: ["codex", "--no-daemon"], task: "Hi" });
+  assert.deepEqual(launch(choice, "Hi"), { argv: ["codex", "--no-daemon", "--model", "custom-model"], task: "Hi" });
+  assert.equal(workerCommand(choice), 'codex --no-daemon --model custom-model "<brief>"');
+});
+
 test("leaves out an effort the agent does not support", () => {
   assert.deepEqual(argv({ agent: "cursor", model: "auto", effort: "high" }), ["cursor-agent", "--model", "auto"]);
 });
@@ -150,7 +157,12 @@ test("a project's own defaults come before the general ones", () => {
 
 test("saves project defaults and keeps the rest of the file", () => {
   const { roles } = projectDefaults(parseYamlMaps(example), "website");
-  const mine = { ...roles, developer: { agent: "opencode", model: "a/b:free", effort: "" }, resume: { agent: "claude" } };
+  const mine = {
+    ...roles,
+    coordinator: { agent: "codex", model: "custom-model", effort: "" },
+    developer: { agent: "opencode", model: "a/b:free", effort: "" },
+    resume: { agent: "claude" },
+  };
   for (const name of ["website", "mobile-app"]) {
     const once = saveDefaults(example, name, mine);
     const y = parseYamlMaps(once);

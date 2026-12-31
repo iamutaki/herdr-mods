@@ -101,7 +101,7 @@ This does not remove a project that was already committed: it stays in the Git h
 
 ## Good to know
 
-- Agents: Claude Code, Cursor, Gemini, Hermes, and OpenCode. Only installed ones are offered. Starting a coordinator has been tested with Claude Code, Hermes, and OpenCode.
+- Agents: Claude Code, Codex, Cursor, Gemini, Hermes, and OpenCode. Only installed ones are offered. Starting a coordinator has been tested with Claude Code, Hermes, and OpenCode.
 - Task files are named by UTC time and the first words of the task, such as `20260102030405006-fix-the-empty-cart.json`.
 - Task status comes from two places: the live terminal, and the `tasks/*.json` file the coordinator is asked to keep current.
 - The mod runs programs: it looks for agent CLIs, lists their models, runs `git`, and reads and writes files in the coordinator folder. It uses the network only for sync, when that is on.
