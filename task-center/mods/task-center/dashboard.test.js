@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 register("./test-stubs/hooks.mjs", import.meta.url);
 const { boot, byId, ids, click, body, G, walk, text, cx, idle } = await import("./test-stubs/lib.js");
@@ -142,4 +142,54 @@ test("approving one task keeps the others of the same terminal waiting", async (
   assert.equal(byId(v, "tc-approve-2-a"), undefined);
   assert.ok(byId(v, "tc-approve-1-b"));
   assert.deepEqual(G.runs.filter(([n]) => n === "hc").map(([, a]) => a.slice(0, 2)), [["send", "t1"]]);
+});
+
+const waiting = (note, options = []) => task("approval", 1, { title: "Same title", note, options, terminal: "t1" });
+const idleTerminal = () => [{ address: "t1", state: "live", status: "idle", labels: {} }];
+const sent = () => G.runs.filter(([n]) => n === "hc").map(([, [, , said]]) => said);
+test("answers in a shared terminal name the right task", async () => {
+  const answers = {
+    approve: (v, id) => click(v, `tc-approve-${id}`),
+    reply: async (v, id) => { await click(v, `tc-reply-${id}`); v.reply.set_value("yes, go ahead"); await click(v, `tc-send-${id}`); },
+    choose: async (v, id) => { await click(v, `tc-option-${id}-0`); await click(v, `tc-choose-${id}`); },
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    const options = name === "choose" ? ["Yes", "No"] : [];
+    const said = [];
+    for (const id of ["2-a", "1-b"]) {
+      const v = await boot({ terminals: idleTerminal(), tasks: { "2-a": waiting("Push?", options), "1-b": waiting("Push?", options) } });
+      await click(v, "tc-page-approval");
+      await answer(v, id);
+      assert.equal(sent().length, 1, name);
+      assert.ok(sent()[0].includes(`(${id})`), name);
+      said.push(sent()[0]);
+    }
+    assert.notEqual(said[0], said[1], name);
+  }
+});
+test("a choice is dropped when the question changes", async () => {
+  const v = await boot({ terminals: idleTerminal(), tasks: { "2-a": waiting("Which database?", ["Delete it", "Keep"]) } });
+  await click(v, "tc-page-approval");
+  await click(v, "tc-option-2-a-0");
+  assert.ok(byId(v, "tc-choose-2-a").a.on_click);
+  for (const next of [waiting("Push?", ["Delete it", "Keep"]), waiting("Which database?", ["Delete it", "Wait"])]) {
+    writeFileSync(`${G.home}/coord/tasks/2-a.json`, JSON.stringify(next));
+    await v.loadTasks();
+    assert.equal(byId(v, "tc-choose-2-a").a.on_click, undefined);
+  }
+});
+test("nothing is sent when the file asks something else by now", async () => {
+  for (const [first, id] of [[waiting("Q1"), "tc-approve-2-a"], [waiting("Q1", ["Yes"]), "tc-choose-2-a"], [waiting("Q1"), "tc-send-2-a"]]) {
+    const v = await boot({ terminals: idleTerminal(), tasks: { "2-a": first } });
+    await click(v, "tc-page-approval");
+    if (first.options.length) await click(v, "tc-option-2-a-0");
+    if (id === "tc-send-2-a") { await click(v, "tc-reply-2-a"); v.reply.set_value("yes"); }
+    const file = `${G.home}/coord/tasks/2-a.json`;
+    writeFileSync(file, JSON.stringify(waiting("Q2")));
+    await click(v, id);
+    assert.deepEqual(sent(), [], id);
+    assert.equal(JSON.parse(readFileSync(file)).state, "approval");
+    assert.match(v.error, /changed before your answer/);
+    assert.match(body(v), /Q2/);
+  }
 });

@@ -20,10 +20,10 @@ A small floating window, styled like a settings app, for starting coding tasks a
 
 - A field opens its options under its row, with a check mark on the current one. Project and model fields have a search box, and Enter picks the first match. The model field accepts any one-word model.
 - Changing the agent resets its model and effort. Effort is disabled for agents without that option.
-- Start creates `tasks/<UTC timestamp>.json`, opens a tab with the coordinator and its first message, and records the terminal in the file.
+- Start creates `tasks/<UTC timestamp>-<first words of the task>.json`, opens a tab with the coordinator and its first message, and records the terminal in the file.
 - Placement: file state `done` is Completed. A blocked terminal, or state `approval` unless the agent is working, is Needs Approval. The rest is Running: Working, Idle, or Stopped when the terminal is gone.
-- When the task file has `options`, the card lists them; select one, then Send Choice.
-- Approve sends the agent a message quoting the request that was shown; Reply sends typed text. Both use `hc send` and set the file state to `running`. When the agent shows a prompt of its own, only the chevron is offered.
+- When the task file has `options`, the card lists them; select one, then Send Choice. A selection belongs to the note and options it was made for, and is dropped when they change.
+- Approve sends the agent a message quoting the request that was shown; Reply sends typed text. Every answer names the task by title and file name, because tasks can share a terminal. The file is read again just before sending; when it asks something else by then, nothing is sent. Both use `hc send` and set the file state to `running`. When the agent shows a prompt of its own, only the chevron is offered.
 - Needs Approval has a badge that pulses, and Running a spinner that turns only while an agent works. Both also show in the sidebar button. Use the native `loop` and `spin`, never a timer.
 - Choosing a project fills in its `defaults`, then the general ones. When the choices differ, Save as Project Default writes them to the file that defines the project. Agents… in a project row edits the same defaults in place, with Cancel and Save.
 - The app opens on the Dashboard: a row of counts that open their pages, up to three tasks each for Needs Approval and Running, a small column chart of the tasks completed on each of the last 7 days (it opens Completed), and one line with the Claude limits. It uses only data that is already loaded.
