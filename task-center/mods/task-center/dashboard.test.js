@@ -560,3 +560,144 @@ test("a paste script that is stopped leaves no file", async () => {
   assert.match(v.error, /timed out/);
   assert.deepEqual(readdirSync(pastedDir()), []);
 });
+
+// More agent CLIs, so more agents count as installed: each is an empty script.
+const withBins = async (v, names) => {
+  for (const name of names) writeFileSync(`${G.home}/bin/${name}`, "#!/bin/sh\n", { mode: 0o755 });
+  await v.load(cx);
+  await idle();
+};
+const eachRole = (v, check) => ["coordinator", "developer", "tester", "reviewer"].forEach((r, i) => check(v.roles[r], i));
+
+test("one control sets the agent, model, and effort of all roles", async () => {
+  const v = await boot();
+  await click(v, "tc-dash-new");
+  // Only installed agents are offered.
+  await click(v, "tc-all.agent");
+  assert.deepEqual(ids(v, "tc-all.agent-"), ["tc-all.agent-claude"]);
+  await click(v, "tc-all.agent-claude");
+  await click(v, "tc-all.model");
+  await click(v, "tc-all.model-opus");
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-high");
+  eachRole(v, (r) => assert.deepEqual(r, { agent: "claude", model: "opus", effort: "high" }));
+  assert.equal(text(byId(v, "tc-all.model")), "opus");
+});
+
+test("changing the shared agent resets only the roles whose agent changes", async () => {
+  const v = await boot();
+  await withBins(v, ["hermes"]);
+  await click(v, "tc-dash-new");
+  await click(v, "tc-all.model");
+  await click(v, "tc-all.model-opus");
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-high");
+  // The agent they already have changes nothing.
+  await click(v, "tc-all.agent");
+  await click(v, "tc-all.agent-claude");
+  eachRole(v, (r) => assert.deepEqual(r, { agent: "claude", model: "opus", effort: "high" }));
+  // One role on its own, then the shared agent: only it is reset.
+  await click(v, "tc-developer.agent");
+  await click(v, "tc-developer.agent-hermes");
+  assert.deepEqual(v.roles.developer, { agent: "hermes", model: "", effort: "" });
+  assert.deepEqual(v.roles.tester, { agent: "claude", model: "opus", effort: "high" });
+  await click(v, "tc-all.agent");
+  await click(v, "tc-all.agent-claude");
+  assert.deepEqual(v.roles.developer, { agent: "claude", model: "", effort: "" });
+  assert.deepEqual(v.roles.reviewer, { agent: "claude", model: "opus", effort: "high" });
+  await click(v, "tc-all.agent");
+  await click(v, "tc-all.agent-hermes");
+  eachRole(v, (r) => assert.deepEqual(r, { agent: "hermes", model: "", effort: "" }));
+});
+
+test("the shared fields say Mixed and a model lands on every role", async () => {
+  const v = await boot();
+  await withBins(v, ["hermes"]);
+  await click(v, "tc-dash-new");
+  assert.equal(text(byId(v, "tc-all.agent")), "Claude Code");
+  assert.equal(text(byId(v, "tc-all.model")), "Default");
+  await click(v, "tc-developer.agent");
+  await click(v, "tc-developer.agent-hermes");
+  assert.equal(text(byId(v, "tc-all.agent")), "Mixed");
+  // The model list is the union of the agents', and the choice lands on all.
+  await click(v, "tc-all.model");
+  assert.ok(ids(v, "tc-all.model-").includes("tc-all.model-opus"));
+  await click(v, "tc-all.model-opus");
+  eachRole(v, (r, i) => assert.deepEqual(r, { agent: i === 1 ? "hermes" : "claude", model: "opus", effort: "" }));
+  // One role on its own makes the shared model Mixed again.
+  await click(v, "tc-tester.model");
+  await click(v, "tc-tester.model-sonnet");
+  assert.equal(text(byId(v, "tc-all.model")), "Mixed");
+});
+
+test("the shared effort follows the agents that have the option", async () => {
+  const v = await boot();
+  await withBins(v, ["cursor-agent", "hermes"]);
+  await click(v, "tc-dash-new");
+  // Cursor has no effort: the shared control is off, like the role's own.
+  await click(v, "tc-all.agent");
+  await click(v, "tc-all.agent-cursor");
+  assert.equal(byId(v, "tc-all.effort")?.a.on_click, undefined);
+  assert.equal(text(byId(v, "tc-all.effort")), "–");
+  assert.equal(text(byId(v, "tc-coordinator.effort")), "–");
+  // One role on hermes: the shared effort lists hermes's own options.
+  await click(v, "tc-developer.agent");
+  await click(v, "tc-developer.agent-hermes");
+  await click(v, "tc-all.effort");
+  assert.deepEqual(ids(v, "tc-all.effort-").map((i) => i.slice("tc-all.effort-".length)), ["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+  await click(v, "tc-all.effort-medium");
+  assert.equal(v.roles.developer.effort, "medium");
+  assert.equal(v.roles.coordinator.effort, "");
+  // With claude and hermes, only the efforts they both have are offered.
+  await click(v, "tc-coordinator.agent");
+  await click(v, "tc-coordinator.agent-claude");
+  assert.equal(text(byId(v, "tc-all.effort")), "Mixed");
+  await click(v, "tc-all.effort");
+  assert.deepEqual(ids(v, "tc-all.effort-").map((i) => i.slice("tc-all.effort-".length)), ["", "low", "medium", "high", "xhigh", "max"]);
+});
+
+test("the shared control in Agents… is cancelled and saved", async () => {
+  const v = await boot();
+  await withBins(v, ["hermes"]);
+  await click(v, "tc-page-projects");
+  await click(v, "tc-agents-alpha");
+  assert.equal(byId(v, "tc-agents-save").a.on_click, undefined); // nothing changed yet
+  await click(v, "tc-all.agent");
+  await click(v, "tc-all.agent-hermes");
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-low");
+  assert.ok(byId(v, "tc-agents-save").a.on_click);
+  // Cancel puts the defaults back and writes nothing.
+  await click(v, "tc-agents-cancel");
+  assert.equal(v.editing, null);
+  assert.deepEqual(v.roles.coordinator, { agent: "claude", model: "", effort: "" });
+  assert.deepEqual(G.writes, []);
+  // Save writes all four roles.
+  await click(v, "tc-agents-alpha");
+  await click(v, "tc-all.agent");
+  await click(v, "tc-all.agent-hermes");
+  await click(v, "tc-agents-save");
+  assert.equal(v.editing, null);
+  const saved = readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
+  assert.equal((saved.match(/agent: "hermes"/g) ?? []).length, 4);
+  eachRole(v, (r) => assert.equal(r.agent, "hermes")); // alpha is the chosen project
+});
+
+test("the shared control works in the narrow docked panel", async () => {
+  const v = await boot();
+  await withBins(v, ["hermes"]);
+  await click(v, "tc-dash-new");
+  // Wide: the same fixed widths as the role rows.
+  assert.equal(byId(v, "tc-all.agent").a.w, 130);
+  v.width = 340;
+  const field = byId(v, "tc-all.agent");
+  assert.equal(field.a.flex_basis, 0);
+  assert.equal(field.a.flex_grow, 5);
+  assert.match(body(v), /All roles/);
+  await click(v, "tc-all.agent");
+  await click(v, "tc-all.agent-hermes");
+  eachRole(v, (r) => assert.equal(r.agent, "hermes"));
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-high");
+  eachRole(v, (r) => assert.equal(r.effort, "high"));
+});

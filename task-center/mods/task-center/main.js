@@ -62,6 +62,14 @@ const KEPT_DAYS = "7"; // how long a pasted image without a draft is kept
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
+// The model list of a pop-up, filtered by what was typed; any one-word model
+// is accepted.
+const modelChoices = (known, typed) => {
+  const list = known.filter((v) => v.toLowerCase().includes(typed.toLowerCase())).map((v) => [v, v]);
+  if (!typed) return [["", "Default"], ...list];
+  return known.includes(typed) || !validModel(typed) ? list : [...list, [typed, `Use "${typed}"`]];
+};
+
 export default class TaskCenter extends View {
   init(_props, cx) {
     this.error = null;
@@ -962,9 +970,15 @@ export default class TaskCenter extends View {
     if (this.open && this.searchable(field)) {
       this.filter.set_value("");
       this.filter.focus();
-      if (field !== "project") this.loadModels(this.roles[field.split(".")[0]].agent, cx);
+      if (field !== "project") for (const agent of this.fieldAgents(field)) this.loadModels(agent, cx);
     }
     cx.notify();
+  }
+
+  // The agents a role field is about: one agent, or those of all the roles.
+  fieldAgents(field) {
+    const role = field.split(".")[0];
+    return role === "all" ? this.allAgents() : [this.roles[role].agent];
   }
 
   // Fields whose list can be long.
@@ -983,11 +997,36 @@ export default class TaskCenter extends View {
     });
   }
 
+  // The agents of the four roles, in order, without repeats.
+  allAgents() {
+    return [...new Set(ROLES.map(([key]) => this.roles[key].agent))];
+  }
+
+  // The value the four roles share for one part, or null when they differ.
+  // Effort only counts where the agent has that option.
+  allShared(part) {
+    const roles = ROLES.map(([key]) => this.roles[key]).filter((r) => part !== "effort" || AGENTS[r.agent].efforts);
+    return roles.length && roles.every((r) => r[part] === roles[0][part]) ? roles[0][part] : null;
+  }
+
+  // Sets one part of every role at once: the control of the "All roles" row.
+  // A role whose agent changes gets its model and effort reset; an effort
+  // lands only on agents that have that option.
+  setAllRoles(part, value) {
+    for (const [key] of ROLES) {
+      const role = this.roles[key];
+      if (part === "agent") {
+        if (role.agent !== value) this.roles[key] = { agent: value, model: "", effort: "" };
+      } else if (part === "model" || AGENTS[role.agent].efforts) role[part] = value;
+    }
+  }
+
   choose(field, value, cx) {
     const [role, part] = field.split(".");
     if (DRAFT[role]) this.draft[role] = value;
     else if (role === "project") this.setProject(value);
     else if (role === "workers") this.workers = value;
+    else if (role === "all") this.setAllRoles(part, value);
     else if (part === "agent") {
       // Models and efforts differ per agent.
       if (this.roles[role].agent !== value) this.roles[role] = { agent: value, model: "", effort: "" };
@@ -1007,22 +1046,24 @@ export default class TaskCenter extends View {
     const [role, part] = field.split(".");
     if (DRAFT[role]) return DRAFT[role];
     const typed = this.filter.value().trim();
-    const matches = (v) => v.toLowerCase().includes(typed.toLowerCase());
-    if (role === "project") return Object.keys(this.registry.projects).filter(matches).map((v) => [v, v]);
+    if (role === "project") return Object.keys(this.registry.projects).filter((v) => v.toLowerCase().includes(typed.toLowerCase())).map((v) => [v, v]);
     if (role === "workers") return Array.from({ length: this.limit() }, (_, i) => [i + 1, String(i + 1)]);
     if (part === "agent") return this.installed.map((v) => [v, AGENTS[v].label]);
-    const agent = AGENTS[this.roles[role].agent];
-    if (part === "effort") return [["", "Default"], ...agent.efforts.map((v) => [v, v])];
-    const loaded = this.models[this.roles[role].agent];
-    const known = agent.models ?? (Array.isArray(loaded) ? loaded : []);
-    const list = known.filter(matches).map((v) => [v, v]);
-    if (!typed) return [["", "Default"], ...list];
-    return known.includes(typed) || !validModel(typed) ? list : [...list, [typed, `Use "${typed}"`]];
+    // "all" offers what the roles' agents have in common; a model is the union,
+    // because it is only a typed word.
+    const agents = this.fieldAgents(field);
+    if (part === "effort") {
+      const lists = agents.map((a) => AGENTS[a].efforts).filter(Boolean);
+      return [["", "Default"], ...(lists.reduce((a, b) => a.filter((v) => b.includes(v)), lists[0] ?? [])).map((v) => [v, v])];
+    }
+    const known = [...new Set(agents.flatMap((a) => AGENTS[a].models ?? (Array.isArray(this.models[a]) ? this.models[a] : [])))];
+    return modelChoices(known, typed);
   }
 
   current(field) {
     const [role, part] = field.split(".");
     if (DRAFT[role]) return this.draft[role];
+    if (role === "all") return this.allShared(part);
     return role === "project" ? this.project : role === "workers" ? this.workers : this.roles[role][part];
   }
 
@@ -1042,7 +1083,7 @@ export default class TaskCenter extends View {
     if (!field || field.split(".")[0] !== prefix) return [];
     const search = this.searchable(field);
     const options = this.options(field);
-    const loading = field.endsWith(".model") && this.models[this.roles[prefix].agent] === "loading";
+    const loading = field.endsWith(".model") && this.fieldAgents(field).some((a) => this.models[a] === "loading");
     const current = this.current(field);
     return [v_flex().mx(8).mb(8).p(4).gap(2).rounded(8).bg(t.background).border_1().border_color(t.border)
       .when(search, (el) => el.child(h_flex().h(26).px(7).gap(6).items_center().rounded(5).bg(t.raised)
@@ -1139,6 +1180,31 @@ export default class TaskCenter extends View {
 
   // Pages
 
+  // One control for the agent, model, and effort of all four roles. It says
+  // "Mixed" whenever they differ, and works in both screens: New Task and the
+  // Agents… editor.
+  allRow(t) {
+    const agent = this.allShared("agent");
+    const efforts = ROLES.some(([key]) => AGENTS[this.roles[key].agent].efforts);
+    const shown = (part) => { const value = this.allShared(part); return value === null ? "Mixed" : value || "Default"; };
+    const fields = [
+      this.field(t, "all.agent", agent === null ? "Mixed" : this.installed.includes(agent) ? AGENTS[agent].label : `${AGENTS[agent].label} (not installed)`, true, agent === null ? null : this.agentIcon(agent)),
+      this.field(t, "all.model", shown("model")),
+      this.field(t, "all.effort", efforts ? shown("effort") : "–", efforts),
+    ];
+    if (!this.compact()) return this.row(t, "all", "All roles", fields.map((el, i) => el.w([130, 136, 82][i])), chrome("layers"));
+    // Too narrow for one line: the choices go under the label.
+    return v_flex().flex_none().pb(5)
+      .child(h_flex().h(30).pl(12).gap(9).items_center().text_size(13).child(chrome("layers").size(14).flex_none().text_color(t.muted)).child("All roles"))
+      .child(h_flex().pl(28).pr(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
+      .children(this.panel(t, "all"));
+  }
+
+  // The shared control above the four role rows, in New Task and in Agents…
+  roleRows(t) {
+    return [this.allRow(t), ...ROLES.map((role) => this.roleRow(t, role))];
+  }
+
   // Agent, model, and effort of one role.
   roleRow(t, [key, label, glyph]) {
     const { agent, model, effort } = this.roles[key];
@@ -1182,7 +1248,7 @@ export default class TaskCenter extends View {
         this.row(t, "project", "Project", [this.field(t, "project", this.project ?? "Add a project first", Boolean(this.project))], chrome("folder")),
         this.row(t, "workers", "Max workers", [this.field(t, "workers", String(this.workers))], chrome("layers")),
       ]),
-      this.card(t, ROLES.map((role) => this.roleRow(t, role))),
+      this.card(t, this.roleRows(t)),
       h_flex().flex_none().gap(8).justify_end()
         .children(this.project && !sameRoles(this.roles, projectDefaults(this.registry, this.project).roles) ? [this.button(t, "tc-default", "Save as Project Default", (_e, cx) => this.saveProjectDefaults(this.project, cx))] : [])
         .child(this.button(t, "tc-start", "Start", (_e, cx) => this.start(cx), { primary: true, enabled: this.ready() && !this.starting })),
@@ -1321,7 +1387,7 @@ export default class TaskCenter extends View {
           ...(this.compact() ? [] : [div().flex_none().text_size(11.5).text_color(t.muted).child(`${this.privates.includes(name) ? "Private · " : ""}${max(p)} workers max`)]),
           this.button(t, `tc-agents-${name}`, "Agents…", (_e, cx) => this.editDefaults(name, cx)),
         ]),
-        ...(this.editing?.name === name ? [...ROLES.map((role) => this.roleRow(t, role)),
+        ...(this.editing?.name === name ? [...this.roleRows(t),
           h_flex().px(12).py(7).gap(6).items_center()
             .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child("New tasks start with these."))
             .child(this.button(t, "tc-agents-cancel", "Cancel", (_e, cx) => { this.stopEditing(); cx.notify(); }))
