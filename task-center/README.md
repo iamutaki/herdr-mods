@@ -10,7 +10,7 @@ A **coordinator** agent receives your task. It starts **developer**, **tester**,
 
 1. Install the mod. The [main README](../README.md) shows how, and how to use each page.
 2. Create a coordinator folder: copy [`example/`](example/), including `.gitignore`, and put your own projects in `projects.yaml`.
-3. In Herdr, press `Cmd+Shift+P`, open **Task Center**, and choose that folder under **Projects**.
+3. In Herdr, press `Cmd+Shift+P`, open **Task Center**, and choose that folder under **Settings**.
 
 ## Dock it in the main window
 
@@ -37,6 +37,10 @@ And replace the `sheet` children, `main` and `panel`, with these two. The first 
 ```
 
 Without the panel, the button opens Task Center as a window.
+
+## Images
+
+In **New Task**, paste an image, drop image files on the text, or press **Add Image…** (PNG, JPEG, GIF, or WebP, up to 10). They are copied beside the task file, so they stay with the task, and the coordinator is told to open them first. Sync does not send images. Pasting on Linux needs `wl-paste` or `xclip`.
 
 ## Add a project
 
@@ -80,7 +84,7 @@ Every other installed agent is listed too, with its use of the last 7 days on th
 
 ## Sync between computers
 
-Off unless you turn it on. You need the [GitHub CLI](https://cli.github.com), signed in, and an empty private repository. On each computer, open **Projects → Sync → Set Up…** and enter the same `owner/repository`.
+Off unless you turn it on. You need the [GitHub CLI](https://cli.github.com), signed in, and an empty private repository. On each computer, open **Settings → Sync → Set Up…** and enter the same `owner/repository`.
 
 - **What is sent:** `tasks/` with its checkpoints, and the names and settings of your private projects, without their folders. This includes your task texts and agent notes. It is pushed automatically after each change until you press **Turn Off**, and stays in that repository's history.
 - **Private only:** before every push, Task Center asks GitHub whether the repository is private, and sends nothing if it is not.

@@ -10,8 +10,8 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, question, replied } from "./core.js";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { MAX_IMAGES, AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, question, replied, imageName, isImage } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -38,6 +38,7 @@ const PAGES = [
   ["running", "Running", () => icon("play"), "ansi3"],
   ["done", "Completed", () => chrome("check"), "ansi2"],
   ["projects", "Projects", () => chrome("folder"), "ansi5"],
+  ["settings", "Settings", () => chrome("settings"), "muted"],
 ];
 const DRAFT = {
   type: [["single", "Single repository"], ["multi", "With submodules"]],
@@ -57,6 +58,7 @@ const RECENT = {
 };
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LISTED = 3; // tasks per list on the dashboard
+const KEPT_DAYS = "7"; // how long a pasted image without a draft is kept
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
@@ -95,6 +97,10 @@ export default class TaskCenter extends View {
     this.open = null; // the field whose options show, e.g. "developer.model"
     this.task = TextareaState.new({ placeholder: "What needs to be done?", rows: 4 });
     this.task.on("change", (_e, cx) => cx.notify());
+    this.task.on("paste_other", (_e, cx) => this.pasteImage(cx));
+    this.images = []; // of the new task: { path, pasted }, pasted ones being files of ours
+    this.pasting = new Set(); // the pastes still running
+    this.dropOldPastes(cx);
     this.filter = InputState.new({ placeholder: "Search" });
     this.filter.on("change", (_e, cx) => cx.notify());
     this.filter.on("submit", (_e, cx) => this.pickFirst(cx));
@@ -162,7 +168,7 @@ export default class TaskCenter extends View {
     this.watching?.cancel();
     this.watching = null;
     if (!this.folder) {
-      this.page = "projects";
+      this.page = "settings";
       return;
     }
     const names = Object.keys(AGENTS);
@@ -172,7 +178,7 @@ export default class TaskCenter extends View {
     try {
       await this.loadRegistry();
     } catch (e) {
-      this.page = "projects";
+      this.page = "settings";
       throw e;
     }
     const made = await exec("mkdir", ["-p", this.tasksDir()]);
@@ -456,7 +462,7 @@ export default class TaskCenter extends View {
     });
   }
 
-  // Resolves to true when synced. Problems show under Projects.
+  // Resolves to true when synced. Problems show under Settings.
   async syncNow(options = {}) {
     const s = this.syncOn();
     // `herdr-app check` runs this code too.
@@ -579,8 +585,8 @@ export default class TaskCenter extends View {
   show(page, cx) {
     this.stopEditing();
     // Without projects these pages are empty: go where that can be fixed.
-    const lost = !this.registry && ["dashboard", "new"].includes(page);
-    if (lost) page = "projects";
+    const lost = !this.registry && ["dashboard", "new", "approval", "running", "done", "projects"].includes(page);
+    if (lost) page = "settings";
     this.page = page;
     this.open = null;
     this.draft = null;
@@ -679,21 +685,113 @@ export default class TaskCenter extends View {
     return Boolean(this.registry && this.project && this.task.value().trim() && ROLES.every(([r]) => this.installed.includes(this.roles[r].agent)));
   }
 
+  addImages(paths, pasted = false) {
+    const added = paths.filter((path) => isImage(path) && !this.images.some((i) => i.path === path));
+    const room = MAX_IMAGES - this.images.length;
+    this.images.push(...added.slice(0, room).map((path) => ({ path, pasted })));
+    if (paths.some((path) => !isImage(path))) throw new Error("Only PNG, JPEG, GIF, and WebP images can be added.");
+    if (added.length > room) throw new Error(`A task can have up to ${MAX_IMAGES} images.`);
+  }
+
+  pickImages(cx) {
+    this.attempt(cx, async () => this.addImages((await pickFiles({ prompt: "Add", multiple: true })) ?? []));
+  }
+
+  pastedDir() {
+    return `${home()}/.local/state/task-center/images`;
+  }
+
+  // Removes the copies that closed or reloaded drafts left behind. An open draft,
+  // here or in another window, keeps its own ones new.
+  dropOldPastes(cx) {
+    cx.timer.every(3600000, () => {
+      const mine = this.images.filter((i) => i.pasted).map((i) => i.path);
+      if (mine.length) exec("touch", ["-c", ...mine]);
+    });
+    if (checking()) return;
+    cx.spawn(() => exec("sh", ["-c", '[ ! -d "$1" ] || find "$1" -maxdepth 1 -type f -name "*.png" -mtime "+$2" -exec rm -f {} +', "sh", this.pastedDir(), KEPT_DAYS]));
+  }
+
+  // The text area reports a paste without text: an image, or a copied file.
+  pasteImage(cx) {
+    const out = `${this.pastedDir()}/${Date.now()}.png`;
+    const pasted = exec("sh", [`${appHome()}/mods/task-center/paste-image.sh`, out]).catch(async (e) => {
+      // The script did not get to clean up.
+      await exec("rm", ["-f", out]).catch(() => {});
+      throw e;
+    }).then(async ({ stdout }) => {
+      const path = stdout.trim();
+      if (!path) throw new Error("The clipboard has no image that can be read.");
+      try {
+        this.addImages([path], path === out);
+      } finally {
+        // A copy that was not added has no other use.
+        if (path === out && !this.images.some((i) => i.path === out)) await exec("rm", ["-f", out]);
+      }
+    });
+    this.pasting.add(pasted);
+    const settled = () => this.pasting.delete(pasted);
+    pasted.then(settled, settled);
+    this.attempt(cx, () => pasted);
+  }
+
+  removeImage(image, cx) {
+    this.images = this.images.filter((i) => i !== image);
+    if (image.pasted) exec("rm", ["-f", image.path]);
+    cx.notify();
+  }
+
+  // Copies the images beside the task file, so they stay with the task. Returns
+  // their names, and adds every file it may have made to `copies`.
+  async keepImages(id, images, copies) {
+    const names = [];
+    for (const { path } of images) {
+      const name = imageName(id, names.length + 1, path);
+      const to = `${this.tasksDir()}/${name}`;
+      copies.push(to);
+      const r = await exec("sh", ["-c", '[ -f "$1" ] && [ -r "$1" ] || exit 3; cp "$1" "$2"', "sh", path, to]);
+      const source = path.split("/").at(-1);
+      if (r.code === 3) throw new Error(`The image ${source} can't be read. Remove it or add it again.`);
+      if (r.code) throw new Error(`The image ${source} can't be saved in the tasks folder: ${r.stderr.trim()}`);
+      names.push(name);
+    }
+    return names;
+  }
+
   start(cx) {
     if (!this.ready() || this.starting) return;
     this.starting = true;
+    // What the page says now: it can change while the task is being saved.
+    const text = this.task.value();
+    const { project, workers } = this;
+    const pasting = [...this.pasting];
+    const roles = Object.fromEntries(ROLES.map(([role]) => [role, { ...this.roles[role] }]));
     this.attempt(cx, async (cx) => {
       try {
+        // A failed one stops the start: the task would lack that image.
+        await Promise.all(pasting);
+        const draft = [...this.images];
         await this.requireIgnored("tasks/");
         const now = new Date();
-        const task = this.task.value().trim();
-        const file = `${this.tasksDir()}/${taskId(now, task)}.json`;
-        const title = taskTitle(task);
-        const { resume: _resume, ...roles } = this.roles;
-        // What it takes to start the task again later.
-        const record = { title, project: this.project, created: now.toISOString(), state: "running", note: "", terminal: null, task, workers: this.workers, roles };
-        await writeTextFile(file, `${JSON.stringify(record, null, 2)}\n`, null);
-        this.task.set_value("");
+        const task = text.trim();
+        const id = taskId(now, task);
+        const file = `${this.tasksDir()}/${id}.json`;
+        const copies = [];
+        let record;
+        try {
+          const images = await this.keepImages(id, draft, copies);
+          // What it takes to start the task again later.
+          record = { title: taskTitle(task), project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), workers, roles };
+          await writeTextFile(file, `${JSON.stringify(record, null, 2)}\n`, null).catch((e) => {
+            throw new Error(`The task can't be saved in the tasks folder: ${e?.message ?? e}`);
+          });
+        } catch (e) {
+          if (copies.length) await exec("rm", ["-f", ...copies]);
+          throw e;
+        }
+        if (this.task.value() === text) this.task.set_value("");
+        this.images = this.images.filter((i) => !draft.includes(i));
+        for (const image of draft) if (image.pasted) await exec("rm", ["-f", image.path]);
         await this.launchCoordinator({ ...record, file }, false, cx);
       } finally {
         this.starting = false;
@@ -702,13 +800,13 @@ export default class TaskCenter extends View {
   }
 
   // Opens a tab with the coordinator and records its terminal in the task file.
-  async launchCoordinator({ title, project, task, workers, roles, file, elsewhere }, resumed, cx) {
+  async launchCoordinator({ title, project, task, images, workers, roles, file, elsewhere }, resumed, cx) {
     const before = new Set(terminals().map((t) => t.address));
     const name = `${project}: ${title}`;
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, project, workers, file, resumed, elsewhere, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
+      ...launch(roles.coordinator, message({ ...roles, task, images, project, workers, file, resumed, elsewhere, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
     });
     this.page = "running";
     await this.loadTasks();
@@ -968,6 +1066,15 @@ export default class TaskCenter extends View {
     return (tint ? svg(`icons/${name}.svg`) : image(`icons/${name}.svg`)).size(13).flex_none();
   }
 
+  // The agents of a task, one icon each.
+  taskIcons(t, task) {
+    const agents = taskAgents(task, this.terminal(task)?.app);
+    if (!agents.length) return [];
+    return [h_flex().id(`tc-agents-of-${task.id}`).flex_none().gap(4).items_center().text_color(t.foreground)
+      .tooltip(agents.map(({ agent, roles }) => `${AGENTS[agent].label}: ${roles.join(", ")}`).join(". "))
+      .children(agents.map(({ agent }) => this.agentIcon(agent)))];
+  }
+
   // A small glyph on a colored tile, as in a settings sidebar.
   // Turns while an agent works.
   spinner(color) {
@@ -1021,6 +1128,15 @@ export default class TaskCenter extends View {
       .children(right);
   }
 
+  // A folder of the Settings page. Its buttons go under it when there is no room beside it.
+  folderRow(t, glyph, title, sub, buttons) {
+    if (!this.narrow()) return this.item(t, glyph, title, sub, buttons);
+    return v_flex().flex_none().px(12).py(8).gap(4)
+      .child(div().text_size(13).line_height("17px").child(title))
+      .child(div().text_size(11.5).line_height("15px").text_color(t.muted).child(sub))
+      .child(h_flex().pt(2).gap(6).flex_wrap().children(buttons));
+  }
+
   // Pages
 
   // Agent, model, and effort of one role.
@@ -1040,10 +1156,27 @@ export default class TaskCenter extends View {
       .children(this.panel(t, key));
   }
 
+  // The images of the new task, and the button that adds one.
+  imageStrip(t) {
+    const one = (item, i) => h_flex().id(`tc-image-${i}`).h(24).min_w(0).max_w(this.narrow() ? "100%" : 180).pl(6).pr(5).gap(6).items_center().rounded(6).bg(t.raised).text_size(11.5)
+      .tooltip(item.pasted ? "Pasted image" : tilde(item.path))
+      .child(icon("image").size(13).flex_none().text_color(t.muted))
+      .child(div().min_w(0).truncate().child(item.pasted ? "Pasted image" : item.path.split("/").at(-1)))
+      .child(div().id(`tc-image-remove-${i}`).size(14).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted).cursor_pointer()
+        .accessibility_label("Remove image").hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.removeImage(item, cx)).child("×"));
+    return h_flex().flex_none().px(8).pt(2).gap(6).items_center().flex_wrap()
+      .children(this.images.map(one))
+      .children(this.images.length < MAX_IMAGES ? [h_flex().id("tc-image-add").h(24).px(5).gap(5).items_center().rounded(6).text_size(11.5).text_color(t.muted).cursor_pointer()
+        .tooltip("You can also paste an image or drop files on the text").hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => this.pickImages(cx)).child(icon("image").size(13).flex_none()).child("Add Image…")] : []);
+  }
+
   newPage(t) {
     return [
       this.card(t, [v_flex()
+        .on_drop((e, cx) => this.attempt(cx, async () => this.addImages(e.paths)))
         .child(Textarea.new(this.task).w_full().h(this.taskHeight()).px(12).py(9).text_size(13))
+        .child(this.imageStrip(t))
         .child(this.grip(t))]),
       this.card(t, [
         this.row(t, "project", "Project", [this.field(t, "project", this.project ?? "Add a project first", Boolean(this.project))], chrome("folder")),
@@ -1065,7 +1198,17 @@ export default class TaskCenter extends View {
     return [this.card(t, list.map(({ task, label, live }) => {
       const when = timeLabel(task.finished) || label;
       const compact = this.compact();
+      // Too narrow for icons beside the text: each gets its own line.
+      if (this.narrow()) {
+        const line = (text) => div().truncate().text_size(11.5).text_color(t.muted).child(text);
+        return v_flex().flex_none().px(12).py(8).gap(2)
+          .child(h_flex().gap(6).items_center().child(div().flex_1().min_w(0).child(this.title(task.title))).children(live ? [this.openButton(t, task).mr(-6)] : []))
+          .child(line(when))
+          .children([task.project, task.note].filter(Boolean).map(line))
+          .children(this.taskIcons(t, task));
+      }
       return this.item(t, null, task.title, [compact && when, task.project, task.note || (compact ? "" : label)].filter(Boolean).join(" · "), [
+        ...this.taskIcons(t, task),
         ...(compact ? [] : [h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(when)]),
         ...(live ? [this.openButton(t, task)] : []),
       ]);
@@ -1098,6 +1241,7 @@ export default class TaskCenter extends View {
   // A task with everything it says, and what can be done about it.
   taskCard(t, placed) {
     const { task, page, label, live, stopped, canReply } = placed;
+    const place = () => div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed));
     const waiting = page === "approval";
     const elsewhere = this.elsewhere(task);
     const canResume = !task.broken && label !== "Working" && Boolean(this.registry);
@@ -1115,8 +1259,10 @@ export default class TaskCenter extends View {
           // Too narrow for one line: the project goes under the title.
           .children(this.compact()
             ? [v_flex().flex_1().min_w(0).child(this.title(task.title).font_medium())
-              .child(div().truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed)))]
-            : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
+              .children(this.narrow()
+                ? [place(), ...this.taskIcons(t, task)]
+                : [h_flex().gap(6).items_center().children(this.taskIcons(t, task)).child(place().flex_1())])]
+            : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), ...this.taskIcons(t, task), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
           .children(live ? [this.openButton(t, task).mr(-6)] : []))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
         .when(waiting && !live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
@@ -1166,10 +1312,7 @@ export default class TaskCenter extends View {
   }
 
   projectsPage(t) {
-    const folder = this.item(t, chrome("settings"), "Coordinator folder", this.folder ? tilde(this.folder) : "Choose the folder that holds projects.yaml", [
-      this.button(t, "tc-folder", this.folder ? "Change…" : "Choose…", (_e, cx) => this.chooseFolder(cx), { primary: !this.folder }),
-    ]);
-    if (!this.registry) return [this.card(t, [folder])];
+    if (!this.registry) return [];
     const projects = Object.entries(this.registry.projects);
     const max = (p) => p.max_parallel_workers ?? this.registry.defaults.max_parallel_workers ?? 1;
     return [
@@ -1190,9 +1333,31 @@ export default class TaskCenter extends View {
       ...(this.draft ? this.draftForm(t) : [
         h_flex().flex_none().justify_end().child(this.button(t, "tc-add", "Add Project…", (_e, cx) => this.pickProject(cx), { primary: true })),
       ]),
-      this.card(t, [folder]),
-      this.syncCard(t),
     ];
+  }
+
+  settingsPage(t) {
+    return [
+      this.card(t, [
+        this.folderRow(t, chrome("folder"), "Coordinator folder", this.folder ? tilde(this.folder) : "Choose the folder that holds projects.yaml", [
+          ...(this.folder ? [this.button(t, "tc-folder-show", "Open", (_e, cx) => this.openFolder(this.folder, cx))] : []),
+          this.button(t, "tc-folder", this.folder ? "Change…" : "Choose…", (_e, cx) => this.chooseFolder(cx), { primary: !this.folder }),
+        ]),
+        ...(this.folder ? [this.folderRow(t, icon("tasks"), "Tasks folder", tilde(this.tasksDir()), [
+          this.button(t, "tc-tasks-show", "Open", (_e, cx) => this.openFolder(this.tasksDir(), cx)),
+        ])] : []),
+      ]),
+      ...(this.registry ? [this.syncCard(t)] : []),
+    ];
+  }
+
+  // In the system's file manager.
+  openFolder(path, cx) {
+    this.attempt(cx, async () => {
+      const r = await exec("sh", ["-c", '[ -d "$1" ] || exit 3; if command -v open >/dev/null; then open "$1"; else xdg-open "$1"; fi', "sh", path]);
+      if (r.code === 3) throw new Error(`The folder does not exist: ${tilde(path)}`);
+      if (r.code) throw new Error(`The folder can't be opened: ${tilde(path)}`);
+    });
   }
 
   buttonView(t, placed) {
@@ -1224,7 +1389,7 @@ export default class TaskCenter extends View {
   // The height chosen by dragging, or what the rest of the New Task page leaves.
   taskHeight() {
     if (this.taskSize) return this.taskSize;
-    const rest = this.compact() ? 500 : 370;
+    const rest = this.compact() ? 530 : 400;
     return Math.max(130, Math.min(320, (this.height ?? 0) / (settings().zoom || 1) - rest));
   }
 
@@ -1293,7 +1458,7 @@ export default class TaskCenter extends View {
       return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task), together) };
     });
     if (this.isButton) return this.buttonView(t, placed);
-    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
+    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "settings" ? this.settingsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
     const compact = this.compact();
     return h_flex().id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
       .on_size_change((size, cx) => { this.width = size.width; this.height = size.height; cx.notify(); })

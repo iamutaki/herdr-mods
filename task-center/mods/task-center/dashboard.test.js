@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 register("./test-stubs/hooks.mjs", import.meta.url);
-const { boot, byId, ids, click, body, G, walk, text, cx, idle } = await import("./test-stubs/lib.js");
+const { boot, byId, ids, click, body, G, walk, text, cx, idle, timers } = await import("./test-stubs/lib.js");
 
 const now = new Date().toISOString();
 const task = (state, i, extra = {}) => ({ title: `${state} task ${i}`, project: "alpha", created: now, state, note: "n", terminal: null, ...extra });
@@ -15,12 +15,13 @@ const usage = (a, b, at = Math.floor(Date.now() / 1000)) => ({ at, rate_limits: 
 test("sidebar order and first page", async () => {
   const v = await boot();
   assert.equal(v.page, "dashboard");
-  assert.deepEqual(ids(v, "tc-page-").map((i) => i.slice(8)), ["dashboard", "usage", "new", "approval", "running", "done", "projects"]);
+  assert.deepEqual(ids(v, "tc-page-").map((i) => i.slice(8)), ["dashboard", "usage", "new", "approval", "running", "done", "projects", "settings"]);
   assert.equal(v.task.focused, 0);
 });
-test("no folder opens Projects; bad registry opens Projects", async () => {
+test("no folder opens Settings", async () => {
   const v = await boot({ folder: false });
-  assert.equal(v.page, "projects");
+  assert.equal(v.page, "settings");
+  assert.deepEqual([ids(v, "tc-folder"), ids(v, "tc-tasks-show"), ids(v, "tc-sync")], [["tc-folder"], [], []]);
   await click(v, "tc-page-dashboard");
   assert.equal(byId(v, "tc-dash-new"), undefined);
 });
@@ -129,10 +130,10 @@ test("narrow panels: two stats per row, titles above projects, short labels", as
     assert.equal(byId(v, ids(v, "tc-dash-2026")[0]).kids[1].kids.length, 2);
   }
 });
-test("without projects, Dashboard and New Task lead to Projects and keep the error", async () => {
+test("without projects, the pages that need them lead to Settings and keep the error", async () => {
   const v = await boot();
   Object.assign(v, { registry: null, error: "projects.yaml can't be read" });
-  for (const page of ["dashboard", "new"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "projects"); assert.equal(v.error, "projects.yaml can't be read"); }
+  for (const page of ["dashboard", "new", "projects"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "settings"); assert.equal(v.error, "projects.yaml can't be read"); }
 });
 test("approving one task keeps the others of the same terminal waiting", async () => {
   const v = await boot({ terminals: [{ address: "t1", state: "live", status: "idle", labels: {} }], tasks: { "2-a": task("approval", 1, { terminal: "t1" }), "1-b": task("approval", 2, { terminal: "t1" }) } });
@@ -268,6 +269,294 @@ test("task cards keep the title readable when narrow", async () => {
   const beside = (width, page) => { v.page = page; v.width = width; return walk(byId(v, "tc-body")).some((n) => n.kind === "h" && n.kids.some((k) => text(k) === long.title) && n.kids.some((k) => text(k).startsWith(long.project))); };
   for (const width of [340, 500]) assert.equal(beside(width, "approval"), false);
   assert.equal(beside(720, "approval"), true);
-  v.width = 340; v.page = "done";
+  v.page = "done";
+  v.width = 500;
   assert.match(body(v), /Fix the empty cart error\|\d+ \w+ \d+, [\d:]+ · a-very-long/);
+  // The narrowest: title, date, and project each have their own line.
+  v.width = 340;
+  assert.match(body(v), /Fix the empty cart error\|\d+ \w+ \d+, [\d:]+\|a-very-long-project-name/);
+});
+
+test("a new task takes picked, dropped, and pasted images along", async () => {
+  const v = await boot();
+  const file = (name) => { const path = `${G.home}/${name}`; writeFileSync(path, name); return path; };
+  await click(v, "tc-dash-new");
+  v.task.set_value("Match this design");
+  G.files = [file("one image.png"), file("two.JPG")];
+  await click(v, "tc-image-add");
+  const drop = (paths) => { walk(byId(v, "tc-body")).find((n) => n.a?.on_drop).a.on_drop({ paths }, cx); return idle(); };
+  await drop([G.files[0], file("three.webp"), file("notes.txt")]);
+  assert.match(v.error, /Only PNG/);
+  const pasted = file("pasted.png");
+  v.addImages([pasted], true);
+  assert.equal(ids(v, "tc-image-remove-").length, 4);
+  await click(v, "tc-image-remove-1");
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  const files = readdirSync(`${G.home}/coord/tasks`).sort();
+  const record = JSON.parse(readFileSync(`${G.home}/coord/tasks/${files.find((f) => f.endsWith(".json"))}`));
+  assert.deepEqual(record.images.map((n) => n.replace(/^.*?image/, "image")), ["image-1.png", "image-2.webp", "image-3.png"]);
+  assert.deepEqual(record.images.map((n) => readFileSync(`${G.home}/coord/tasks/${n}`, "utf8")), ["one image.png", "three.webp", "pasted.png"]);
+  const said = JSON.stringify(G.runs.find(([n]) => n === "tab.new"));
+  for (const n of record.images) assert.ok(said.includes(`${G.home}/coord/tasks/${n}`));
+  // Only the pasted copy is ours to delete.
+  assert.deepEqual(["one image.png", "two.JPG", "pasted.png"].map((n) => readdirSync(G.home).includes(n)), [true, true, false]);
+  assert.equal(v.images.length, 0);
+});
+test("limits the images, and a missing one stops the start and keeps the text", async () => {
+  const v = await boot();
+  await click(v, "tc-dash-new");
+  G.files = Array.from({ length: 12 }, (_, i) => `/nowhere/${i}.png`);
+  await click(v, "tc-image-add");
+  assert.equal(v.images.length, 10);
+  assert.match(v.error, /up to 10/);
+  assert.equal(byId(v, "tc-image-add"), undefined);
+  v.task.set_value("x");
+  await click(v, "tc-start");
+  assert.match(v.error, /can't be read/);
+  assert.equal(v.task.value(), "x");
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks`), []);
+  G.files = null;
+});
+
+test("Settings has the folders and sync, Projects only projects", async () => {
+  const v = await boot();
+  await click(v, "tc-page-settings");
+  assert.match(body(v), /Coordinator folder\|~\/coord\|.*Tasks folder\|~\/coord\/tasks\|.*Sync/);
+  writeFileSync(`${G.home}/bin/open`, `#!/bin/sh\necho "$1" >> "${G.home}/opened"\n`, { mode: 0o755 });
+  await click(v, "tc-folder-show");
+  await click(v, "tc-tasks-show");
+  assert.equal(readFileSync(`${G.home}/opened`, "utf8"), `${G.home}/coord\n${G.home}/coord/tasks\n`);
+  await click(v, "tc-page-projects");
+  assert.doesNotMatch(body(v), /Coordinator folder|Tasks folder|Sync/);
+  assert.ok(byId(v, "tc-add"));
+});
+
+test("running, waiting, and completed tasks show their agents", async () => {
+  const roles = { coordinator: { agent: "claude" }, developer: { agent: "opencode" } };
+  const v = await boot({ tasks: { "3-r": task("running", 1, { roles }), "2-a": task("approval", 1, { roles }), "1-d": task("done", 1, { roles, finished: now }) } });
+  for (const [page, id] of [["running", "3-r"], ["approval", "2-a"], ["done", "1-d"]]) for (const width of [340, 720]) {
+    v.page = page; v.width = width;
+    const icons = byId(v, `tc-agents-of-${id}`);
+    assert.equal(icons.kids.length, 2);
+    assert.equal(icons.a.tooltip, "Claude Code: Coordinator. OpenCode: Developer");
+  }
+});
+
+const withImage = async (name = "a.png") => {
+  const v = await boot();
+  writeFileSync(`${G.home}/${name}`, name);
+  await click(v, "tc-dash-new");
+  v.task.set_value("x");
+  G.files = [`${G.home}/${name}`];
+  await click(v, "tc-image-add");
+  return v;
+};
+
+test("an unwritable tasks folder is not blamed on the image", async () => {
+  const v = await withImage();
+  chmodSync(`${G.home}/coord/tasks`, 0o500);
+  await click(v, "tc-start");
+  chmodSync(`${G.home}/coord/tasks`, 0o700);
+  assert.doesNotMatch(v.error, /image a\.png can't be read/);
+});
+
+test("a start stopped by a missing image leaves no copies behind", async () => {
+  const v = await withImage();
+  v.addImages([`${G.home}/gone.png`]);
+  await click(v, "tc-start");
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks`), []);
+});
+
+test("Open does not create a missing coordinator folder", async () => {
+  const v = await boot();
+  writeFileSync(`${G.home}/bin/open`, "#!/bin/sh\n", { mode: 0o755 });
+  rmSync(`${G.home}/coord`, { recursive: true });
+  await click(v, "tc-page-settings");
+  await click(v, "tc-folder-show");
+  assert.equal(existsSync(`${G.home}/coord`), false);
+});
+
+test("resume lists the task's images again", async () => {
+  const v = await boot({ tasks: { "1-a": task("running", 1, { task: "go", images: ["1-a.image-1.png"] }) } });
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  v.page = "running";
+  await click(v, "tc-resume-1-a");
+  await click(v, "tc-resume-go-1-a");
+  assert.ok(JSON.stringify(G.runs.find(([n]) => n === "tab.new")).includes(`${G.home}/coord/tasks/1-a.image-1.png`));
+});
+
+// Stands in for paste-image.sh: waits for `go`, then saves an "image". No clipboard is read.
+const fakePaste = (wait = false) => {
+  mkdirSync(`${G.home}/apphome/mods/task-center`, { recursive: true });
+  writeFileSync(`${G.home}/apphome/mods/task-center/paste-image.sh`, `${wait ? `n=0; while [ ! -f "$HOME/go" ] && [ $n -lt 300 ]; do sleep 0.02; n=$((n+1)); done\n` : ""}mkdir -p "$(dirname "$1")" && echo img > "$1" && echo "$1"\n`);
+};
+const pastedDir = () => `${G.home}/.local/state/task-center/images`;
+const taskFiles = () => readdirSync(`${G.home}/coord/tasks`).sort();
+const newTask = async () => {
+  const v = await boot();
+  await click(v, "tc-dash-new");
+  v.task.set_value("x");
+  return v;
+};
+
+test("a paste adds an image, and removing it deletes the copy", async () => {
+  const v = await newTask();
+  fakePaste();
+  v.task.on_.paste_other({}, cx);
+  await idle();
+  assert.equal(v.images.length, 1);
+  assert.equal(readdirSync(pastedDir()).length, 1);
+  await click(v, "tc-image-remove-0");
+  assert.deepEqual([v.images, readdirSync(pastedDir())], [[], []]);
+});
+
+test("Start waits for a running paste and takes it into that task", async () => {
+  const v = await newTask();
+  fakePaste(true);
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  v.task.on_.paste_other({}, cx);
+  byId(v, "tc-start").a.on_click({}, cx);
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual(taskFiles(), []);
+  writeFileSync(`${G.home}/go`, "");
+  await idle();
+  const [image, record] = taskFiles();
+  assert.deepEqual(JSON.parse(readFileSync(`${G.home}/coord/tasks/${record}`, "utf8")).images, [image]);
+  assert.deepEqual([v.images, readdirSync(pastedDir())], [[], []]);
+});
+
+test("a pasted image over the limit is deleted at once", async () => {
+  const v = await newTask();
+  fakePaste();
+  v.addImages(Array.from({ length: 10 }, (_, i) => `/nowhere/${i}.png`));
+  v.task.on_.paste_other({}, cx);
+  await idle();
+  assert.match(v.error, /up to 10/);
+  assert.deepEqual(readdirSync(pastedDir()), []);
+});
+
+test("loading removes only old pasted copies, and an open draft keeps its own", async () => {
+  const first = await boot();
+  const home = G.home;
+  const old = new Date(Date.now() - 30 * 86400000);
+  mkdirSync(`${pastedDir()}/sub`, { recursive: true });
+  for (const name of ["images/1.png", "images/2.png", "images/keep.txt", "images/sub/3.png", "4.png"]) {
+    writeFileSync(`${home}/.local/state/task-center/${name}`, "img");
+    if (name !== "images/2.png") utimesSync(`${home}/.local/state/task-center/${name}`, old, old);
+  }
+  first.dropOldPastes(cx);
+  await idle();
+  assert.deepEqual(readdirSync(pastedDir()).sort(), ["2.png", "keep.txt", "sub"]);
+  assert.ok(existsSync(`${pastedDir()}/sub/3.png`) && existsSync(`${home}/.local/state/task-center/4.png`));
+  utimesSync(`${pastedDir()}/2.png`, old, old);
+  first.images = [{ path: `${pastedDir()}/2.png`, pasted: true }];
+  timers.filter(([ms]) => ms === 3600000).forEach(([, f]) => f(cx));
+  await idle();
+  assert.ok(statSync(`${pastedDir()}/2.png`).mtimeMs > Date.now() - 60000);
+});
+
+test("a task file that can't be written leaves no copies, and keeps the draft", async () => {
+  const v = await withImage();
+  G.writeFails = true;
+  await click(v, "tc-start");
+  G.writeFails = false;
+  assert.match(v.error, /can't be saved in the tasks folder/);
+  assert.deepEqual([taskFiles(), v.images.length, v.task.value()], [[], 1, "x"]);
+});
+
+test("a folder named like an image is refused at Start, without leftovers", async () => {
+  const v = await newTask();
+  mkdirSync(`${G.home}/x.png`);
+  v.addImages([`${G.home}/x.png`]);
+  await click(v, "tc-start");
+  assert.match(v.error, /x\.png can't be read/);
+  assert.deepEqual(taskFiles(), []);
+});
+
+test("Open shows an error for a missing tasks folder", async () => {
+  const v = await boot();
+  writeFileSync(`${G.home}/bin/open`, "#!/bin/sh\n", { mode: 0o755 });
+  await click(v, "tc-page-settings");
+  rmSync(`${G.home}/coord/tasks`, { recursive: true });
+  await click(v, "tc-tasks-show");
+  assert.match(v.error, /does not exist/);
+  assert.equal(existsSync(`${G.home}/coord/tasks`), false);
+});
+
+test("resume ignores bad image values and keeps only plain image names", async () => {
+  for (const images of ["a.png", { length: 1 }, null, 3, ["../a.png", "/etc/b.png", "..", "c.txt", 7, "d\ne.png", "ok.png"]]) {
+    const v = await boot({ tasks: { "1-a": task("running", 1, { task: "go", images }) } });
+    G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+    v.page = "running";
+    await click(v, "tc-resume-1-a");
+    await click(v, "tc-resume-go-1-a");
+    assert.equal(v.error, null);
+    const sent = G.runs.find(([n]) => n === "tab.new")[1].task;
+    assert.deepEqual(sent.split("\n").filter((l) => l.startsWith("- ")), Array.isArray(images) ? [`- ${G.home}/coord/tasks/ok.png`] : []);
+  }
+});
+
+test("without a readable folder the task pages lead to Settings", async () => {
+  const v = await boot({ folder: false });
+  for (const page of ["approval", "running", "done", "dashboard", "new", "projects"]) {
+    await click(v, `tc-page-${page}`);
+    assert.equal(v.page, "settings", page);
+  }
+});
+
+test("at the narrowest width, icons and Settings buttons get their own lines", async () => {
+  const roles = { coordinator: { agent: "claude" }, developer: { agent: "opencode" } };
+  const v = await boot({ tasks: { "2-a": task("running", 1, { roles }), "1-b": task("done", 1, { roles, finished: now }) } });
+  // Whether something shares a line with the agent icons.
+  const shared = (page, id) => { v.page = page; return walk(byId(v, "tc-body")).some((n) => n.kind === "h" && n.kids.some((k) => k.a?.id === `tc-agents-of-${id}`)); };
+  for (const [page, id] of [["running", "2-a"], ["done", "1-b"]]) {
+    v.width = 340;
+    assert.equal(shared(page, id), false, page);
+    v.width = 500;
+    assert.equal(shared(page, id), true, page);
+  }
+  v.page = "settings";
+  v.width = 340;
+  assert.match(body(v), /Coordinator folder\|.*coord\|Open\|Change…/);
+  assert.equal(walk(byId(v, "tc-body")).find((n) => n.kids.some((k) => k.a?.id === "tc-folder")).a.flex_wrap, true);
+});
+
+test("a paste that fails while Start waits for it stops the start", async () => {
+  const v = await withImage();
+  mkdirSync(`${G.home}/apphome/mods/task-center`, { recursive: true });
+  writeFileSync(`${G.home}/apphome/mods/task-center/paste-image.sh`, `n=0; while [ ! -f "$HOME/go" ] && [ $n -lt 300 ]; do sleep 0.02; n=$((n+1)); done\n`);
+  v.task.on_.paste_other({}, cx);
+  byId(v, "tc-start").a.on_click({}, cx);
+  writeFileSync(`${G.home}/go`, "");
+  await idle();
+  assert.match(v.error, /no image that can be read/);
+  assert.deepEqual([taskFiles(), v.images.length, v.task.value()], [[], 1, "x"]);
+});
+
+test("a paste that failed earlier does not block a later Start", async () => {
+  const v = await newTask();
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  v.task.on_.paste_other({}, cx); // there is no script to run
+  await idle();
+  assert.ok(v.error);
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  assert.equal(taskFiles().length, 1);
+});
+
+test("a paste script that is stopped leaves no file", async () => {
+  const v = await newTask();
+  G.execRejects = (bin, args) => {
+    if (!args[0]?.endsWith("paste-image.sh")) return false;
+    mkdirSync(pastedDir(), { recursive: true });
+    writeFileSync(args[1], "partial");
+    return true;
+  };
+  v.task.on_.paste_other({}, cx);
+  await idle();
+  G.execRejects = null;
+  assert.match(v.error, /timed out/);
+  assert.deepEqual(readdirSync(pastedDir()), []);
 });
