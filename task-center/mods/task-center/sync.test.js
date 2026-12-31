@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { projectBlocks } from "./core.js";
 import { pickTask, repoName, sync } from "./sync.js";
 
@@ -27,7 +27,14 @@ async function setup(t, names = ["a", "b"]) {
     const pc = {
       folder,
       checks: 0,
-      put: (path, value) => writeFileSync(join(folder, path), typeof value === "string" ? value : JSON.stringify(value)),
+      put: (path, value) => {
+        mkdirSync(dirname(join(folder, path)), { recursive: true });
+        writeFileSync(join(folder, path), typeof value === "string" ? value : JSON.stringify(value));
+      },
+      mv: (from, to) => {
+        mkdirSync(dirname(join(folder, to)), { recursive: true });
+        renameSync(join(folder, from), join(folder, to));
+      },
       get: (path) => (existsSync(join(folder, path)) ? readFileSync(join(folder, path), "utf8") : null),
       task: (id) => JSON.parse(pc.get(`tasks/${id}.json`)),
       sync: (more = {}) => sync({ exec, read, write, ...more.io }, { folder, dir: join(root, `${name}-git`), url, me: { id: name, name: `PC ${name}` }, checkPrivate: async () => { pc.checks++; }, ...more }),
@@ -220,4 +227,220 @@ test("reads repository names and picks the latest move", () => {
   const two = { machine: { id: "b" }, moved: "2026-01-01" };
   assert.equal(pickTask(one, two, "b"), one);
   assert.equal(pickTask(two, one, "b"), one);
+});
+
+const MONTH = "tasks/archive/2026-01";
+const files = async (git) => (await git("ls-tree", "-r", "--name-only", "main")).split("\n").filter((p) => p.startsWith("tasks/"));
+// What the monthly archive does on the owner: everything of the task, the record last.
+function archive(pc, id) {
+  for (const name of readdirSync(join(pc.folder, "tasks")).filter((n) => n !== "archive" && n.startsWith(`${id}.`) || n === id).sort((a, b) => (a === `${id}.json`) - (b === `${id}.json`))) pc.mv(`tasks/${name}`, `${MONTH}/${name}`);
+}
+const FILES = ["1.json", "1.md", "1.dev.md", "1/checkpoint.md", "1/brief-dev.md"];
+// A task of computer a with every kind of file, on both computers.
+async function shared(t, names) {
+  const all = await setup(t, names);
+  const [a, b] = all.pcs;
+  a.put("tasks/1.json", { title: "x", state: "done" });
+  for (const f of FILES.slice(1)) a.put(`tasks/${f}`, `${f}\n`);
+  await a.sync();
+  await b.sync();
+  return all;
+}
+
+// Commits any paths, also ones that Git itself refuses to add.
+async function hostile(url, root, paths) {
+  const work = join(root, "hostile");
+  await exec("git", ["clone", "-q", url, work]);
+  const git = async (...args) => (await exec("git", ["-C", work, ...args])).stdout.trim();
+  writeFileSync(join(root, "blob"), JSON.stringify({ title: "evil" }));
+  const blob = await git("hash-object", "-w", join(root, "blob"));
+  const tree = async (entries) => {
+    const lines = [];
+    for (const name of new Set(entries.map((p) => p.split("/")[0]))) {
+      const below = entries.filter((p) => p.startsWith(`${name}/`)).map((p) => p.slice(name.length + 1));
+      lines.push(below.length ? `040000 tree ${await tree(below)}\t${name}` : `100644 blob ${blob}\t${name}`);
+    }
+    writeFileSync(join(root, "tree"), lines.map((l) => `${l}\n`).join(""));
+    return (await exec("sh", ["-c", 'git -C "$1" mktree < "$2"', "sh", work, join(root, "tree")])).stdout.trim();
+  };
+  const commit = await git("-c", "user.name=x", "-c", "user.email=x@x", "commit-tree", await tree([".task-center", ...paths]), "-p", "HEAD", "-m", "x");
+  await git("push", "-q", "origin", `${commit}:refs/heads/main`);
+}
+
+test("writes task files in folders and archive months, and nothing else", async (t) => {
+  const { root, url, pcs: [a, b] } = await setup(t);
+  await a.sync();
+  const good = ["tasks/1.json", "tasks/1.md", "tasks/1.dev-api.md", "tasks/1/checkpoint.md", "tasks/1/brief-dev.md", "tasks/archive-old.json",
+    `${MONTH}/2.json`, `${MONTH}/2.md`, `${MONTH}/2.dev.md`, `${MONTH}/2/checkpoint.md`, "tasks/archive/2026-12/3.json"];
+  const bad = ["tasks/.hidden/x.md", "tasks/1/.hidden.md", "tasks/.x.json", "tasks/1/sub/x.md", "tasks/1/x.json", "tasks/1/x.sh", "tasks/1.x.json", "tasks/1.sh",
+    "tasks/archive.json", "tasks/Archive.md", "tasks/ARCHIVE.dev.md", "tasks/archive/x.md", "tasks/archive/1.json", "tasks/Archive/2026-01/4.json",
+    "tasks/archive/2026-13/4.json", "tasks/archive/2026-00/4.json", "tasks/archive/2026-1/4.json", "tasks/archive/latest/4.json",
+    `${MONTH}/archive.json`, `${MONTH}/ARCHIVE/x.md`, `${MONTH}/4/sub/x.md`, `${MONTH}/.x.json`];
+  // Folders that differ only in case are one folder on some computers.
+  const distinct = bad.filter((p) => !p.startsWith("tasks/Archive/"));
+  await hostile(url, root, [...good, ...distinct]);
+  await b.sync();
+  for (const p of good) assert.ok(b.get(p), p);
+  for (const p of distinct) assert.equal(b.get(p), null, p);
+  const other = await setup(t, ["c"]);
+  await other.pcs[0].sync();
+  await hostile(other.url, other.root, bad.filter((p) => p.startsWith("tasks/Archive/")));
+  await other.pcs[0].sync();
+  assert.equal(other.pcs[0].get("tasks/Archive/2026-01/4.json"), null);
+});
+
+test("never writes outside the tasks folder", async (t) => {
+  const { root, url, pcs: [a, b] } = await setup(t);
+  await a.sync();
+  await hostile(url, root, ["tasks/../escaped.json", "tasks/1/../../escaped.md"]);
+  const { stdout } = await exec("git", ["--git-dir", url, "ls-tree", "-r", "--name-only", "main"]);
+  assert.match(stdout, /^tasks\/\.\.\/escaped\.json$/m);
+  // Git refuses such a tree when it reads it.
+  await assert.rejects(b.sync(), /invalid path/i);
+  for (const p of ["escaped.json", "escaped.md", "tasks/escaped.md"]) assert.equal(b.get(p), null, p);
+});
+
+test("does not write through a linked folder", async (t) => {
+  for (const [link, path] of [["tasks/1", "tasks/1/x.md"], ["tasks/archive", `${MONTH}/1.json`], [MONTH, `${MONTH}/1.json`], [`${MONTH}/1`, `${MONTH}/1/x.md`]]) {
+    const { root, pcs: [a, b] } = await setup(t);
+    const outside = join(root, "outside");
+    mkdirSync(outside);
+    a.put(path, { title: "x" });
+    a.put(path.replace(/1\/x\.md$/, "1.json"), { title: "x" });
+    await a.sync();
+    mkdirSync(dirname(join(b.folder, link)), { recursive: true });
+    symlinkSync(outside, join(b.folder, link));
+    await b.sync();
+    assert.deepEqual(readdirSync(outside, { recursive: true }).filter((n) => n.endsWith(path.split("/").at(-1))), [], link);
+  }
+});
+
+test("an archived task moves in the remote and on the other computer", async (t) => {
+  const { pcs: [a, b], git } = await shared(t);
+  a.put("tasks/1.image-1.png", "old");
+  a.put("tasks/1/image-2.png", "new");
+  b.put("tasks/1/notes.txt", "mine");
+  const count = Number(await git("rev-list", "--count", "main"));
+  archive(a, "1");
+  await a.sync({ onlyIfChanged: true });
+  assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+  // One commit, without the images.
+  assert.equal(Number(await git("rev-list", "--count", "main")), count + 1);
+  await b.sync();
+  await b.sync();
+  await a.sync();
+  for (const pc of [a, b]) {
+    for (const f of FILES) {
+      assert.equal(pc.get(`tasks/${f}`), null, f);
+      assert.ok(pc.get(`${MONTH}/${f}`), f);
+    }
+  }
+  assert.equal(b.get(`${MONTH}/1/notes.txt`), "mine");
+  assert.equal(a.get(`${MONTH}/1.image-1.png`), "old");
+  assert.equal(Number(await git("rev-list", "--count", "main")), count + 1);
+});
+
+test("an interrupted move is published once the record has moved", async (t) => {
+  const { pcs: [a, b], git } = await shared(t);
+  a.mv("tasks/1.md", `${MONTH}/1.md`);
+  await a.sync();
+  assert.ok((await files(git)).includes("tasks/1.md"));
+  assert.ok(!(await files(git)).includes(`${MONTH}/1.md`));
+  assert.equal(a.get("tasks/1.md"), null);
+  archive(a, "1");
+  await a.sync();
+  await b.sync();
+  assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+  assert.equal(b.get("tasks/1.md"), null);
+});
+
+test("a file deleted by hand stays elsewhere and does not come back", async (t) => {
+  const { pcs: [a, b], git } = await shared(t);
+  rmSync(join(a.folder, "tasks/1.md"));
+  rmSync(join(b.folder, "tasks/1.dev.md"));
+  archive(a, "1");
+  await a.sync();
+  await b.sync();
+  await a.sync();
+  await b.sync();
+  assert.ok((await files(git)).includes("tasks/1.md"));
+  for (const path of ["tasks/1.md", `${MONTH}/1.md`]) assert.equal(a.get(path), null, path);
+  for (const path of ["tasks/1.dev.md", `${MONTH}/1.dev.md`]) assert.equal(b.get(path), null, path);
+});
+
+test("an archive made offline is sent later", async (t) => {
+  const { pcs: [a, b], git } = await shared(t);
+  archive(a, "1");
+  await assert.rejects(a.sync({ url: "/nowhere" }));
+  assert.ok((await files(git)).includes("tasks/1.json"));
+  await a.sync({ onlyIfChanged: true });
+  await b.sync();
+  assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+  assert.ok(b.get(`${MONTH}/1.json`));
+});
+
+test("a copy with local changes is kept when the task is archived", async (t) => {
+  const { pcs: [a, b], git } = await shared(t);
+  b.put("tasks/1.md", "my notes\n");
+  archive(a, "1");
+  await a.sync();
+  await b.sync();
+  await b.sync();
+  assert.equal(b.get("tasks/1.md"), "my notes\n");
+  assert.equal(b.get(`${MONTH}/1.md`), "1.md\n");
+  assert.equal(b.get("tasks/1.json"), null);
+  // The leftover, without a record, is not sent back.
+  assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+});
+
+test("a takeover wins over an archive made at the same time", async (t) => {
+  const { pcs: [a, b], git } = await shared(t);
+  b.put("tasks/1.json", { ...b.task("1"), state: "running", machine: { id: "b", name: "PC b" }, moved: "2026-02-01T00:00:00Z" });
+  await b.sync();
+  a.put("tasks/1.image-1.png", "old");
+  archive(a, "1");
+  await a.sync();
+  await a.sync();
+  assert.deepEqual(await files(git), FILES.map((f) => `tasks/${f}`).sort());
+  for (const f of FILES) {
+    assert.ok(a.get(`tasks/${f}`), f);
+    assert.equal(a.get(`${MONTH}/${f}`), null, f);
+  }
+  assert.equal(a.task("1").machine.id, "b");
+  assert.equal(a.get("tasks/1.image-1.png"), "old");
+});
+
+test("the old owner's changed copy of a taken over and archived task is not sent back", async (t) => {
+  const { pcs: [a, b], git } = await shared(t);
+  b.put("tasks/1.json", { ...b.task("1"), machine: { id: "b", name: "PC b" }, moved: "2026-02-01T00:00:00Z" });
+  await b.sync();
+  archive(b, "1");
+  await b.sync();
+  a.put("tasks/1.json", { ...a.task("1"), note: "late" });
+  a.put("tasks/1.md", "late\n");
+  await a.sync();
+  await a.sync();
+  assert.equal(a.task("1").note, "late");
+  assert.equal(a.get("tasks/1.md"), "late\n");
+  assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+});
+
+test("a lost sync state does not bring an archived task back", async (t) => {
+  const { root, pcs: [a], git } = await shared(t);
+  archive(a, "1");
+  rmSync(join(root, "a-git"), { recursive: true });
+  await a.sync();
+  for (const f of FILES) assert.equal(a.get(`tasks/${f}`), null, f);
+  assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+});
+
+test("a changed leftover is kept when its old path stays in the remote", async (t) => {
+  const { pcs: [a, b] } = await shared(t);
+  rmSync(join(a.folder, "tasks/1.md"));
+  b.put("tasks/1.md", "my notes\n");
+  archive(a, "1");
+  await a.sync();
+  await b.sync();
+  await b.sync();
+  assert.equal(b.get("tasks/1.md"), "my notes\n");
 });
