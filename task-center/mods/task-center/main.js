@@ -4,17 +4,39 @@
 // Each task is one JSON file in <coordinator folder>/tasks/.
 //
 // In a layout, props {"part": "button"} draw a sidebar button that opens the
-// window and counts the tasks that need approval.
+// window and counts the tasks that need approval, and {"part": "panel"} docks
+// the whole app. With a docked panel (node id "task-center"), the button shows
+// and hides that instead.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { closeOverlay, exec, home, pickFolder, props, readTextFile, run, setShared, shared, terminals, theme, watchFolder, writeTextFile } from "herdr";
-import { AGENTS, addProject, argv, byFinished, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectName, taskTitle, timeLabel, validModel } from "./core.js";
+import { closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, shared, terminals, theme, watchFolder, writeTextFile } from "herdr";
+import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectName, taskTitle, timeLabel, validModel } from "./core.js";
 
 const FOLDER = "task-center.folder";
 const icon = (name) => svg(`mods/task-center/${name}.svg`);
-const ROLES = [["coordinator", "Coordinator"], ["developer", "Developer"], ["tester", "Tester"], ["reviewer", "Reviewer"]];
-const PAGES = [["new", "New Task"], ["approval", "Needs Approval"], ["running", "Running"], ["done", "Completed"], ["projects", "Projects"]];
+// Herdr's own icons.
+const chrome = (name) => svg(`mods/workspace-chrome/${name}.svg`);
+const ROLES = [
+  ["coordinator", "Coordinator", () => chrome("layers")],
+  ["developer", "Developer", () => chrome("terminal")],
+  ["tester", "Tester", () => icon("tasks")],
+  ["reviewer", "Reviewer", () => chrome("search")],
+];
+// Page, label, icon, and the theme color of its tile.
+const PAGES = [
+  ["new", "New Task", () => chrome("square-pen"), "ansi4"],
+  ["approval", "Needs Approval", () => icon("bell"), "ansi1"],
+  ["running", "Running", () => icon("play"), "ansi3"],
+  ["done", "Completed", () => chrome("check"), "ansi2"],
+  ["projects", "Projects", () => chrome("folder"), "ansi5"],
+];
+const DRAFT = {
+  type: [["single", "Single repository"], ["multi", "With submodules"]],
+  visibility: [["private", "Private"], ["public", "Public"]],
+};
+const PANEL = "task-center";
+const docked = (node) => node?.id === PANEL || Boolean(node?.children?.some(docked));
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
@@ -23,9 +45,19 @@ export default class TaskCenter extends View {
     this.error = null;
     this.tasks = [];
     this.isButton = props()?.part === "button";
+    this.isPanel = props()?.part === "panel";
     if (this.isButton) {
       this.watchFolderChoice(cx);
       cx.timer.every(3000, (cx) => this.watchFolderChoice(cx));
+      return;
+    }
+    // Opened as a window while a panel is docked: show the panel instead.
+    this.redirect = !this.isPanel && docked(layout());
+    if (this.redirect) {
+      cx.spawn(async () => {
+        run("layout.show", { id: PANEL });
+        closeOverlay(props().overlay);
+      });
       return;
     }
     this.page = "new";
@@ -38,9 +70,15 @@ export default class TaskCenter extends View {
     this.open = null; // the field whose options show, e.g. "developer.model"
     this.task = TextareaState.new({ placeholder: "What needs to be done?", rows: 4 });
     this.task.on("change", (_e, cx) => cx.notify());
-    this.filter = InputState.new({ placeholder: "Search or type a model" });
+    this.filter = InputState.new({ placeholder: "Search" });
     this.filter.on("change", (_e, cx) => cx.notify());
-    this.filter.on("submit", (_e, cx) => this.pickTyped(cx));
+    this.filter.on("submit", (_e, cx) => this.pickFirst(cx));
+    this.draft = null; // the project being added
+    this.choice = {}; // task id -> the option selected
+    this.replyTo = null; // the id of the task being answered
+    this.reply = InputState.new({ placeholder: "Reply to the agent" });
+    this.reply.on("change", (_e, cx) => cx.notify());
+    this.reply.on("submit", (_e, cx) => this.sendReply(cx));
     this.attempt(cx, () => this.load(cx));
   }
 
@@ -96,7 +134,8 @@ export default class TaskCenter extends View {
     if (made.code) throw new Error(made.stderr.trim());
     await this.loadTasks();
     this.follow(cx);
-    this.task.focus();
+    // A docked panel must not take the keyboard when Herdr starts.
+    if (!this.isPanel) this.task.focus();
   }
 
   tasksDir() {
@@ -152,6 +191,7 @@ export default class TaskCenter extends View {
   show(page, cx) {
     this.page = page;
     this.open = null;
+    this.draft = null;
     this.error = null;
     if (page === "new") this.task.focus();
     cx.notify();
@@ -177,20 +217,30 @@ export default class TaskCenter extends View {
     if (r.code === 1) throw new Error(`Add "${name}" to .gitignore in the coordinator folder first, so it can't be published.`);
   }
 
-  addProject(isPrivate, cx) {
+  // Picks a folder and shows its settings; saveProject writes them.
+  pickProject(cx) {
     this.attempt(cx, async () => {
-      const folder = await pickFolder({ prompt: "Add" });
+      const folder = await pickFolder({ prompt: "Choose" });
       if (!folder) return;
       const git = await exec("git", ["-C", folder, "rev-parse", "--show-toplevel"]);
       if (git.code) throw new Error("That folder is not a Git repository.");
       const root = git.stdout.trim();
-      const multi = (await readTextFile(`${root}/.gitmodules`)) !== null;
       const name = projectName(root);
       if (this.registry.projects[name]) throw new Error(`Project "${name}" already exists`);
+      const multi = (await readTextFile(`${root}/.gitmodules`)) !== null;
+      this.draft = { root, name, type: multi ? "multi" : "single", visibility: "private" };
+    });
+  }
+
+  saveProject(cx) {
+    const { root, name, type, visibility } = this.draft;
+    this.attempt(cx, async () => {
+      const isPrivate = visibility === "private";
       const yaml = isPrivate ? "projects.local.yaml" : "projects.yaml";
       if (isPrivate) await this.requireIgnored(yaml);
       const text = await readTextFile(`${this.folder}/${yaml}`);
-      await writeTextFile(`${this.folder}/${yaml}`, addProject(text ?? "", { name, path: tilde(root), multi }), text);
+      await writeTextFile(`${this.folder}/${yaml}`, addProject(text ?? "", { name, path: tilde(root), multi: type === "multi" }), text);
+      this.draft = null;
       await this.loadRegistry();
     });
   }
@@ -235,8 +285,7 @@ export default class TaskCenter extends View {
         run("tab.new", {
           name,
           folder: this.folder,
-          argv: argv(this.roles.coordinator),
-          task: message({ task, project: this.project, isPrivate: this.privates.includes(this.project), developer: this.roles.developer, tester: this.roles.tester, reviewer: this.roles.reviewer, workers: this.workers, file }),
+          ...launch(this.roles.coordinator, message({ task, project: this.project, isPrivate: this.privates.includes(this.project), developer: this.roles.developer, tester: this.roles.tester, reviewer: this.roles.reviewer, workers: this.workers, file })),
         });
         this.task.set_value("");
         this.page = "running";
@@ -259,6 +308,48 @@ export default class TaskCenter extends View {
     });
   }
 
+  // Sends the person's answer to the agent, once, and moves the task on.
+  answer(task, text, note, cx) {
+    if (this.answering) return;
+    this.answering = true;
+    this.attempt(cx, async () => {
+      try {
+        const r = await hc(["send", task.terminal, text]);
+        if (r.code) throw new Error(`The answer was not sent: ${(r.stderr || r.stdout).trim()}`);
+        this.replyTo = null;
+        await this.update(task.file, { state: "running", note, options: [] });
+        delete this.choice[task.id];
+        await this.loadTasks();
+      } finally {
+        this.answering = false;
+      }
+    });
+  }
+
+  toggleReply(task, cx) {
+    this.replyTo = this.replyTo === task.id ? null : task.id;
+    this.reply.set_value("");
+    if (this.replyTo) this.reply.focus();
+    cx.notify();
+  }
+
+  sendReply(cx) {
+    const task = this.tasks.find((t) => t.id === this.replyTo);
+    const text = this.reply.value().trim();
+    if (task && text) this.answer(task, text, "Answered, continuing", cx);
+  }
+
+  close() {
+    if (this.isPanel) run("layout.hide", { id: PANEL });
+    else closeOverlay(props().overlay);
+  }
+
+  openTerminal(task) {
+    run("agent.focus", { terminal: task.terminal });
+    // The window would cover the terminal it just showed.
+    if (!this.isPanel) this.close();
+  }
+
   markDone(task, cx) {
     this.attempt(cx, async () => {
       await this.update(task.file, { state: "done", finished: new Date().toISOString() });
@@ -270,13 +361,17 @@ export default class TaskCenter extends View {
 
   toggle(field, cx) {
     this.open = this.open === field ? null : field;
-    const [role, part] = field.split(".");
-    if (this.open && part === "model") {
+    if (this.open && this.searchable(field)) {
       this.filter.set_value("");
       this.filter.focus();
-      this.loadModels(this.roles[role].agent, cx);
+      if (field !== "project") this.loadModels(this.roles[field.split(".")[0]].agent, cx);
     }
     cx.notify();
+  }
+
+  // Fields whose list can be long.
+  searchable(field) {
+    return field === "project" || field.endsWith(".model");
   }
 
   loadModels(agent, cx) {
@@ -292,48 +387,54 @@ export default class TaskCenter extends View {
 
   choose(field, value, cx) {
     const [role, part] = field.split(".");
-    if (role === "project") this.setProject(value);
+    if (DRAFT[role]) this.draft[role] = value;
+    else if (role === "project") this.setProject(value);
     else if (role === "workers") this.workers = value;
     else if (part === "agent") {
       // Models and efforts differ per agent.
       if (this.roles[role].agent !== value) this.roles[role] = { agent: value, model: "", effort: "" };
     } else this.roles[role][part] = value;
     this.open = null;
-    this.task.focus();
+    if (this.page === "new") this.task.focus();
     cx.notify();
   }
 
-  pickTyped(cx) {
-    const typed = this.filter.value().trim();
-    if (this.open?.endsWith(".model") && typed && validModel(typed)) this.choose(this.open, typed, cx);
+  // Enter in the search box.
+  pickFirst(cx) {
+    const first = this.open && this.filter.value().trim() ? this.options(this.open)[0] : null;
+    if (first) this.choose(this.open, first[0], cx);
   }
 
   options(field) {
     const [role, part] = field.split(".");
-    if (role === "project") return Object.keys(this.registry.projects).map((v) => [v, v]);
+    if (DRAFT[role]) return DRAFT[role];
+    const typed = this.filter.value().trim();
+    const matches = (v) => v.toLowerCase().includes(typed.toLowerCase());
+    if (role === "project") return Object.keys(this.registry.projects).filter(matches).map((v) => [v, v]);
     if (role === "workers") return Array.from({ length: this.limit() }, (_, i) => [i + 1, String(i + 1)]);
     if (part === "agent") return this.installed.map((v) => [v, AGENTS[v].label]);
     const agent = AGENTS[this.roles[role].agent];
     if (part === "effort") return [["", "Default"], ...agent.efforts.map((v) => [v, v])];
-    const typed = this.filter.value().trim();
     const loaded = this.models[this.roles[role].agent];
     const known = agent.models ?? (Array.isArray(loaded) ? loaded : []);
-    const list = known.filter((m) => m.toLowerCase().includes(typed.toLowerCase())).map((v) => [v, v]);
+    const list = known.filter(matches).map((v) => [v, v]);
     if (!typed) return [["", "Default"], ...list];
     return known.includes(typed) || !validModel(typed) ? list : [...list, [typed, `Use "${typed}"`]];
   }
 
   current(field) {
     const [role, part] = field.split(".");
+    if (DRAFT[role]) return this.draft[role];
     return role === "project" ? this.project : role === "workers" ? this.workers : this.roles[role][part];
   }
 
   // A pop-up button: the value and a small up-down chevron.
-  field(t, field, text, enabled = true) {
+  field(t, field, text, enabled = true, glyph = null) {
     return h_flex().id(`tc-${field}`).min_w(0).h(24).px(7).gap(4).items_center().justify_end().rounded(6).text_size(12.5)
       .text_color(enabled ? t.foreground : t.dim)
       .when(this.open === field, (el) => el.bg(t.selected))
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.toggle(field, cx)))
+      .children(glyph ? [glyph] : [])
       .child(div().min_w(0).truncate().child(text))
       .when(enabled, (el) => el.child(icon("updown").size(11).flex_none().text_color(t.muted)));
   }
@@ -342,25 +443,41 @@ export default class TaskCenter extends View {
   panel(t, prefix) {
     const field = this.open;
     if (!field || field.split(".")[0] !== prefix) return [];
-    const model = field.endsWith(".model");
-    const loading = model && this.models[this.roles[prefix].agent] === "loading";
+    const search = this.searchable(field);
+    const options = this.options(field);
+    const loading = field.endsWith(".model") && this.models[this.roles[prefix].agent] === "loading";
     const current = this.current(field);
     return [v_flex().mx(8).mb(8).p(4).gap(2).rounded(8).bg(t.background).border_1().border_color(t.border)
-      .when(model, (el) => el.child(Input.new(this.filter).h(26).px(8).items_center().rounded(5).bg(t.raised).text_size(12.5)))
+      .when(search, (el) => el.child(h_flex().h(26).px(7).gap(6).items_center().rounded(5).bg(t.raised)
+        .child(chrome("search").size(12).flex_none().text_color(t.dim))
+        .child(Input.new(this.filter).flex_1().h(26).items_center().text_size(12.5))))
       .child(v_flex().id(`tc-options-${field}`).max_h(156).min_h(0).overflow_y_scroll().children(
-        this.options(field).map(([value, label]) =>
+        options.map(([value, label]) =>
           h_flex().id(`tc-${field}-${value}`).flex_none().h(24).px(6).gap(6).items_center().rounded(5).text_size(12.5).cursor_pointer()
             .hover((s) => s.bg(t.accent).text_color(t.accent_foreground)).on_click((_e, cx) => this.choose(field, value, cx))
             .child(div().w(12).flex_none().when(value === current, (el) => el.child(icon("check").size(11))))
+            .children(field.endsWith(".agent") ? [this.agentIcon(value)] : [])
             .child(div().flex_1().min_w(0).truncate().child(label)))))
+      .when(!options.length && !loading, (el) => el.child(div().px(8).py(3).text_size(11.5).text_color(t.dim).child("No matches")))
       .when(loading, (el) => el.child(div().px(8).py(3).text_size(11.5).text_color(t.dim).child("Loading models…")))];
   }
 
   // Building blocks
 
-  row(t, prefix, label, fields) {
+  agentIcon(agent) {
+    const { icon: name, tint } = AGENTS[agent];
+    return (tint ? svg(`icons/${name}.svg`) : image(`icons/${name}.svg`)).size(13).flex_none();
+  }
+
+  // A small glyph on a colored tile, as in a settings sidebar.
+  tile(t, glyph, color) {
+    return div().size(20).flex_none().flex().items_center().justify_center().rounded(5).bg(t[color]).text_color(t.background).child(glyph.size(12));
+  }
+
+  row(t, prefix, label, fields, glyph) {
     return v_flex().flex_none()
       .child(h_flex().h(36).pl(12).pr(5).gap(2).items_center()
+        .child(glyph.size(14).flex_none().mr(7).text_color(t.muted))
         .child(div().flex_1().text_size(13).child(label)).children(fields))
       .children(this.panel(t, prefix));
   }
@@ -380,8 +497,9 @@ export default class TaskCenter extends View {
   }
 
   // A two-line row with something at its right end.
-  item(t, title, sub, right) {
+  item(t, glyph, title, sub, right) {
     return h_flex().flex_none().px(12).py(8).gap(10).items_center()
+      .children(glyph ? [glyph.size(15).flex_none().text_color(t.muted)] : [])
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_size(13).child(title))
         .child(div().truncate().text_size(11.5).text_color(t.muted).child(sub)))
@@ -391,20 +509,26 @@ export default class TaskCenter extends View {
   // Pages
 
   newPage(t) {
-    const role = ([key, label]) => {
+    const role = ([key, label, glyph]) => {
       const { agent, model, effort } = this.roles[key];
       const { efforts, label: name } = AGENTS[agent];
-      return this.row(t, key, label, [
-        this.field(t, `${key}.agent`, this.installed.includes(agent) ? name : `${name} (not installed)`).w(118),
-        this.field(t, `${key}.model`, model || "Default").w(136),
-        this.field(t, `${key}.effort`, efforts ? effort || "Default" : "–", Boolean(efforts)).w(82),
-      ]);
+      const fields = [
+        this.field(t, `${key}.agent`, this.installed.includes(agent) ? name : `${name} (not installed)`, true, this.agentIcon(agent)),
+        this.field(t, `${key}.model`, model || "Default"),
+        this.field(t, `${key}.effort`, efforts ? effort || "Default" : "–", Boolean(efforts)),
+      ];
+      if (!this.compact()) return this.row(t, key, label, fields.map((el, i) => el.w([130, 136, 82][i])), glyph());
+      // Too narrow for one line: the choices go under the label.
+      return v_flex().flex_none().pb(5)
+        .child(h_flex().h(30).pl(12).gap(9).items_center().text_size(13).child(glyph().size(14).flex_none().text_color(t.muted)).child(label))
+        .child(h_flex().pl(28).pr(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
+        .children(this.panel(t, key));
     };
     return [
       this.card(t, [Textarea.new(this.task).w_full().h(84).px(12).py(9).text_size(13)]),
       this.card(t, [
-        this.row(t, "project", "Project", [this.field(t, "project", this.project ?? "Add a project first", Boolean(this.project))]),
-        this.row(t, "workers", "Max workers", [this.field(t, "workers", String(this.workers))]),
+        this.row(t, "project", "Project", [this.field(t, "project", this.project ?? "Add a project first", Boolean(this.project))], chrome("folder")),
+        this.row(t, "workers", "Max workers", [this.field(t, "workers", String(this.workers))], chrome("layers")),
       ]),
       this.card(t, ROLES.map(role)),
       h_flex().flex_none().justify_end().child(this.button(t, "tc-start", "Start", (_e, cx) => this.start(cx), { primary: true, enabled: this.ready() && !this.starting })),
@@ -414,32 +538,90 @@ export default class TaskCenter extends View {
   tasksPage(t, placed) {
     const list = placed.filter((p) => p.page === this.page);
     if (this.page === "done") list.sort((a, b) => byFinished(a.task, b.task));
-    if (!list.length) return [div().py(40).text_center().text_size(12.5).text_color(t.dim).child(EMPTY[this.page])];
+    if (!list.length) return [v_flex().py(56).gap(10).items_center().text_size(12.5).text_color(t.dim)
+      .child(PAGES.find(([p]) => p === this.page)[2]().size(26)).child(EMPTY[this.page])];
+    if (this.page === "approval") return list.map((p) => this.approvalCard(t, p));
     return [this.card(t, list.map(({ task, label, stopped, live }) => {
-      const color = stopped || this.page === "approval" ? t.blocked : this.page === "done" ? t.done : label === "Working" ? t.working : t.idle;
-      const closable = this.page !== "done" && !task.broken && (stopped || this.page === "approval");
-      return this.item(t, task.title, [task.project, task.note || label].filter(Boolean).join(" · "), [
+      const color = stopped ? t.blocked : this.page === "done" ? t.done : label === "Working" ? t.working : t.idle;
+      const closable = stopped && !task.broken;
+      return this.item(t, null, task.title, [task.project, task.note || label].filter(Boolean).join(" · "), [
         h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(color)).child((this.page === "done" && timeLabel(task.finished)) || label),
         ...(closable ? [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))] : []),
-        ...(live ? [this.button(t, `tc-open-${task.id}`, "Open", () => run("agent.focus", { terminal: task.terminal }), { primary: this.page === "approval" })] : []),
+        ...(live ? [this.button(t, `tc-open-${task.id}`, "Open", () => this.openTerminal(task))] : []),
       ]);
     }))];
   }
 
+  // The whole request, with its answers under it.
+  approvalCard(t, { task, label, live, canReply }) {
+    const replying = canReply && this.replyTo === task.id;
+    const free = !this.answering;
+    const choice = this.choice[task.id];
+    const choosing = canReply && task.options.length > 0;
+    const detail = task.note || (canReply ? "The agent is waiting for you. Open it to see why." : label);
+    return this.card(t, [
+      v_flex().px(12).py(10).gap(4)
+        .child(h_flex().gap(8).items_center()
+          .child(div().size(7).flex_none().rounded(4).bg(t.blocked))
+          .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title))
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child(task.project)))
+        .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
+        .when(!live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Its terminal is closed, so it can't be answered.")))
+        .when(live && !canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("The agent shows a prompt. Answer it in its terminal."))),
+      ...(choosing ? [v_flex().p(5).gap(1).children(task.options.map((option, i) =>
+        h_flex().id(`tc-option-${task.id}-${i}`).px(7).py(6).gap(8).items_center().rounded(6).text_size(12.5).cursor_pointer()
+          .hover((s) => s.bg(t.hover)).when(choice === option, (el) => el.bg(t.selected))
+          .on_click((_e, cx) => { this.choice[task.id] = option; cx.notify(); })
+          .child(div().size(14).flex_none().flex().items_center().justify_center().rounded(7).border_1().border_color(choice === option ? t.accent : t.input)
+            .when(choice === option, (el) => el.child(div().size(7).rounded(4).bg(t.accent))))
+          .child(div().flex_1().min_w(0).child(option))))] : []),
+      h_flex().px(8).py(7).gap(6).items_center()
+        .children(task.broken ? [] : [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))])
+        .child(div().flex_1())
+        .children(live ? [this.button(t, `tc-open-${task.id}`, "Open", () => this.openTerminal(task), { primary: !canReply })] : [])
+        .children(canReply ? [
+          this.button(t, `tc-reply-${task.id}`, "Reply…", (_e, cx) => this.toggleReply(task, cx)),
+          // Nothing to approve unless the agent said what it wants.
+          choosing ? this.button(t, `tc-choose-${task.id}`, "Send Choice", (_e, cx) => this.answer(task, chosen(task, choice), `Chosen: ${choice}`, cx), { primary: true, enabled: Boolean(choice) && free })
+          : this.button(t, `tc-approve-${task.id}`, "Approve", (_e, cx) => this.answer(task, approval(task), "Approved, continuing", cx), { primary: true, enabled: Boolean(task.note) && free }),
+        ] : []),
+      ...(replying ? [h_flex().px(8).py(7).gap(6).items_center()
+        .child(Input.new(this.reply).flex_1().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
+        .child(this.button(t, `tc-send-${task.id}`, "Send", (_e, cx) => this.sendReply(cx), { primary: true, enabled: Boolean(this.reply.value().trim()) && free }))] : []),
+    ]);
+  }
+
+  draftForm(t) {
+    const text = (key) => DRAFT[key].find(([v]) => v === this.draft[key])[1];
+    const isPrivate = this.draft.visibility === "private";
+    return [
+      this.card(t, [
+        this.item(t, chrome("folder-plus"), this.draft.name, tilde(this.draft.root), []),
+        this.row(t, "type", "Repository type", [this.field(t, "type", text("type"))], chrome("git-branch")),
+        this.row(t, "visibility", "Visibility", [this.field(t, "visibility", text("visibility"))], isPrivate ? icon("lock") : chrome("monitor")),
+      ]),
+      h_flex().flex_none().gap(8).items_center()
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted)
+          .child(isPrivate ? "Saved to projects.local.yaml, which Git ignores." : "Saved to projects.yaml, which can be published."))
+        .child(this.button(t, "tc-draft-cancel", "Cancel", (_e, cx) => { this.draft = null; this.open = null; cx.notify(); }))
+        .child(this.button(t, "tc-draft-add", "Add", (_e, cx) => this.saveProject(cx), { primary: true })),
+    ];
+  }
+
   projectsPage(t) {
-    const folder = this.item(t, "Coordinator folder", this.folder ? tilde(this.folder) : "Choose the folder that holds projects.yaml", [
+    const folder = this.item(t, chrome("settings"), "Coordinator folder", this.folder ? tilde(this.folder) : "Choose the folder that holds projects.yaml", [
       this.button(t, "tc-folder", this.folder ? "Change…" : "Choose…", (_e, cx) => this.chooseFolder(cx), { primary: !this.folder }),
     ]);
     if (!this.registry) return [this.card(t, [folder])];
     const projects = Object.entries(this.registry.projects);
     const max = (p) => p.max_parallel_workers ?? this.registry.defaults.max_parallel_workers ?? 1;
     return [
-      ...(projects.length ? [this.card(t, projects.map(([name, p]) => this.item(t, name, p.path ?? "", [
+      ...(projects.length ? [this.card(t, projects.map(([name, p]) => this.item(t, this.privates.includes(name) ? icon("lock") : chrome("folder"), name, p.path ?? "", [
         div().flex_none().text_size(11.5).text_color(t.muted).child(`${this.privates.includes(name) ? "Private · " : ""}${max(p)} workers max`),
       ])))] : []),
-      h_flex().flex_none().gap(8).justify_end()
-        .child(this.button(t, "tc-add", "Add Project…", (_e, cx) => this.addProject(false, cx)))
-        .child(this.button(t, "tc-add-private", "Add Private Project…", (_e, cx) => this.addProject(true, cx), { primary: true })),
+      ...(this.draft ? this.draftForm(t) : [
+        h_flex().flex_none().justify_end().child(this.button(t, "tc-add", "Add Project…", (_e, cx) => this.pickProject(cx), { primary: true })),
+      ]),
       this.card(t, [folder]),
     ];
   }
@@ -453,30 +635,52 @@ export default class TaskCenter extends View {
         .when(Boolean(narrow), (el) => el.justify_center())
         .text_color(narrow && n ? t.blocked : t.muted).cursor_pointer().tooltip("Task Center")
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => run("mod.open", { name: "task-center" }))
+        .on_click(() => (docked(layout()) ? run("layout.toggle", { id: PANEL }) : run("mod.open", { name: "task-center" })))
         .child(icon("tasks").size(15).flex_none())
         .when(!narrow, (el) => el.child(div().flex_1().min_w(0).truncate().child("Task Center")))
         .when(!narrow && n > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.blocked).child(String(n)))));
+  }
+
+  compact() {
+    return Boolean(this.width) && this.width < 560;
+  }
+
+  // The pages as a row of tiles, for a narrow panel.
+  tabs(t, placed) {
+    return h_flex().flex_none().h(44).px(12).gap(4).items_center().border_b_1().border_color(t.border)
+      .children(PAGES.map(([page, label, glyph, color]) => {
+        const n = page === "approval" || page === "running" ? placed.filter((p) => p.page === page).length : 0;
+        return h_flex().id(`tc-tab-${page}`).h(28).px(5).gap(5).items_center().rounded(6).cursor_pointer().tooltip(label)
+          .when(this.page === page, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => this.show(page, cx))
+          .child(this.tile(t, glyph(), color))
+          .when(n > 0, (el) => el.child(div().text_size(11.5).text_color(page === "approval" ? t.blocked : t.muted).child(String(n))));
+      }))
+      .child(div().flex_1())
+      .child(div().id("tc-hide").p(5).rounded(6).text_color(t.dim).cursor_pointer().tooltip("Close").hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click(() => this.close()).child(chrome("x").size(14)));
   }
 
   sidebar(t, placed) {
     const count = (page) => placed.filter((p) => p.page === page).length;
     return v_flex().w(176).flex_none().h_full().p(10).gap(2).bg(t.surface).border_r_1().border_color(t.border)
       .child(h_flex().h(22).mb(8).pl(4).items_center()
-        .child(div().id("tc-close").size(12).rounded(6).bg(t.ansi1).cursor_pointer().hover((s) => s.opacity(0.7)).on_click(() => closeOverlay(props().overlay))))
-      .children(PAGES.map(([page, label]) => {
+        .child(div().id("tc-close").size(12).rounded(6).bg(t.ansi1).cursor_pointer().hover((s) => s.opacity(0.7)).on_click(() => this.close())))
+      .children(PAGES.map(([page, label, glyph, color]) => {
         const n = page === "approval" || page === "running" ? count(page) : 0;
         const on = this.page === page;
-        return h_flex().id(`tc-page-${page}`).h(28).px(9).items_center().rounded(6).text_size(13).cursor_pointer()
+        return h_flex().id(`tc-page-${page}`).h(30).px(6).gap(8).items_center().rounded(6).text_size(13).cursor_pointer()
           .when(on, (el) => el.bg(t.accent).text_color(t.accent_foreground))
           .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
           .on_click((_e, cx) => this.show(page, cx))
+          .child(this.tile(t, glyph(), color))
           .child(div().flex_1().child(label))
           .when(n > 0, (el) => el.child(div().text_size(11.5).text_color(on ? t.accent_foreground : page === "approval" ? t.blocked : t.muted).child(String(n))));
       }));
   }
 
   render() {
+    if (this.redirect) return div();
     const t = theme();
     const placed = this.tasks.map((task) => {
       const terminal = this.terminal(task);
@@ -484,10 +688,12 @@ export default class TaskCenter extends View {
     });
     if (this.isButton) return this.buttonView(t, placed);
     const body = this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
-    return h_flex().id("task-center").size_full().bg(t.popover).text_color(t.foreground)
-      .child(this.sidebar(t, placed))
+    const compact = this.compact();
+    return (compact ? v_flex() : h_flex()).id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
+      .on_size_change((size, cx) => { this.width = size.width; cx.notify(); })
+      .child(compact ? this.tabs(t, placed) : this.sidebar(t, placed))
       // A press here must not drag the window: it has text fields and buttons.
-      .child(v_flex().id("tc-body").flex_1().min_w(0).h_full().p(16).gap(12).overflow_y_scroll()
+      .child(v_flex().id("tc-body").flex_1().min_w(0).min_h(0).when(compact, (el) => el.w_full()).when(!compact, (el) => el.h_full()).p(compact ? 12 : 16).gap(12).overflow_y_scroll()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(div().flex_none().text_size(15).font_semibold().child(PAGES.find(([p]) => p === this.page)[1]))
         .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(this.error ?? "")))

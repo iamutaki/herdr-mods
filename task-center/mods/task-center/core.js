@@ -5,14 +5,16 @@ const HERMES_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "ma
 
 // `models`: fixed suggestions. `list`: arguments that print the models.
 // Any other model can be typed. No `efforts`: the agent has no such option
-// (Cursor puts the effort in the model name).
+// (Cursor puts the effort in the model name). `prompt`: the flag for a first
+// message; without it the message is the last argument. `icon`: one of Herdr's
+// own; `tint` when it is a one-color glyph.
 export const AGENTS = {
-  claude: { label: "Claude Code", bin: "claude", args: [], models: ["fable", "opus", "sonnet", "haiku"], efforts: CLAUDE_EFFORTS, effortFlag: "--effort" },
-  cursor: { label: "Cursor", bin: "cursor-agent", args: [], list: ["--list-models"] },
-  gemini: { label: "Gemini", bin: "gemini", args: [] },
-  hermes: { label: "Hermes", bin: "hermes", args: ["chat"], efforts: HERMES_EFFORTS, effortFlag: "--reasoning" },
+  claude: { label: "Claude Code", icon: "claude", bin: "claude", args: [], models: ["fable", "opus", "sonnet", "haiku"], efforts: CLAUDE_EFFORTS, effortFlag: "--effort" },
+  cursor: { label: "Cursor", icon: "cursor", tint: true, bin: "cursor-agent", args: [], list: ["--list-models"] },
+  gemini: { label: "Gemini", icon: "gemini", tint: true, bin: "gemini", args: [] },
+  hermes: { label: "Hermes", icon: "hermes", tint: true, bin: "hermes", args: ["chat"], prompt: "-q", efforts: HERMES_EFFORTS, effortFlag: "--reasoning" },
   // Only `opencode mini` accepts --model interactively.
-  opencode: { label: "OpenCode", bin: "opencode", args: ["mini"], list: ["models"] },
+  opencode: { label: "OpenCode", icon: "opencode", tint: true, bin: "opencode", args: ["mini"], prompt: "--prompt", list: ["models"] },
 };
 
 export function argv({ agent, model, effort }) {
@@ -23,6 +25,15 @@ export function argv({ agent, model, effort }) {
 
 const quote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
 export const command = (choice) => argv(choice).map(quote).join(" ");
+
+// How to start a worker, with <brief> where its first message goes.
+export const workerCommand = (choice) => [command(choice), AGENTS[choice.agent].prompt, '"<brief>"'].filter(Boolean).join(" ");
+
+// What `tab.new` needs to start an agent with its first message.
+export function launch(choice, text) {
+  const { prompt } = AGENTS[choice.agent];
+  return prompt ? { argv: [...argv(choice), prompt, text] } : { argv: argv(choice), task: text };
+}
 
 // A model is one word: it must not become extra arguments.
 export const validModel = (s) => s === "" || /^[^\s-]\S*$/.test(s);
@@ -97,9 +108,10 @@ export function parseTasks(out) {
     try {
       const t = JSON.parse(part.slice(cut + 1));
       if (typeof t.title !== "string") throw new Error();
-      return { ...t, id, file };
+      const options = Array.isArray(t.options) ? t.options.filter((o) => typeof o === "string" && o.trim()) : [];
+      return { ...t, options, id, file };
     } catch {
-      return { id, file, title: id, project: "", state: "approval", note: "This task file can't be read", broken: true };
+      return { id, file, title: id, project: "", state: "approval", note: "This task file can't be read", options: [], broken: true };
     }
   }).sort((a, b) => (a.id < b.id ? 1 : -1));
 }
@@ -116,13 +128,18 @@ export function timeLabel(iso) {
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
+// Quotes what the person saw, so the approval covers that and nothing else.
+export const approval = (task) => `Approved: "${task.note || task.title}". This covers only what is quoted.`;
+
+export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for: "${task.note}"` : ""}. This covers only what is quoted.`;
+
 // Where a task belongs, from its file and its terminal (undefined when gone).
 export function placeTask(task, terminal) {
   const live = terminal?.state === "live";
   if (task.state === "done") return { page: "done", label: "Completed" };
   if (live && terminal.status === "blocked") return { page: "approval", label: "Waiting for you" };
   // The agent works again after an answer, whether or not it updated the file.
-  if (task.state === "approval" && !(live && terminal.status === "working")) return { page: "approval", label: "Needs approval" };
+  if (task.state === "approval" && !(live && terminal.status === "working")) return { page: "approval", label: "Needs approval", canReply: live };
   if (!live) return { page: "running", label: "Stopped", stopped: true };
   return { page: "running", label: terminal.status === "working" ? "Working" : "Idle" };
 }
@@ -131,12 +148,12 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
   return [
     `Project: ${project}`,
     ...(isPrivate ? ["This project is private: it is defined in projects.local.yaml. Never put its name, path, or details in another repository, issue, or pull request."] : []),
-    `Developer command: ${command(developer)}`,
-    `Tester command: ${command(tester)}`,
-    `Reviewer command: ${command(reviewer)}`,
+    `Developer command: ${workerCommand(developer)}`,
+    `Tester command: ${workerCommand(tester)}`,
+    `Reviewer command: ${workerCommand(reviewer)}`,
     `Max parallel workers: ${workers}`,
     `Task file: ${file}`,
-    'Keep the task file current. Change only "state" and "note" (one short line): "running" while work goes on, "approval" whenever you wait for the user, "done" when the task is finished, with the result in "note" and the current UTC time in "finished" (ISO 8601).',
+    'Keep the task file current. Change only "state", "note", "options", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, or "done" when the task is finished. "note" says in one or two sentences what you need or what the result is. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
     "",
     "Task:",
     task.trim(),
