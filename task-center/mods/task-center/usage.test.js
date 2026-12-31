@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readUsage, setUsage, timeUntil, usageState } from "./usage.js";
+import { readCodex, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
 const line = (at, five, resets, week = 3) => JSON.stringify({ at, rate_limits: { five_hour: { used_percentage: five, resets_at: resets }, seven_day: { used_percentage: week, resets_at: 900000 } } });
 
@@ -62,4 +62,38 @@ test("the script keeps only the limits", (t) => {
   assert.equal(readdirSync(dir).length, 1);
   run('{"session_id":"../x","rate_limits":{}}');
   assert.equal(readdirSync(dir).length, 1);
+});
+
+const codex = (at, plan, five, week, ends = 900000) => ({ at, rate_limits: { limit_id: "codex", primary: { used_percent: five, window_minutes: 300, resets_at: 20000 }, secondary: { used_percent: week, window_minutes: 10080, resets_at: ends }, plan_type: plan } });
+
+test("keeps Codex accounts apart and takes the last report of each", () => {
+  const lines = [codex("2026-01-01T03:00:00Z", "team", 100, 45), codex("2026-01-01T04:00:00Z", "team", 88, 51, 950000), codex("2026-01-01T02:00:00Z", "team", 34, 35, 900001),
+    codex("2026-01-01T01:00:00Z", "plus", 95, 45), codex("2026-01-01T00:00:00Z", "team", 9, 9, 100)].map((r) => JSON.stringify(r));
+  const accounts = readCodex([...lines, '{"at":"x","rate_limits":{"primary":null}}', "bad"].join("\n"), 10000e3);
+  assert.deepEqual(accounts.map((a) => [a.plan, ...a.limits.map((l) => `${l.label} ${l.used}`)]), [["Team", "5-hour 88", "Weekly 51"], ["Team", "5-hour 100", "Weekly 45"], ["Plus", "5-hour 95", "Weekly 45"]]);
+  // The short window ended, the weekly one did not.
+  assert.deepEqual(readCodex(lines[0], 30000e3)[0].limits.map((l) => [l.used, l.resets]), [[0, null], [45, 900000e3]]);
+  assert.deepEqual(readCodex("", 0), []);
+});
+
+test("the Codex script prints the limits and nothing else", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "codex-"));
+  t.after(() => rmSync(home, { recursive: true }));
+  const dir = join(home, "sessions/2026/01/01");
+  mkdirSync(dir, { recursive: true });
+  const event = (used) => JSON.stringify({ timestamp: "2026-01-01T00:00:00Z", type: "event_msg", payload: { type: "token_count", info: { total: { a: 1 } }, ...{ rate_limits: codex("", "team", used, 5).rate_limits } } });
+  writeFileSync(join(dir, "rollout-a.jsonl"), [event(1), event(2), JSON.stringify({ timestamp: "x", payload: { type: "message", text: 'secret "rate_limits"' } })].join("\n"));
+  writeFileSync(join(dir, "rollout-b.jsonl"), JSON.stringify({ payload: { text: "secret" } }));
+  const run = (env) => spawnSync("sh", [fileURLToPath(new URL("codex-usage.sh", import.meta.url))], { encoding: "utf8", env: { ...process.env, CODEX_HOME: env } }).stdout;
+  const out = run(home);
+  assert.deepEqual(JSON.parse(out), { ...codex("2026-01-01T00:00:00Z", "team", 2, 5) });
+  assert.equal(run(join(home, "none")), "");
+});
+
+test("reads the recent use of OpenCode and Hermes", () => {
+  assert.deepEqual(readOpenCode('{"sessions":4,"tokens":{"input":10,"output":5,"reasoning":1,"cache":{"read":100,"write":0}}}'), { sessions: 4, tokens: 116 });
+  assert.equal(readOpenCode("nope"), null);
+  assert.deepEqual(readHermes("  Sessions:          3             Messages:        20\n  Total tokens:      249,924\n"), { sessions: 3, tokens: 249924 });
+  assert.equal(readHermes("No sessions found"), null);
+  assert.deepEqual([999, 1000, 249924, 999499, 999500, 12345678].map(short), ["999", "1K", "250K", "999K", "1.0M", "12.3M"]);
 });

@@ -65,13 +65,17 @@ Open the task and choose **Resume…**, then an agent, model, and effort. **Use 
 
 Another agent can mean other costs and another company reading your code, so Task Center never switches by itself.
 
-## Claude Code limits
+## Plan limits
 
 **Usage** shows how much of your 5-hour and weekly limits is used, and the time until they reset. Point at a limit for the exact time and the last update. The dashboard shows them in one line. Press **Turn On** once: it adds a [status line](https://code.claude.com/docs/en/statusline) to Claude Code's `settings.json`, which shows the limits in Claude Code and saves them in `~/.local/state/task-center/usage/`. **Turn Off** removes it.
 
 - The numbers come from Claude Code itself, after each answer. Task Center does not read your sign-in and makes no requests for them. Use on other devices shows after the next answer here.
 - Only Claude subscriptions report limits, not API keys.
 - If you already have another status line, Task Center leaves it alone and can't show the limits.
+
+**Codex** needs no setup. Its 5-hour and weekly limits are read from the session files of the last 8 days in `~/.codex`: only those numbers, not your conversations. If you use several accounts, each has its own line, last used first. Codex saves the plan but not the account name, so two accounts on the same plan look alike; point at a line to see when it was last used.
+
+**OpenCode** and **Hermes** don't report limits here, so Usage shows their sessions and tokens of the last 7 days, from `opencode stats` and `hermes insights`.
 
 ## Sync between computers
 
