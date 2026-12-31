@@ -253,9 +253,12 @@ export function saveDefaults(text, name, roles) {
 export const projectName = (folder) => folder.split("/").filter(Boolean).at(-1)?.toLowerCase().replace(/[^\w.-]+/g, "-") ?? "";
 
 export const taskTitle = (task) => {
-  const line = task.trim().split("\n")[0];
+  const line = task.trim().split("\n")[0].trimEnd();
   return line.length > 60 ? `${line.slice(0, 59)}…` : line;
 };
+
+// Herdr trims tab names. Older task files can still have whitespace in the title.
+export const tabName = ({ project, title }) => `${project}: ${title.trim()}`.trim();
 
 // A task's file name: the UTC time, so that files sort by age, then its first words.
 export function taskId(date, task) {
@@ -269,20 +272,24 @@ export function taskId(date, task) {
   return [date.toISOString().replace(/\D/g, "").slice(0, 17), slug].filter(Boolean).join("-");
 }
 
+export function parseTask(file, text) {
+  const id = file.split("/").at(-1).replace(/\.json$/, "");
+  try {
+    const t = JSON.parse(text);
+    if (typeof t.title !== "string") throw new Error();
+    const options = Array.isArray(t.options) ? t.options.filter((o) => typeof o === "string" && o.trim()) : [];
+    return { ...t, options, id, file };
+  } catch {
+    return { id, file, title: id, project: "", state: "approval", note: "This task file can't be read", options: [], broken: true };
+  }
+}
+
 // Input: for each file, \x1e, its path, a newline, its text.
 export function parseTasks(out) {
   return out.split("\x1e").slice(1).map((part) => {
     const cut = part.indexOf("\n");
     const file = part.slice(0, cut);
-    const id = file.split("/").at(-1).replace(/\.json$/, "");
-    try {
-      const t = JSON.parse(part.slice(cut + 1));
-      if (typeof t.title !== "string") throw new Error();
-      const options = Array.isArray(t.options) ? t.options.filter((o) => typeof o === "string" && o.trim()) : [];
-      return { ...t, options, id, file };
-    } catch {
-      return { id, file, title: id, project: "", state: "approval", note: "This task file can't be read", options: [], broken: true };
-    }
+    return parseTask(file, part.slice(cut + 1));
   }).sort((a, b) => (a.id < b.id ? 1 : -1));
 }
 
@@ -321,20 +328,26 @@ export const replied = (task, text) => `${named(task)} Reply${task.note ? ` to "
 // What a task asks. An answer belongs to one question and to no later one.
 export const question = ({ state, note, options }) => JSON.stringify([state, note ?? "", (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim())]);
 
-// Where a task belongs, from its file and its terminal (undefined when gone).
+// Where a task belongs, from its file and its terminal (undefined when unverified).
 // `elsewhere`: the name of the other computer the task runs on.
 // `together`: other unfinished tasks run in the same terminal.
-export function placeTask(task, terminal, elsewhere, together = false) {
+export function placeTask(task, terminal, elsewhere, together = false, starting = false) {
   const live = terminal?.state === "live";
+  const page = task.state === "approval" ? "approval" : "running";
   if (task.state === "done") return { page: "done", label: "Completed" };
-  if (elsewhere) return { page: task.state === "approval" ? "approval" : "running", label: `On ${elsewhere}` };
-  if (live && terminal.status === "error") return { page: "approval", label: "Agent error" };
-  if (live && terminal.status === "blocked") return { page: "approval", label: "Waiting for you" };
+  if (elsewhere) return { page, label: `On ${elsewhere}` };
+  if (!live) {
+    if (starting) return { page, label: "Starting" };
+    if (terminal?.state === "finished") return { page, label: "Stopped", stopped: true };
+    return { page, label: "Unknown" };
+  }
+  if (terminal.status === "error") return { page: "approval", label: "Agent error" };
+  if (terminal.status === "blocked") return { page: "approval", label: "Waiting for you" };
   // The agent works again after an answer, whether or not it updated the file.
   // With several tasks in one terminal it may work on another one, so this one still waits.
-  if (task.state === "approval" && (together || !(live && terminal.status === "working"))) return { page: "approval", label: "Needs approval", canReply: live };
-  if (!live) return { page: "running", label: "Stopped", stopped: true };
-  return { page: "running", label: terminal.status === "working" ? "Working" : "Idle" };
+  if (task.state === "approval" && (together || terminal.status !== "working")) return { page, label: "Needs approval", canReply: true };
+  if (terminal.status === "working") return { page: "running", label: "Working" };
+  return { page, label: ["idle", "done"].includes(terminal.status) ? "Idle" : "Unknown" };
 }
 
 export const MAX_IMAGES = 10;

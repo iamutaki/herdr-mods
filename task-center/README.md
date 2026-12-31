@@ -81,7 +81,9 @@ Roles a project does not set use the general `defaults`.
 
 Agents run out of context or usage, or crash. The coordinator is asked to keep a checkpoint in the task's folder, `tasks/<id>/checkpoint.md` (`tasks/<id>.md` for older tasks), so another agent can continue.
 
-Open the task and choose **Resume…**, then an agent, model, and effort. **Use Fallback** fills in the `fallback` of the coordinator role from `projects.yaml`. If the old agent is still open, it and its workers are stopped first. Work done after the last checkpoint can be lost, except what is saved in the worktree.
+**Starting** means Task Center is looking for the new tab. **Stopped** means Herdr confirmed the terminal finished. If you see **Unknown**, check the terminal and its workers in Herdr. For an unlinked task, use **Recover…** only after confirming they have stopped. Recovery starts a new coordinator without closing any terminals.
+
+To continue a stopped task, choose **Resume…**, then an agent, model, and effort. **Use Fallback** fills in the `fallback` of the coordinator role from `projects.yaml`. If Resume is available for a live coordinator, it stops that coordinator and its workers first. Work done after the last checkpoint can be lost, except what is saved in the worktree.
 
 Another agent can mean other costs and another company reading your code, so Task Center never switches by itself.
 
@@ -122,7 +124,7 @@ This does not remove a project that was already committed: it stays in the Git h
 
 - Agents: Claude Code, Codex, Cursor, Gemini, Hermes, and OpenCode. Only installed ones are offered. Starting a coordinator has been tested with Claude Code, Hermes, and OpenCode.
 - Task files are named by UTC time and the first words of the task, such as `20260102030405006-fix-the-empty-cart.json`.
-- Task status comes from two places: the live terminal, and the `tasks/*.json` file the coordinator is asked to keep current.
+- Task Center reads the `tasks/*.json` file and the live terminal. It checks Herdr’s terminal history when a known local terminal disappears.
 - The mod runs programs: it looks for agent CLIs, lists their models, runs `git`, and reads and writes files in the coordinator folder. It uses the network only for sync, when that is on.
 - Agents use your own accounts and limits.
 
