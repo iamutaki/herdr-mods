@@ -10,7 +10,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
@@ -760,10 +760,24 @@ export default class TaskCenter extends View {
     else closeOverlay(props().overlay);
   }
 
-  openTerminal(task) {
-    run("agent.focus", { terminal: task.terminal });
-    // The window would cover the terminal it just showed.
-    if (!this.isPanel) this.close();
+  openTerminal(task, cx) {
+    this.attempt(cx, async () => {
+      await run("agent.focus", { terminal: task.terminal });
+      // The window would cover the terminal it just showed.
+      if (!this.isPanel) this.close();
+    });
+  }
+
+  // Opens the task's terminal. Dimmed when that terminal is already in front,
+  // where it would seem to do nothing.
+  openButton(t, task) {
+    const front = focused();
+    const inView = this.isPanel && [front?.shown, front?.terminal].includes(task.terminal);
+    return div().id(`tc-open-${task.id}`).size(24).flex_none().flex().items_center().justify_center().rounded(6)
+      .accessibility_label("Open terminal").tooltip(inView ? "Its terminal is already open" : "Open terminal")
+      .when(inView, (el) => el.opacity(0.35))
+      .when(!inView, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.openTerminal(task, cx)))
+      .child(icon("chevron").size(16).text_color(t.muted));
   }
 
   markDone(task, cx) {
@@ -974,7 +988,7 @@ export default class TaskCenter extends View {
     return [this.card(t, list.map(({ task, label, live }) => {
       return this.item(t, null, task.title, [task.project, task.note || label].filter(Boolean).join(" · "), [
         h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(timeLabel(task.finished) || label),
-        ...(live ? [this.button(t, `tc-open-${task.id}`, "Open", () => this.openTerminal(task))] : []),
+        ...(live ? [this.openButton(t, task)] : []),
       ]);
     }))];
   }
@@ -1012,13 +1026,16 @@ export default class TaskCenter extends View {
     const free = !this.answering;
     const choice = this.choice[task.id];
     const choosing = canReply && task.options.length > 0;
+    const canFinish = !task.broken && !elsewhere && (waiting || Boolean(stopped));
+    const hasActions = canFinish || canResume || canReply;
     const detail = task.note || (canReply ? "The agent is waiting for you. Open it to see why." : label);
     return this.card(t, [
       v_flex().px(12).py(10).gap(4)
         .child(h_flex().gap(8).items_center()
           .child(this.statusMark(t, placed))
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title))
-          .child(div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))))
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed)))
+          .children(live ? [this.openButton(t, task).mr(-6)] : []))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
         .when(waiting && !live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
         .when(waiting && live && !canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)
@@ -1030,17 +1047,16 @@ export default class TaskCenter extends View {
           .child(div().size(14).flex_none().flex().items_center().justify_center().rounded(7).border_1().border_color(choice === option ? t.accent : t.input)
             .when(choice === option, (el) => el.child(div().size(7).rounded(4).bg(t.accent))))
           .child(div().flex_1().min_w(0).child(option))))] : []),
-      h_flex().px(8).py(7).gap(6).items_center().flex_wrap()
-        .children(task.broken || elsewhere || !(waiting || stopped) ? [] : [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))])
+      ...(hasActions ? [h_flex().px(8).py(7).gap(6).items_center().flex_wrap()
+        .children(!canFinish ? [] : [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))])
         .child(div().flex_1())
-        .children(live ? [this.button(t, `tc-open-${task.id}`, "Open", () => this.openTerminal(task), { primary: waiting && !canReply })] : [])
         .children(canResume ? [this.button(t, `tc-resume-${task.id}`, "Resume…", (_e, cx) => this.toggleResume(task, cx), { primary: Boolean(stopped) })] : [])
         .children(canReply ? [
           this.button(t, `tc-reply-${task.id}`, "Reply…", (_e, cx) => this.toggleReply(task, cx)),
           // Nothing to approve unless the agent said what it wants.
           choosing ? this.button(t, `tc-choose-${task.id}`, "Send Choice", (_e, cx) => this.answer(task, chosen(task, choice), `Chosen: ${choice}`, cx), { primary: true, enabled: Boolean(choice) && free })
           : this.button(t, `tc-approve-${task.id}`, "Approve", (_e, cx) => this.answer(task, approval(task), "Approved, continuing", cx), { primary: true, enabled: Boolean(task.note) && free }),
-        ] : []),
+        ] : [])] : []),
       ...(replying ? [h_flex().px(8).py(7).gap(6).items_center()
         .child(Input.new(this.reply).flex_1().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
         .child(this.button(t, `tc-send-${task.id}`, "Send", (_e, cx) => this.sendReply(cx), { primary: true, enabled: Boolean(this.reply.value().trim()) && free }))] : []),

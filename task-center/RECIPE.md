@@ -8,7 +8,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 
 - A 720 × 500 window. The 176 px sidebar has a red 12 px close dot, then Dashboard, Usage, New Task, Needs Approval, Running, Completed, and Projects. Needs Approval and Running show a count when it is not zero. The selected page has the accent color.
 - **New Task:** a text field; a card with Project and Max workers; a card with Coordinator, Developer, Tester, and Reviewer, each with agent, model, and effort; a Start button.
-- **Needs Approval, Running:** one card per task with its whole note, then the actions that apply: Mark Done, Open, Resume…, Reply…, and Approve.
+- **Needs Approval, Running:** one card per task with its whole note, then the actions that apply: Mark Done, Resume…, Reply…, and Approve. A chevron at the end of the title opens its terminal; it is dimmed while that terminal is already in front of the docked panel.
 - **Completed:** a card with one row per task: title, project and note, and a colored status dot. Completed tasks show when they finished, newest first.
 - **Projects:** a card of projects with path and worker limit, private ones marked "Private"; Add Project; the coordinator folder. After a folder is picked, a card asks for the repository type (single, or with submodules) and visibility (private by default).
 
@@ -23,7 +23,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 - Start creates `tasks/<UTC timestamp>.json`, opens a tab with the coordinator and its first message, and records the terminal in the file.
 - Placement: file state `done` is Completed. A blocked terminal, or state `approval` unless the agent is working, is Needs Approval. The rest is Running: Working, Idle, or Stopped when the terminal is gone.
 - When the task file has `options`, the card lists them; select one, then Send Choice.
-- Approve sends the agent a message quoting the request that was shown; Reply sends typed text. Both use `hc send` and set the file state to `running`. When the agent shows a prompt of its own, only Open is offered.
+- Approve sends the agent a message quoting the request that was shown; Reply sends typed text. Both use `hc send` and set the file state to `running`. When the agent shows a prompt of its own, only the chevron is offered.
 - Needs Approval has a badge that pulses, and Running a spinner that turns only while an agent works. Both also show in the sidebar button. Use the native `loop` and `spin`, never a timer.
 - Choosing a project fills in its `defaults`, then the general ones. When the choices differ, Save as Project Default writes them to the file that defines the project.
 - The app opens on the Dashboard: a row of counts that open their pages, up to three tasks each for Needs Approval and Running, a small column chart of the tasks completed on each of the last 7 days (it opens Completed), and one line with the Claude limits. It uses only data that is already loaded.
@@ -31,7 +31,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 - Sync is off by default. `sync.js` pushes tasks, checkpoints, and `tasks/projects.yaml` (private projects without their folders; `projects.local.yaml` is never sent) to a private GitHub repository, checked with `gh` before every push. Its Git folder is in `~/.local/state/task-center/`, outside the coordinator folder.
 - A task records its `machine`. Never look up the terminal of a task from another computer: the same address can be another agent here. Such a task offers only Resume…, which moves it.
 - Resume… is offered unless the agent is working. It asks for agent, model, and effort, ends the old terminal, and starts a new coordinator told to read the checkpoint `tasks/<id>.md`. It refuses while the old agent runs in a terminal Task Center did not start.
-- Open shows the task's terminal and closes the window. Mark Done appears on tasks that need approval or have stopped.
+- The chevron shows the task's terminal and closes the window. Mark Done appears on tasks that need approval or have stopped.
 - Dragging the sidebar moves the window. The red dot closes it.
 
 ## Built from
