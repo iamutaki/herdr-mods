@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AGENTS, addProject, approval, argv, byFinished, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectName, taskTitle, timeLabel, validModel, workerCommand } from "./core.js";
+import { AGENTS, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectName, taskTitle, timeLabel, validModel, workerCommand } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -107,6 +107,7 @@ test("places tasks by file state and live terminal", () => {
   assert.equal(at("approval").page, "approval");
   assert.ok(at("approval", "idle").canReply);
   assert.ok(!at("approval").canReply);
+  assert.deepEqual(at("running", "error"), { page: "approval", label: "Agent error" });
   // A permission prompt in the terminal must be answered there.
   assert.ok(!at("approval", "blocked").canReply);
   assert.equal(at("approval", "working").page, "running");
@@ -127,5 +128,12 @@ test("writes the coordinator's first message", () => {
   assert.match(m, /^Project: shop\nDeveloper command: claude --model sonnet --effort medium "<brief>"\nTester command: claude --model haiku --effort medium "<brief>"\nReviewer command: claude --model opus --effort medium "<brief>"\nMax parallel workers: 2\nTask file: \/t\/1\.json\n/);
   assert.ok(!m.includes("private"));
   assert.match(message({ task: "x", project: "s", isPrivate: true, developer: c, tester: c, reviewer: c, workers: 1, file: "/f" }), /This project is private/);
+  assert.ok(m.includes("Checkpoint file: /t/1.md\n") && m.includes("/t/1.<worker>.md"));
+  assert.ok(!m.includes("take over") && !m.includes("fallback:"));
+  const again = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, fallbacks: { tester: { agent: "opencode" } }, workers: 1, file: "/t/1.json", resumed: true });
+  assert.match(again, /^You take over a task/);
+  assert.match(again, /do not carry over/);
+  assert.match(again, /\nTester fallback: opencode mini --prompt "<brief>"\n/);
+  assert.equal(checkpointFile("/a.json/1.json"), "/a.json/1.md");
   assert.ok(m.endsWith("\n\nTask:\nFix it\nnow"));
 });

@@ -27,10 +27,12 @@ Then add this to `~/.config/herdr-app/layouts/my-layout.json`, in the `sidebar` 
   "content": { "mod": "task-center", "props": { "part": "button" } } }
 ```
 
-And this in the `sheet` children, after `panel`:
+And replace the `sheet` children, `main` and `panel`, with these two. The first holds the old ones unchanged, so that dragging the line beside Task Center resizes Task Center:
 
 ```json
-{ "id": "task-center", "type": "block", "size": { "px": 380 }, "min": 320, "max": 760,
+{ "id": "sheet-main", "type": "row", "divider": { "width": 1, "color": "border" },
+  "children": [ "…main…", "…panel…" ] },
+{ "id": "task-center", "type": "block", "size": { "px": 540 }, "min": 480, "max": 900,
   "content": { "mod": "task-center", "props": { "part": "panel" } } }
 ```
 
@@ -39,6 +41,14 @@ Without the panel, the button opens Task Center as a window.
 ## Add a project
 
 **Projects → Add Project…** asks for a folder, then for the repository type: **Single repository** or **With submodules**. The type is filled in from the folder, and you can change it.
+
+## When an agent stops early
+
+Agents run out of context or usage, or crash. The coordinator is asked to keep a checkpoint next to the task file, `tasks/<id>.md`, so another agent can continue.
+
+Open the task and choose **Resume…**, then an agent, model, and effort. **Use Fallback** fills in the `fallback` of the coordinator role from `projects.yaml`. If the old agent is still open, it and its workers are stopped first. Work done after the last checkpoint can be lost, except what is saved in the worktree.
+
+Another agent can mean other costs and another company reading your code, so Task Center never switches by itself.
 
 ## Private projects
 

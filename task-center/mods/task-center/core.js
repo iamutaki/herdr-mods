@@ -137,6 +137,7 @@ export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for
 export function placeTask(task, terminal) {
   const live = terminal?.state === "live";
   if (task.state === "done") return { page: "done", label: "Completed" };
+  if (live && terminal.status === "error") return { page: "approval", label: "Agent error" };
   if (live && terminal.status === "blocked") return { page: "approval", label: "Waiting for you" };
   // The agent works again after an answer, whether or not it updated the file.
   if (task.state === "approval" && !(live && terminal.status === "working")) return { page: "approval", label: "Needs approval", canReply: live };
@@ -144,16 +145,33 @@ export function placeTask(task, terminal) {
   return { page: "running", label: terminal.status === "working" ? "Working" : "Idle" };
 }
 
-export function message({ task, project, isPrivate, developer, tester, reviewer, workers, file }) {
+export const checkpointFile = (file) => file.replace(/\.json$/, ".md");
+
+// The coordinator's first message. `resumed`: it takes over from another agent.
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, resumed = false }) {
+  const checkpoint = checkpointFile(file);
+  const perWorker = checkpoint.replace(/\.md$/, ".<worker>.md");
+  const role = (label, choice, fallback) => [
+    `${label} command: ${workerCommand(choice)}`,
+    ...(fallback ? [`${label} fallback: ${workerCommand(fallback)}`] : []),
+  ];
   return [
+    ...(resumed ? [
+      "You take over a task that another agent did not finish.",
+      `First read the checkpoint file and any worker checkpoints (${perWorker}). They can be out of date or missing: compare them with git status, the diff, and the tests. Continue in the same worktrees, and do not repeat finished work.`,
+      "Approvals given to the previous agent do not carry over. Ask again before a push or pull request.",
+      "",
+    ] : []),
     `Project: ${project}`,
     ...(isPrivate ? ["This project is private: it is defined in projects.local.yaml. Never put its name, path, or details in another repository, issue, or pull request."] : []),
-    `Developer command: ${workerCommand(developer)}`,
-    `Tester command: ${workerCommand(tester)}`,
-    `Reviewer command: ${workerCommand(reviewer)}`,
+    ...role("Developer", developer, fallbacks.developer),
+    ...role("Tester", tester, fallbacks.tester),
+    ...role("Reviewer", reviewer, fallbacks.reviewer),
     `Max parallel workers: ${workers}`,
     `Task file: ${file}`,
     'Keep the task file current. Change only "state", "note", "options", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, or "done" when the task is finished. "note" says in one or two sentences what you need or what the result is. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
+    `Checkpoint file: ${checkpoint}`,
+    `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, start a new one from its checkpoint. Ask the user before you switch it to a fallback command.`,
     "",
     "Task:",
     task.trim(),
