@@ -169,3 +169,15 @@ test("saves project defaults and keeps the rest of the file", () => {
   assert.equal(saved.other.k, "v");
   assert.throws(() => saveDefaults(example, "missing", roles), /not in this file/);
 });
+
+test("a task on another computer can only be resumed here", () => {
+  // Even when a terminal here has the same address.
+  for (const terminal of [undefined, { state: "live", status: "idle" }]) {
+    assert.deepEqual(placeTask({ state: "approval" }, terminal, "Studio"), { page: "approval", label: "On Studio" });
+    assert.deepEqual(placeTask({ state: "running" }, terminal, "Studio"), { page: "running", label: "On Studio" });
+  }
+  assert.equal(placeTask({ state: "done" }, undefined, "Studio").page, "done");
+  const c = { agent: "claude" };
+  const m = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json", resumed: true, elsewhere: "Studio" });
+  assert.match(m, /another computer, Studio\. .*fetch the branch/);
+});

@@ -65,6 +65,16 @@ Open the task and choose **Resume…**, then an agent, model, and effort. **Use 
 
 Another agent can mean other costs and another company reading your code, so Task Center never switches by itself.
 
+## Sync between computers
+
+Off unless you turn it on. You need the [GitHub CLI](https://cli.github.com), signed in, and an empty private repository. On each computer, open **Projects → Sync → Set Up…** and enter the same `owner/repository`.
+
+- **What is sent:** `tasks/` with its checkpoints, and the projects in `projects.local.yaml`. This includes your task texts and agent notes. It is pushed automatically after each change until you press **Turn Off**, and stays in that repository's history.
+- **Private only:** before every push, Task Center asks GitHub whether the repository is private, and sends nothing if it is not.
+- **One computer per task:** the others show the task and where it runs. To move it, stop its agent, push its branch, then press **Resume…** on the other computer. Sync does not send code or open terminals.
+- **Projects are only added.** Later changes to a project's folder or default agents stay on that computer, because folders can differ.
+- Deleting a task file deletes it on that computer only.
+
 ## Private projects
 
 New projects are **Private** unless you change **Visibility**. Private ones are saved to `projects.local.yaml`, which is merged over `projects.yaml` when read. Your agents know the project, but Git does not publish it. If the folder is a Git repository, Task Center refuses to write private projects or tasks until `projects.local.yaml` and `tasks/` are in `.gitignore`.
@@ -75,14 +85,14 @@ This does not remove a project that was already committed: it stays in the Git h
 
 - Agents: Claude Code, Cursor, Gemini, Hermes, and OpenCode. Only installed ones are offered. Starting a coordinator has been tested with Claude Code, Hermes, and OpenCode.
 - Task status comes from two places: the live terminal, and the `tasks/*.json` file the coordinator is asked to keep current.
-- The mod runs programs: it looks for agent CLIs, lists their models, runs `git`, and reads and writes files in the coordinator folder. It makes no network requests itself.
+- The mod runs programs: it looks for agent CLIs, lists their models, runs `git`, and reads and writes files in the coordinator folder. It uses the network only for sync, when that is on.
 - Agents use your own accounts and limits.
 
 ## Develop
 
 ```sh
 ln -s "$PWD/task-center/mods/task-center" ~/.config/herdr-app/mods/task-center
-node --test task-center/mods/task-center/*.test.js
+node --test task-center/mods/task-center/*.test.js  # the sync tests use Git with a local repository
 herdr-app check ~/.config/herdr-app/mods/task-center
 ```
 

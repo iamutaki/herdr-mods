@@ -73,22 +73,54 @@ export function mergeMaps(base, local) {
 
 // Adds a project at the end of the `projects` map, leaving the rest of the file as it is.
 export function addProject(text, { name, path, multi }) {
-  const before = parseYamlMaps(text);
-  if (before.projects?.[name]) throw new Error(`Project "${name}" already exists`);
+  if (parseYamlMaps(text).projects?.[name]) throw new Error(`Project "${name}" already exists`);
+  const entry = [`  ${name}:`, `    path: "${path}"`, `    type: ${multi ? "multi-repository" : "repository"}`];
+  if (multi) entry.push("    discovery:", "      source: git-submodules", "      recursive: true");
+  const next = insertProject(text, entry);
+  if (parseYamlMaps(next).projects?.[name]?.path !== path) throw new Error("This folder name can't be written to projects.yaml");
+  return next;
+}
+
+function insertProject(text, block) {
+  const entry = [...block];
   const lines = text.trimEnd().split("\n");
   let start = lines.findIndex((l) => /^projects:\s*(#.*)?$/.test(l));
   if (start < 0) start = lines.push("", "projects:") - 1;
   let end = start + 1;
   while (end < lines.length && !/^[^\s#]/.test(lines[end])) end++;
   while (end > start + 1 && !lines[end - 1].trim()) end--;
-  const entry = [`  ${name}:`, `    path: "${path}"`, `    type: ${multi ? "multi-repository" : "repository"}`];
-  if (multi) entry.push("    discovery:", "      source: git-submodules", "      recursive: true");
   if (end > start + 1) entry.unshift("");
   if (end < lines.length) entry.push("");
   lines.splice(end, 0, ...entry);
-  const next = `${lines.join("\n").trimStart()}\n`;
-  const after = parseYamlMaps(next);
-  if (after.projects?.[name]?.path !== path) throw new Error("This folder name can't be written to projects.yaml");
+  return `${lines.join("\n").trimStart()}\n`;
+}
+
+// Each project's lines, by name, indented by two spaces.
+export function projectBlocks(text) {
+  const blocks = new Map();
+  let inside = false;
+  let depth = null;
+  let block = null;
+  for (const line of text.split("\n")) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      inside = /^projects:\s*(#.*)?$/.test(line);
+      continue;
+    }
+    if (!inside) continue;
+    depth ??= indent;
+    if (indent === depth) blocks.set(line.trim().split(":")[0], (block = []));
+    block?.push(`  ${line.slice(depth)}`);
+  }
+  return blocks;
+}
+
+export function addBlocks(text, blocks) {
+  let next = text;
+  for (const block of blocks.values()) next = insertProject(next, block);
+  const names = Object.keys(parseYamlMaps(next).projects ?? {});
+  if (![...blocks.keys()].every((n) => names.includes(n))) throw new Error("The synced projects can't be read");
   return next;
 }
 
@@ -200,9 +232,11 @@ export const approval = (task) => `Approved: "${task.note || task.title}". This 
 export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for: "${task.note}"` : ""}. This covers only what is quoted.`;
 
 // Where a task belongs, from its file and its terminal (undefined when gone).
-export function placeTask(task, terminal) {
+// `elsewhere`: the name of the other computer the task runs on.
+export function placeTask(task, terminal, elsewhere) {
   const live = terminal?.state === "live";
   if (task.state === "done") return { page: "done", label: "Completed" };
+  if (elsewhere) return { page: task.state === "approval" ? "approval" : "running", label: `On ${elsewhere}` };
   if (live && terminal.status === "error") return { page: "approval", label: "Agent error" };
   if (live && terminal.status === "blocked") return { page: "approval", label: "Waiting for you" };
   // The agent works again after an answer, whether or not it updated the file.
@@ -214,7 +248,7 @@ export function placeTask(task, terminal) {
 export const checkpointFile = (file) => file.replace(/\.json$/, ".md");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, resumed = false }) {
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, resumed = false, elsewhere }) {
   const checkpoint = checkpointFile(file);
   const perWorker = checkpoint.replace(/\.md$/, ".<worker>.md");
   const role = (label, choice, fallback) => [
@@ -225,6 +259,7 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     ...(resumed ? [
       "You take over a task that another agent did not finish.",
       `First read the checkpoint file and any worker checkpoints (${perWorker}). They can be out of date or missing: compare them with git status, the diff, and the tests. Continue in the same worktrees, and do not repeat finished work.`,
+      ...(elsewhere ? [`The task ran on another computer, ${elsewhere}. Its worktrees are not here: fetch the branch named in the checkpoint and make a new worktree. If the remote does not have that branch, stop and ask the user to push it there.`] : []),
       "Approvals given to the previous agent do not carry over. Ask again before a push or pull request.",
       "",
     ] : []),

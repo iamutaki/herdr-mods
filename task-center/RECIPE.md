@@ -26,6 +26,8 @@ A small floating window, styled like a settings app, for starting coding tasks a
 - Approve sends the agent a message quoting the request that was shown; Reply sends typed text. Both use `hc send` and set the file state to `running`. When the agent shows a prompt of its own, only Open is offered.
 - Needs Approval has a badge that pulses, and Running a spinner that turns only while an agent works. Both also show in the sidebar button. Use the native `loop` and `spin`, never a timer.
 - Choosing a project fills in its `defaults`, then the general ones. When the choices differ, Save as Project Default writes them to the file that defines the project.
+- Sync is off by default. `sync.js` pushes tasks, checkpoints, and private projects to a private GitHub repository, checked with `gh` before every push. Its Git folder is in `~/.local/state/task-center/`, outside the coordinator folder.
+- A task records its `machine`. Never look up the terminal of a task from another computer: the same address can be another agent here. Such a task offers only Resume…, which moves it.
 - Resume… is offered unless the agent is working. It asks for agent, model, and effort, ends the old terminal, and starts a new coordinator told to read the checkpoint `tasks/<id>.md`. It refuses while the old agent runs in a terminal Task Center did not start.
 - Open shows the task's terminal and closes the window. Mark Done appears on tasks that need approval or have stopped.
 - Dragging the sidebar moves the window. The red dot closes it.

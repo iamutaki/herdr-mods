@@ -10,10 +10,14 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, writeTextFile } from "herdr";
+import { checking, closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskTitle, timeLabel, validModel } from "./core.js";
+import { repoName, sync } from "./sync.js";
 
 const FOLDER = "task-center.folder";
+const SYNC = "task-center.sync"; // { folder, repo } while sync is on
+const SYNC_STATUS = "task-center.sync-status"; // { at, error }
+const MACHINE = "task-center.machine"; // { id, name } of this computer
 const TASK_SIZE = "task-center.task-size";
 const icon = (name) => svg(`mods/task-center/${name}.svg`);
 // Herdr's own icons.
@@ -50,6 +54,7 @@ export default class TaskCenter extends View {
     if (this.isButton) {
       this.watchFolderChoice(cx);
       cx.timer.every(3000, (cx) => this.watchFolderChoice(cx));
+      this.keepSynced(cx);
       return;
     }
     // Opened as a window while a panel is docked: show the panel instead.
@@ -83,7 +88,12 @@ export default class TaskCenter extends View {
     this.reply = InputState.new({ placeholder: "Reply to the agent" });
     this.reply.on("change", (_e, cx) => cx.notify());
     this.reply.on("submit", (_e, cx) => this.sendReply(cx));
+    this.syncRepo = InputState.new({ placeholder: "owner/repository" });
+    this.syncRepo.on("change", (_e, cx) => cx.notify());
+    this.syncRepo.on("submit", (_e, cx) => this.turnSyncOn(cx));
+    this.settingSync = false; // the sync form shows
     this.attempt(cx, () => this.load(cx));
+    this.keepSynced(cx);
   }
 
   // The button follows the folder chosen in the window.
@@ -176,8 +186,139 @@ export default class TaskCenter extends View {
         if (this.folder !== folder) return;
         await this.loadTasks();
         cx.notify();
+        this.syncSoon(cx);
       }
     });
+  }
+
+  // Sync
+
+  syncOn() {
+    const s = shared(SYNC);
+    return s && s.folder === this.folder ? s : null;
+  }
+
+  // The other computer a task runs on, or undefined.
+  elsewhere(task) {
+    return task.machine && task.machine.id !== shared(MACHINE)?.id ? task.machine.name || "another computer" : undefined;
+  }
+
+  // Fetches every two minutes while the window is visible.
+  keepSynced(cx) {
+    const pull = () => {
+      const last = Date.parse(shared(SYNC_STATUS)?.at ?? "") || 0;
+      if (this.syncOn() && Date.now() - last > 110000) cx.spawn(() => this.syncNow());
+    };
+    cx.timer.every(30000, () => { if (window()?.visible) pull(); });
+    pull();
+  }
+
+  // Sends changes, a few seconds later so that several go together.
+  syncSoon(cx) {
+    if (!this.syncOn() || this.syncPlanned) return;
+    this.syncPlanned = true;
+    cx.spawn(async (cx) => {
+      await cx.sleep(4000);
+      this.syncPlanned = false;
+      await this.syncNow({ onlyIfChanged: true });
+    });
+  }
+
+  async checkPrivate(repo) {
+    const r = await exec("gh", ["repo", "view", repo, "--json", "visibility", "--jq", ".visibility"]);
+    if (r.code) throw new Error(`GitHub CLI can't open ${repo}: ${r.stderr.trim().split("\n").at(-1)}`);
+    if (r.stdout.trim() !== "PRIVATE") throw new Error(`${repo} is not private. Nothing was sent.`);
+  }
+
+  async runSync(repo, options) {
+    const { folder } = this;
+    for (const name of ["tasks/", "projects.local.yaml"]) await this.requireIgnored(name);
+    const slug = (text) => text.replace(/[^\w-]+/g, "-");
+    return sync({ exec, read: readTextFile, write: writeTextFile }, {
+      folder,
+      dir: `${home()}/.local/state/task-center/${slug(folder)}--${slug(repo)}`,
+      url: `https://github.com/${repo}.git`,
+      me: shared(MACHINE),
+      checkPrivate: () => this.checkPrivate(repo),
+      ...options,
+    });
+  }
+
+  // Resolves to true when synced. Problems show under Projects.
+  async syncNow(options = {}) {
+    const s = this.syncOn();
+    // `herdr-app check` runs this code too.
+    if (!s || checking()) return false;
+    const before = shared(SYNC_STATUS);
+    try {
+      const done = await this.runSync(s.repo, options);
+      if (done && (!options.onlyIfChanged || before?.error)) setShared(SYNC_STATUS, { at: new Date().toISOString(), error: null });
+      return done;
+    } catch (e) {
+      setShared(SYNC_STATUS, { at: new Date().toISOString(), error: String(e?.message ?? e) });
+      return false;
+    }
+  }
+
+  turnSyncOn(cx) {
+    const repo = repoName(this.syncRepo.value());
+    if (!repo || this.syncing) return;
+    this.syncing = true;
+    this.attempt(cx, async () => {
+      try {
+        await this.checkPrivate(repo);
+        if (!shared(MACHINE)) {
+          const name = (await exec("hostname", ["-s"])).stdout.trim() || "Computer";
+          setShared(MACHINE, { id: Math.random().toString(36).slice(2, 12), name });
+        }
+        await this.runSync(repo);
+        setShared(SYNC_STATUS, { at: new Date().toISOString(), error: null });
+        setShared(SYNC, { folder: this.folder, repo });
+        this.settingSync = false;
+        await this.loadRegistry();
+      } finally {
+        this.syncing = false;
+      }
+    });
+  }
+
+  syncByHand(cx) {
+    if (this.syncing) return;
+    this.syncing = true;
+    this.attempt(cx, async () => {
+      try {
+        await this.syncNow();
+        await this.loadRegistry();
+      } finally {
+        this.syncing = false;
+      }
+    });
+  }
+
+  syncCard(t) {
+    const s = this.syncOn();
+    if (s) {
+      const { at, error } = shared(SYNC_STATUS) ?? {};
+      return this.card(t, [
+        this.item(t, icon("sync"), "Sync", s.repo, [
+          this.button(t, "tc-sync-off", "Turn Off", (_e, cx) => { setShared(SYNC, null); cx.notify(); }),
+          this.button(t, "tc-sync-now", this.syncing ? "Syncing…" : "Sync Now", (_e, cx) => this.syncByHand(cx), { enabled: !this.syncing }),
+        ]),
+        div().px(12).py(8).text_size(11.5).text_color(error ? t.blocked : t.muted).child(error || `Last synced ${timeLabel(at)}`),
+      ]);
+    }
+    if (!this.settingSync) {
+      return this.card(t, [this.item(t, icon("sync"), "Sync", "Off. Tasks stay on this computer.", [
+        this.button(t, "tc-sync-set", "Set Up…", (_e, cx) => { this.settingSync = true; this.syncRepo.focus(); cx.notify(); }),
+      ])]);
+    }
+    return this.card(t, [v_flex().px(12).py(10).gap(8)
+      .child(div().text_size(13).child("Sync with a private GitHub repository"))
+      .child(Input.new(this.syncRepo).w_full().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
+      .child(div().text_size(11.5).line_height("16px").text_color(t.muted).child("Create an empty private repository first. Tasks, checkpoints, and private projects are then pushed to it automatically, until you turn sync off."))
+      .child(h_flex().gap(6).justify_end()
+        .child(this.button(t, "tc-sync-cancel", "Cancel", (_e, cx) => { this.settingSync = false; this.error = null; cx.notify(); }))
+        .child(this.button(t, "tc-sync-on", this.syncing ? "Turning On…" : "Turn On", (_e, cx) => this.turnSyncOn(cx), { primary: true, enabled: Boolean(repoName(this.syncRepo.value())) && !this.syncing })))]);
   }
 
   limit(project = this.project) {
@@ -263,7 +404,8 @@ export default class TaskCenter extends View {
   // Tasks
 
   terminal(task) {
-    return task.terminal ? terminals().find((t) => t.address === task.terminal) : undefined;
+    // Another computer's terminal address can match one here.
+    return task.terminal && !this.elsewhere(task) ? terminals().find((t) => t.address === task.terminal) : undefined;
   }
 
   // Changes fields of a task file, keeping what the agent wrote meanwhile.
@@ -307,13 +449,13 @@ export default class TaskCenter extends View {
   }
 
   // Opens a tab with the coordinator and records its terminal in the task file.
-  async launchCoordinator({ title, project, task, workers, roles, file }, resumed, cx) {
+  async launchCoordinator({ title, project, task, workers, roles, file, elsewhere }, resumed, cx) {
     const before = new Set(terminals().map((t) => t.address));
     const name = `${project}: ${title}`;
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, project, workers, file, resumed, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
+      ...launch(roles.coordinator, message({ ...roles, task, project, workers, file, resumed, elsewhere, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
     });
     this.page = "running";
     await this.loadTasks();
@@ -353,11 +495,21 @@ export default class TaskCenter extends View {
           const r = await hc(["kill", task.terminal]);
           if (r.code) throw new Error(`The old agent could not be stopped: ${(r.stderr || r.stdout).trim()}`);
         }
+        const elsewhere = this.elsewhere(task);
+        if (elsewhere && this.syncOn()) {
+          // Start from the newest checkpoint.
+          if (!(await this.syncNow())) throw new Error("The task could not be synced. Try again.");
+          await this.loadRegistry();
+          await this.loadTasks();
+          task = this.tasks.find((x) => x.id === task.id) ?? task;
+          if (task.state === "done") throw new Error("The task was finished on the other computer.");
+        }
+        if (!this.registry.projects[task.project]) throw new Error(`Add the project "${task.project}" on this computer first.`);
         const defaults = projectDefaults(this.registry, task.project).roles;
         const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...defaults, ...task.roles, coordinator } };
-        await this.update(task.file, { ...fields, state: "running", note: `Resumed with ${AGENTS[coordinator.agent].label}`, options: [], terminal: null });
+        await this.update(task.file, { ...fields, state: "running", note: `Resumed with ${AGENTS[coordinator.agent].label}`, options: [], terminal: null, ...(elsewhere ? { machine: shared(MACHINE), moved: new Date().toISOString() } : {}) });
         this.resuming = null;
-        await this.launchCoordinator({ ...task, ...fields }, true, cx);
+        await this.launchCoordinator({ ...task, ...fields, elsewhere }, true, cx);
       } finally {
         this.starting = false;
       }
@@ -636,6 +788,7 @@ export default class TaskCenter extends View {
       .children(this.panel(t, "resume"))
       .child(div().px(12).text_size(11.5).text_color(t.muted).child(foreign
         ? "This agent was not started from Task Center. Close its terminal first."
+        : this.elsewhere(task) ? `Stop its agent on ${this.elsewhere(task)} first, and push its branch there: sync does not send code.`
         : `Continues from the last checkpoint.${live ? " The current agent and its workers are stopped first." : ""}`))
       .child(h_flex().px(8).gap(6).justify_end()
         .children(fallback ? [this.button(t, `tc-fallback-${task.id}`, "Use Fallback", (_e, cx) => { this.roles.resume = { ...fallback }; this.open = null; cx.notify(); })] : [])
@@ -645,6 +798,7 @@ export default class TaskCenter extends View {
   // A task with everything it says, and what can be done about it.
   taskCard(t, { task, page, label, live, stopped, canReply }) {
     const waiting = page === "approval";
+    const elsewhere = this.elsewhere(task);
     const color = waiting || stopped ? t.blocked : label === "Working" ? t.working : t.idle;
     const canResume = !task.broken && label !== "Working" && Boolean(this.registry);
     const replying = canReply && this.replyTo === task.id;
@@ -658,9 +812,9 @@ export default class TaskCenter extends View {
           .child(label === "Working" ? this.spinner(color)
             : div().size(7).flex_none().rounded(4).bg(color).when(waiting, (el) => el.loop("opacity", { from: 0.3, to: 1, period: 1400 })))
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title))
-          .child(div().flex_none().text_size(11.5).text_color(t.muted).child([task.project, waiting ? "" : label].filter(Boolean).join(" · "))))
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child([task.project, waiting && !elsewhere ? "" : label].filter(Boolean).join(" · "))))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
-        .when(waiting && !live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Its terminal is closed. Resume it to continue.")))
+        .when(waiting && !live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
         .when(waiting && live && !canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)
           .child(label === "Agent error" ? "The agent reported an error. Open it, or resume with another agent." : "The agent shows a prompt. Answer it in its terminal."))),
       ...(choosing ? [v_flex().p(5).gap(1).children(task.options.map((option, i) =>
@@ -671,7 +825,7 @@ export default class TaskCenter extends View {
             .when(choice === option, (el) => el.child(div().size(7).rounded(4).bg(t.accent))))
           .child(div().flex_1().min_w(0).child(option))))] : []),
       h_flex().px(8).py(7).gap(6).items_center().flex_wrap()
-        .children(task.broken || !(waiting || stopped) ? [] : [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))])
+        .children(task.broken || elsewhere || !(waiting || stopped) ? [] : [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))])
         .child(div().flex_1())
         .children(live ? [this.button(t, `tc-open-${task.id}`, "Open", () => this.openTerminal(task), { primary: waiting && !canReply })] : [])
         .children(canResume ? [this.button(t, `tc-resume-${task.id}`, "Resume…", (_e, cx) => this.toggleResume(task, cx), { primary: Boolean(stopped) })] : [])
@@ -720,6 +874,7 @@ export default class TaskCenter extends View {
         h_flex().flex_none().justify_end().child(this.button(t, "tc-add", "Add Project…", (_e, cx) => this.pickProject(cx), { primary: true })),
       ]),
       this.card(t, [folder]),
+      this.syncCard(t),
     ];
   }
 
@@ -809,7 +964,7 @@ export default class TaskCenter extends View {
     const t = theme();
     const placed = this.tasks.map((task) => {
       const terminal = this.terminal(task);
-      return { task, live: terminal?.state === "live", ...placeTask(task, terminal) };
+      return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task)) };
     });
     if (this.isButton) return this.buttonView(t, placed);
     const body = this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
