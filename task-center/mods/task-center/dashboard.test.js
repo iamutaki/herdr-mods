@@ -178,7 +178,7 @@ test("Resume sends Codex the original task and checkpoint with either model choi
     const tab = G.runs.find(([name]) => name === "tab.new")[1];
     assert.deepEqual(tab.argv, model ? ["codex", "--no-daemon", "--model", model] : ["codex", "--no-daemon"]);
     assert.match(tab.task, /First read the checkpoint file/);
-    assert.ok(tab.task.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a.md`));
+    assert.ok(tab.task.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a/checkpoint.md`));
     assert.match(tab.task, /Task:\nFix the title$/);
     const saved = JSON.parse(readFileSync(`${G.home}/coord/tasks/1-a.json`));
     assert.deepEqual(saved.roles.coordinator, { agent: "codex", model, effort: "" });
@@ -867,8 +867,9 @@ test("a task started with the shared control uses its agent, model, and effort",
   assert.ok(byId(v, "tc-start").a.on_click);
   await click(v, "tc-start");
   assert.equal(v.error, null);
-  const files = readdirSync(`${G.home}/coord/tasks`);
+  const [folder, ...files] = readdirSync(`${G.home}/coord/tasks`).sort();
   assert.equal(files.length, 1);
+  assert.equal(files[0], `${folder}.json`);
   const r = JSON.parse(readFileSync(`${G.home}/coord/tasks/${files[0]}`));
   for (const role of ["coordinator", "developer", "tester", "reviewer"]) assert.deepEqual(r.roles[role], { agent: "hermes", model: "opus", effort: "high" });
   const argv = G.runs.find(([n]) => n === "tab.new")[1].argv;
