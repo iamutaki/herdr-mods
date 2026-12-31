@@ -44,7 +44,7 @@ Without the panel, the button opens Task Center as a window.
 
 ## Default agents for a project
 
-Choose a project in **New Task** and its agents, models, and efforts are filled in. To change them for good, pick others and press **Save as Project Default**. They are saved with the project, in `projects.yaml` or, for a private project, `projects.local.yaml`:
+Choose a project in **New Task** and its agents, models, and efforts are filled in. To set them for a project, press **Agents…** next to it under **Projects**, or pick others in **New Task** and press **Save as Project Default**. They are saved with the project, in `projects.yaml` or, for a private project, `projects.local.yaml`:
 
 ```yaml
 projects:

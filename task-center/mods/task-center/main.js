@@ -87,6 +87,7 @@ export default class TaskCenter extends View {
     this.filter.on("change", (_e, cx) => cx.notify());
     this.filter.on("submit", (_e, cx) => this.pickFirst(cx));
     this.draft = null; // the project being added
+    this.editing = null; // the project whose default agents are edited: { name, roles }, roles being the New Task ones to put back
     this.choice = {}; // task id -> the option selected
     this.replyTo = null; // the id of the task being answered
     this.resuming = null; // the id of the task being resumed; its choice is this.roles.resume
@@ -522,19 +523,40 @@ export default class TaskCenter extends View {
   }
 
   // Remembers the chosen agents for this project, in the file that defines it.
-  saveProjectDefaults(cx) {
-    const { project, roles } = this;
+  saveProjectDefaults(project, cx) {
+    const { roles } = this;
     this.attempt(cx, async () => {
       const isPrivate = this.privates.includes(project);
       const file = `${this.folder}/${isPrivate ? "projects.local.yaml" : "projects.yaml"}`;
       if (isPrivate) await this.requireIgnored("projects.local.yaml");
       const text = await readTextFile(file);
       await writeTextFile(file, saveDefaults(text ?? "", project, roles), text);
+      this.stopEditing();
       await this.loadRegistry();
+      // New Task shows this project's agents.
+      if (this.project === project) this.roles = projectDefaults(this.registry, project).roles;
     });
   }
 
+  // The default agents of a project, edited in its row. `roles` holds them meanwhile.
+  editDefaults(name, cx) {
+    const same = this.editing?.name === name;
+    this.stopEditing();
+    if (!same) {
+      this.editing = { name, roles: this.roles };
+      this.roles = projectDefaults(this.registry, name).roles;
+    }
+    cx.notify();
+  }
+
+  stopEditing() {
+    if (this.editing) this.roles = this.editing.roles;
+    this.editing = null;
+    this.open = null;
+  }
+
   show(page, cx) {
+    this.stopEditing();
     this.page = page;
     this.open = null;
     this.draft = null;
@@ -948,22 +970,24 @@ export default class TaskCenter extends View {
 
   // Pages
 
+  // Agent, model, and effort of one role.
+  roleRow(t, [key, label, glyph]) {
+    const { agent, model, effort } = this.roles[key];
+    const { efforts, label: name } = AGENTS[agent];
+    const fields = [
+      this.field(t, `${key}.agent`, this.installed.includes(agent) ? name : `${name} (not installed)`, true, this.agentIcon(agent)),
+      this.field(t, `${key}.model`, model || "Default"),
+      this.field(t, `${key}.effort`, efforts ? effort || "Default" : "–", Boolean(efforts)),
+    ];
+    if (!this.compact()) return this.row(t, key, label, fields.map((el, i) => el.w([130, 136, 82][i])), glyph());
+    // Too narrow for one line: the choices go under the label.
+    return v_flex().flex_none().pb(5)
+      .child(h_flex().h(30).pl(12).gap(9).items_center().text_size(13).child(glyph().size(14).flex_none().text_color(t.muted)).child(label))
+      .child(h_flex().pl(28).pr(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
+      .children(this.panel(t, key));
+  }
+
   newPage(t) {
-    const role = ([key, label, glyph]) => {
-      const { agent, model, effort } = this.roles[key];
-      const { efforts, label: name } = AGENTS[agent];
-      const fields = [
-        this.field(t, `${key}.agent`, this.installed.includes(agent) ? name : `${name} (not installed)`, true, this.agentIcon(agent)),
-        this.field(t, `${key}.model`, model || "Default"),
-        this.field(t, `${key}.effort`, efforts ? effort || "Default" : "–", Boolean(efforts)),
-      ];
-      if (!this.compact()) return this.row(t, key, label, fields.map((el, i) => el.w([130, 136, 82][i])), glyph());
-      // Too narrow for one line: the choices go under the label.
-      return v_flex().flex_none().pb(5)
-        .child(h_flex().h(30).pl(12).gap(9).items_center().text_size(13).child(glyph().size(14).flex_none().text_color(t.muted)).child(label))
-        .child(h_flex().pl(28).pr(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
-        .children(this.panel(t, key));
-    };
     return [
       this.card(t, [v_flex()
         .child(Textarea.new(this.task).w_full().h(this.taskHeight()).px(12).py(9).text_size(13))
@@ -972,9 +996,9 @@ export default class TaskCenter extends View {
         this.row(t, "project", "Project", [this.field(t, "project", this.project ?? "Add a project first", Boolean(this.project))], chrome("folder")),
         this.row(t, "workers", "Max workers", [this.field(t, "workers", String(this.workers))], chrome("layers")),
       ]),
-      this.card(t, ROLES.map(role)),
+      this.card(t, ROLES.map((role) => this.roleRow(t, role))),
       h_flex().flex_none().gap(8).justify_end()
-        .children(this.project && !sameRoles(this.roles, projectDefaults(this.registry, this.project).roles) ? [this.button(t, "tc-default", "Save as Project Default", (_e, cx) => this.saveProjectDefaults(cx))] : [])
+        .children(this.project && !sameRoles(this.roles, projectDefaults(this.registry, this.project).roles) ? [this.button(t, "tc-default", "Save as Project Default", (_e, cx) => this.saveProjectDefaults(this.project, cx))] : [])
         .child(this.button(t, "tc-start", "Start", (_e, cx) => this.start(cx), { primary: true, enabled: this.ready() && !this.starting })),
     ];
   }
@@ -1089,9 +1113,17 @@ export default class TaskCenter extends View {
     const projects = Object.entries(this.registry.projects);
     const max = (p) => p.max_parallel_workers ?? this.registry.defaults.max_parallel_workers ?? 1;
     return [
-      ...(projects.length ? [this.card(t, projects.map(([name, p]) => this.item(t, this.privates.includes(name) ? icon("lock") : chrome("folder"), name, p.path ?? "", [
-        div().flex_none().text_size(11.5).text_color(t.muted).child(`${this.privates.includes(name) ? "Private · " : ""}${max(p)} workers max`),
-      ])))] : []),
+      ...(projects.length ? [this.card(t, projects.flatMap(([name, p]) => [
+        this.item(t, this.privates.includes(name) ? icon("lock") : chrome("folder"), name, p.path ?? "", [
+          ...(this.compact() ? [] : [div().flex_none().text_size(11.5).text_color(t.muted).child(`${this.privates.includes(name) ? "Private · " : ""}${max(p)} workers max`)]),
+          this.button(t, `tc-agents-${name}`, "Agents…", (_e, cx) => this.editDefaults(name, cx)),
+        ]),
+        ...(this.editing?.name === name ? [...ROLES.map((role) => this.roleRow(t, role)),
+          h_flex().px(12).py(7).gap(6).items_center()
+            .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child("New tasks start with these."))
+            .child(this.button(t, "tc-agents-cancel", "Cancel", (_e, cx) => { this.stopEditing(); cx.notify(); }))
+            .child(this.button(t, "tc-agents-save", "Save", (_e, cx) => this.saveProjectDefaults(name, cx), { primary: true, enabled: !sameRoles(this.roles, projectDefaults(this.registry, name).roles) }))] : []),
+      ]))] : []),
       ...(this.unplaced.size ? [this.card(t, [...this.unplaced.keys()].map((name) => this.item(t, icon("lock"), name, "No folder on this computer", [
         this.button(t, `tc-place-${name}`, "Choose Folder…", (_e, cx) => this.placeProject(name, cx)),
       ])))] : []),
