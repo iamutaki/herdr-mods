@@ -86,7 +86,7 @@ export function addProject(text, { name, path, multi }) {
 export function removeProject(text, name) {
   const before = parseYamlMaps(text);
   if (!before.projects?.[name]) return text;
-  const lines = text.trimEnd().split("\n");
+  const lines = text.split("\n");
   const indent = (l) => l.length - l.trimStart().length;
   const root = lines.findIndex((l) => /^projects:\s*(#.*)?$/.test(l));
   const childIndent = indent(lines.slice(root + 1).find((l) => l.trim() && !l.trim().startsWith("#")));
@@ -101,7 +101,7 @@ export function removeProject(text, name) {
     return end;
   };
   lines.splice(at, blockEnd(at) - at);
-  const next = `${lines.join("\n")}\n`;
+  const next = lines.join("\n");
   const after = parseYamlMaps(next);
   const kept = Object.fromEntries(Object.entries(before.projects).filter(([n]) => n !== name));
   if (after.projects?.[name] || JSON.stringify(after.projects ?? {}) !== JSON.stringify(kept)) throw new Error(`Project "${name}" can't be removed from this file`);
@@ -112,34 +112,55 @@ export function removeProject(text, name) {
 // file's `projects` map, so its `removed` map never leaves this computer.
 export function addRemoved(text, name) {
   if (parseYamlMaps(text).removed?.[name]) return text;
-  const next = insertProject(text, [`  ${name}:`], "removed");
+  const eol = text.includes("\r\n") ? "\r" : "";
+  const lines = text.split("\n");
+  const trailing = lines.at(-1) === "";
+  if (trailing) lines.pop();
+  const entry = [`  ${name}:${eol}`];
+  const start = lines.findIndex((l) => /^removed:\s*(#.*)?$/.test(l));
+  if (start < 0) {
+    if (lines.length) {
+      if (eol && !lines.at(-1).endsWith("\r")) lines[lines.length - 1] += "\r";
+      lines.push(eol);
+    }
+    lines.push(`removed:${eol}`, ...entry);
+  } else {
+    let end = start + 1;
+    while (end < lines.length && !/^[^\s#]/.test(lines[end])) end++;
+    while (end > start + 1 && !lines[end - 1].trim()) end--;
+    if (end > start + 1) entry.unshift(eol);
+    if (end < lines.length) entry.push(eol);
+    lines.splice(end, 0, ...entry);
+  }
+  if (trailing || !text) lines.push("");
+  let next = lines.join("\n");
+  if (!trailing && text && eol) next = next.replace(/\r$/, "");
   if (!parseYamlMaps(next).removed?.[name]) throw new Error(`Project "${name}" can't be marked as removed in projects.local.yaml`);
   return next;
 }
 
 export function removeRemoved(text, name) {
   if (!parseYamlMaps(text).removed?.[name]) return text;
-  const lines = text.trimEnd().split("\n");
+  const lines = text.split("\n");
   const start = lines.findIndex((l) => /^removed:\s*(#.*)?$/.test(l));
   let at = -1;
   for (let i = start + 1; i < lines.length; i++) {
     if (!lines[i].trim() || lines[i].trim().startsWith("#")) continue;
     if (!lines[i].startsWith(" ")) break;
-    if (lines[i].trim() === `${name}:`) { at = i; break; }
+    if (lines[i].trim().replace(/(^|\s)#.*$/, "").trim() === `${name}:`) { at = i; break; }
   }
   if (at < 0) return text;
   lines.splice(at, 1);
-  const next = `${lines.join("\n")}\n`;
+  const next = lines.join("\n");
   if (parseYamlMaps(next).removed?.[name]) throw new Error(`The removed marker of "${name}" can't be cleared from projects.local.yaml`);
   return next;
 }
 
-function insertProject(text, block, section = "projects") {
+function insertProject(text, block) {
   const entry = [...block];
   const lines = text.trimEnd().split("\n");
-  const head = new RegExp(`^${section}:\\s*(#.*)?$`);
-  let start = lines.findIndex((l) => head.test(l));
-  if (start < 0) start = lines.push("", `${section}:`) - 1;
+  let start = lines.findIndex((l) => /^projects:\s*(#.*)?$/.test(l));
+  if (start < 0) start = lines.push("", "projects:") - 1;
   let end = start + 1;
   while (end < lines.length && !/^[^\s#]/.test(lines[end])) end++;
   while (end > start + 1 && !lines[end - 1].trim()) end--;

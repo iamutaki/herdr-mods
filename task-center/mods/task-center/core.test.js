@@ -190,6 +190,30 @@ test("marks and clears removed projects in the local file", () => {
   assert.equal(removeRemoved("removed:\n  gone:\n", "gone"), "removed:\n");
 });
 
+test("removing and marking leave unrelated bytes exactly as they were", () => {
+  const sibling = "  keep:  \n    path: /k  \n";
+  const text = "\n# lead\nprojects:\n  gone:\n    path: /g\n" + sibling + "\nother:\n  k: v\n\n";
+  assert.equal(removeProject(text, "gone"), "\n# lead\nprojects:\n" + sibling + "\nother:\n  k: v\n\n");
+  assert.equal(removeProject("projects:\n  gone:\n    path: /g\n  keep:\n    path: /k", "gone"), "projects:\n  keep:\n    path: /k");
+  const crlf = "\r\nprojects:\r\n  gone:\r\n    path: /g\r\n  keep:\r\n    path: /k  \r\n";
+  assert.equal(removeProject(crlf, "gone"), "\r\nprojects:\r\n  keep:\r\n    path: /k  \r\n");
+
+  // Adding a marker keeps trailing spaces, CRLF, and whether the file ends in a newline.
+  const local = "projects:\n  keep:  \n    path: /k\n";
+  assert.equal(addRemoved(local, "gone"), "projects:\n  keep:  \n    path: /k\n\nremoved:\n  gone:\n");
+  const localCrlf = "projects:\r\n  keep:  \r\n    path: /k\r\n";
+  assert.equal(addRemoved(localCrlf, "gone"), "projects:\r\n  keep:  \r\n    path: /k\r\n\r\nremoved:\r\n  gone:\r\n");
+  const noNewline = "projects:\r\n  keep:  \r\n    path: /k";
+  assert.equal(addRemoved(noNewline, "gone"), "projects:\r\n  keep:  \r\n    path: /k\r\n\r\nremoved:\r\n  gone:");
+  assert.equal(addRemoved("projects:\n  keep:  \n    path: /k", "gone"), "projects:\n  keep:  \n    path: /k\n\nremoved:\n  gone:");
+
+  // Clearing a marker with an inline comment keeps the rest, including its sibling's spaces.
+  const marked = "projects:\n  keep:  \n    path: /k\n\nremoved:\n  gone: # re-added\n  other:  \n\n";
+  assert.equal(removeRemoved(marked, "gone"), "projects:\n  keep:  \n    path: /k\n\nremoved:\n  other:  \n\n");
+  assert.equal(removeRemoved("removed:\r\n  gone: # x\r\n  keep:  \r\n", "gone"), "removed:\r\n  keep:  \r\n");
+  assert.equal(removeRemoved("removed:\n  gone:\n  keep:", "gone"), "removed:\n  keep:");
+});
+
 test("saves project defaults and keeps the rest of the file", () => {
   const { roles } = projectDefaults(parseYamlMaps(example), "website");
   const mine = {
