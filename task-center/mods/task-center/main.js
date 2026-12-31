@@ -99,6 +99,7 @@ export default class TaskCenter extends View {
     this.page = "dashboard";
     this.registry = null;
     this.unplaced = new Map(); // synced projects without a folder here
+    this.synced = new Map(); // the synced list in tasks/projects.yaml, as of the last load
     this.installed = [];
     this.models = {}; // agent -> string[], or "loading"
     this.roles = {};
@@ -225,6 +226,7 @@ export default class TaskCenter extends View {
     // removed here stays out, even when sync brings its entry back.
     const removed = new Set(Object.keys(local.removed ?? {}));
     const synced = this.syncOn() ? projectBlocks((await readTextFile(`${this.tasksDir()}/projects.yaml`)) ?? "") : new Map();
+    this.synced = synced;
     this.unplaced = new Map([...synced].filter(([name]) => !registry.projects[name] && !removed.has(name)));
     if (!Object.keys(this.roles).length) this.roles = projectDefaults(registry, null).roles;
     if (!registry.projects[this.project]) this.setProject(Object.keys(registry.projects)[0] ?? null);
@@ -672,7 +674,7 @@ export default class TaskCenter extends View {
   // Sync can only bring back a project with an entry of its own here, or one
   // it already listed in tasks/projects.yaml.
   removeRemembered(name) {
-    return this.localProjects.includes(name) || this.unplaced.has(name);
+    return this.localProjects.includes(name) || this.synced.has(name);
   }
 
   removeProject(name, cx) {
@@ -681,13 +683,15 @@ export default class TaskCenter extends View {
       const localFile = `${this.folder}/projects.local.yaml`;
       const sharedText = await readTextFile(sharedFile);
       const localText = await readTextFile(localFile);
-      if (parseYamlMaps(sharedText ?? "").projects?.[name]) await writeTextFile(sharedFile, removeProject(sharedText ?? "", name), sharedText);
+      const inShared = Boolean(parseYamlMaps(sharedText ?? "").projects?.[name]);
       const inLocal = Boolean(parseYamlMaps(localText ?? "").projects?.[name]);
-      if (inLocal || this.removeRemembered(name)) {
-        await this.requireIgnored("projects.local.yaml");
-        const kept = inLocal ? removeProject(localText ?? "", name) : localText ?? "";
-        await writeTextFile(localFile, addRemoved(kept, name), localText);
-      }
+      const remembered = inLocal || this.removeRemembered(name);
+      // Both files are computed, and the ignore guard checked, before either is written.
+      const sharedNext = inShared ? removeProject(sharedText ?? "", name) : sharedText;
+      const localNext = remembered ? addRemoved(inLocal ? removeProject(localText ?? "", name) : localText ?? "", name) : localText;
+      if (remembered) await this.requireIgnored("projects.local.yaml");
+      if (sharedNext !== sharedText) await writeTextFile(sharedFile, sharedNext, sharedText);
+      if (localNext !== localText) await writeTextFile(localFile, localNext, localText);
       this.removing = null;
       await this.loadRegistry();
     });
@@ -763,15 +767,19 @@ export default class TaskCenter extends View {
     const { root, name, type, visibility } = this.draft;
     this.attempt(cx, async () => {
       const isPrivate = visibility === "private";
-      const yaml = isPrivate ? "projects.local.yaml" : "projects.yaml";
-      if (isPrivate) await this.requireIgnored(yaml);
-      const text = await readTextFile(`${this.folder}/${yaml}`);
-      await writeTextFile(`${this.folder}/${yaml}`, addProject(text ?? "", { name, path: tilde(root), multi: type === "multi" }), text);
-      // A project added again is no longer remembered as removed.
+      const sharedFile = `${this.folder}/projects.yaml`;
       const localFile = `${this.folder}/projects.local.yaml`;
+      const sharedText = await readTextFile(sharedFile);
       const localText = await readTextFile(localFile);
-      const kept = removeRemoved(localText ?? "", name);
-      if (localText !== null && kept !== localText) await writeTextFile(localFile, kept, localText);
+      const block = { name, path: tilde(root), multi: type === "multi" };
+      // Both changes are computed first: a private add and its marker clear are
+      // one write, and a public add clears the marker only in a guarded write.
+      const sharedNext = isPrivate ? sharedText : addProject(sharedText ?? "", block);
+      const localNext = isPrivate ? removeRemoved(addProject(localText ?? "", block), name)
+        : localText === null ? null : removeRemoved(localText, name);
+      if (isPrivate || localNext !== localText) await this.requireIgnored("projects.local.yaml");
+      if (sharedNext !== sharedText) await writeTextFile(sharedFile, sharedNext, sharedText);
+      if (localNext !== localText) await writeTextFile(localFile, localNext, localText);
       this.draft = null;
       await this.loadRegistry();
     });
@@ -1388,9 +1396,11 @@ export default class TaskCenter extends View {
       .children(right);
   }
 
-  // A folder of the Settings page. Its buttons go under it when there is no room beside it.
-  folderRow(t, glyph, title, sub, buttons) {
-    if (!this.narrow()) return this.item(t, glyph, title, sub, buttons);
+  // A folder of the Settings page, or a project row of either Projects list.
+  // Its buttons go under the text when there is no room beside it; project
+  // rows pass `stack` so any compact panel keeps the name and subtext whole.
+  folderRow(t, glyph, title, sub, buttons, stack = this.narrow()) {
+    if (!stack) return this.item(t, glyph, title, sub, buttons);
     return v_flex().flex_none().px(12).py(8).gap(4)
       .child(div().text_size(13).line_height("17px").child(title))
       .child(div().text_size(11.5).line_height("15px").text_color(t.muted).child(sub))
@@ -1609,11 +1619,11 @@ export default class TaskCenter extends View {
     const confirm = (name) => (this.removing?.name === name ? [this.removeRow(t, name)] : []);
     return [
       ...(projects.length ? [this.card(t, projects.flatMap(([name, p]) => [
-        this.item(t, this.privates.includes(name) ? icon("lock") : chrome("folder"), name, p.path ?? "", [
+        this.folderRow(t, this.privates.includes(name) ? icon("lock") : chrome("folder"), name, p.path ?? "", [
           ...(this.compact() ? [] : [div().flex_none().text_size(11.5).text_color(t.muted).child(`${this.privates.includes(name) ? "Private · " : ""}${max(p)} workers max`)]),
           this.button(t, `tc-agents-${name}`, "Agents…", (_e, cx) => this.editDefaults(name, cx)),
           this.button(t, `tc-remove-${name}`, "Remove…", (_e, cx) => this.toggleRemove(name, cx)),
-        ]),
+        ], this.compact()),
         ...(this.editing?.name === name ? [...this.roleRows(t),
           h_flex().px(12).py(7).gap(6).items_center()
             .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child("New tasks start with these."))
@@ -1622,10 +1632,10 @@ export default class TaskCenter extends View {
         ...confirm(name),
       ]))] : []),
       ...(this.unplaced.size ? [this.card(t, [...this.unplaced.keys()].flatMap((name) => [
-        this.item(t, icon("lock"), name, "No folder on this computer", [
+        this.folderRow(t, icon("lock"), name, "No folder on this computer", [
           this.button(t, `tc-place-${name}`, "Choose Folder…", (_e, cx) => this.placeProject(name, cx)),
           this.button(t, `tc-remove-${name}`, "Remove…", (_e, cx) => this.toggleRemove(name, cx)),
-        ]),
+        ], this.compact()),
         ...confirm(name),
       ]))] : []),
       ...(this.draft ? this.draftForm(t) : [
@@ -1641,9 +1651,9 @@ export default class TaskCenter extends View {
       .child(div().text_size(12).line_height("17px").child(`Remove "${name}" from the list of projects? Only its entry goes: the folder and the task files stay.`))
       .when(unfinished > 0, (el) => el.child(div().text_size(11.5).text_color(t.muted).child(`${unfinished} unfinished task(s) still name it; they stay in the lists.`)))
       .when(this.removeRemembered(name), (el) => el.child(div().text_size(11.5).text_color(t.muted).child("It won't come back through sync on this computer.")))
-      .child(h_flex().gap(6).justify_end()
-        .child(this.button(t, "tc-remove-cancel", "Cancel", (_e, cx) => { this.removing = null; cx.notify(); }))
-        .child(this.button(t, `tc-remove-go-${name}`, "Remove", (_e, cx) => this.removeProject(name, cx), { primary: true })));
+      .child(h_flex().gap(6).justify_end().flex_wrap()
+        .child(this.button(t, "tc-confirm-cancel", "Cancel", (_e, cx) => { this.removing = null; cx.notify(); }))
+        .child(this.button(t, `tc-confirm-go-${name}`, "Remove", (_e, cx) => this.removeProject(name, cx), { primary: true })));
   }
 
   settingsPage(t) {
