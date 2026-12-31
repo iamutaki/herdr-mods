@@ -40,7 +40,23 @@ Without the panel, the button opens Task Center as a window.
 
 ## Images
 
-In **New Task**, paste an image, drop image files on the text, or press **Add Image…** (PNG, JPEG, GIF, or WebP, up to 10). They are copied beside the task file, so they stay with the task, and the coordinator is told to open them first. Sync does not send images. Pasting on Linux needs `wl-paste` or `xclip`.
+In **New Task**, paste an image, drop image files on the text, or press **Add Image…** (PNG, JPEG, GIF, or WebP, up to 10). They are copied into the task's folder, so they stay with the task, and the coordinator is told to open them first. Sync does not send images. Pasting on Linux needs `wl-paste` or `xclip`.
+
+## Task files and the archive
+
+```
+tasks/<id>.json               the task
+tasks/<id>/checkpoint.md      the coordinator's checkpoint
+tasks/<id>/<worker>.md        one checkpoint for each worker
+tasks/<id>/brief-<worker>.md  what each worker was asked
+tasks/<id>/image-1.png        images you added
+```
+
+Tasks from before tasks had folders keep their files, such as `tasks/<id>.md`, and are not moved into one.
+
+Once a day, when Task Center loads, tasks completed more than 30 days ago move to `tasks/archive/<YYYY-MM>/`, with all their files. The month is the one they finished in, in UTC. **Completed → Open the archive folder** shows them; they are no longer listed. A task stays where it is when it has no valid `finished` time, belongs to another computer, has a live terminal, has a link among its files, or something with its name is already in the archive. Nothing is overwritten or deleted. With sync on, this happens only after a successful sync. There is no setting.
+
+**Sync between computers: update Task Center on every computer before the first archive runs.** An older version keeps its flat copies and does not sync task folders.
 
 ## Add a project
 
@@ -63,7 +79,7 @@ Roles a project does not set use the general `defaults`.
 
 ## When an agent stops early
 
-Agents run out of context or usage, or crash. The coordinator is asked to keep a checkpoint next to the task file, `tasks/<id>.md`, so another agent can continue.
+Agents run out of context or usage, or crash. The coordinator is asked to keep a checkpoint in the task's folder, `tasks/<id>/checkpoint.md` (`tasks/<id>.md` for older tasks), so another agent can continue.
 
 Open the task and choose **Resume…**, then an agent, model, and effort. **Use Fallback** fills in the `fallback` of the coordinator role from `projects.yaml`. If the old agent is still open, it and its workers are stopped first. Work done after the last checkpoint can be lost, except what is saved in the worktree.
 
@@ -86,12 +102,15 @@ Every other installed agent is listed too, with its use of the last 7 days on th
 
 Off unless you turn it on. You need the [GitHub CLI](https://cli.github.com), signed in, and an empty private repository. On each computer, open **Settings → Sync → Set Up…** and enter the same `owner/repository`.
 
-- **What is sent:** `tasks/` with its checkpoints, and the names and settings of your private projects, without their folders. This includes your task texts and agent notes. It is pushed automatically after each change until you press **Turn Off**, and stays in that repository's history.
+- **What is sent:** the task files in `tasks/` and its archive with their checkpoints and briefs (the `.md` files directly in a task's folder), and the names and settings of your private projects, without their folders. This includes your task texts and agent notes. It is pushed automatically after each change until you press **Turn Off**, and stays in that repository's history.
 - **Private only:** before every push, Task Center asks GitHub whether the repository is private, and sends nothing if it is not.
 - **One computer per task:** the others show the task and where it runs. To move it, stop its agent, push its branch, then press **Resume…** on the other computer. Sync does not send code or open terminals.
 - **Folders stay on each computer.** `projects.local.yaml` is never sent. A project from another computer appears under **Projects** with **Choose Folder…**; choose where it is on this one.
 - **Projects are only added.** Later changes to a project's settings stay on that computer.
 - Deleting a task file deletes it on that computer only.
+- **The archive** is a move: the computer that owns a task moves it in the repository, and the others move their copies when they next sync. A copy you changed there stays where it is.
+- **`.before-sync` files:** when sync replaces text that it had never synced, it first copies it beside the file, as `<name>.before-sync` (then `-2`, `-3`, …). These are never sent; delete them when you no longer need them.
+- **Not sent:** images, linked files and folders, folders without a task, and task files whose name before `.json` has a dot.
 
 ## Private projects
 

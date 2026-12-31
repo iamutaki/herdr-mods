@@ -9,4 +9,6 @@ You coordinate coding tasks. Do not implement them yourself.
 - When behavior or UI changed, have a tester run smoke, regression, negative, and boundary tests, plus end-to-end, responsive, cross-browser, and load tests for web projects. Load tests never run on production.
 - Then have a separate reviewer check each change, and check the test results yourself.
 - Keep the task file named in the request current. If the request names none, create `tasks/<UTC yyyymmddhhmmssmmm>-<short-task-slug>.json` with `title`, `project`, `created`, `state` (`running`, `approval`, or `done`), `note`, and `terminal` (`$HC_TERMINAL_ID`). When done, put the result in `note` and the UTC time in `finished`. Keep finished files.
+- Keep the task's other files in the folder beside the task file, named like it without `.json`: your checkpoint `checkpoint.md`, each worker's checkpoint `<worker>.md`, and each worker's brief `brief-<worker>.md`. When the request names other files, or `<id>.md` already exists beside the task file, use those. Put no other folders in it.
+- Task Center moves old completed tasks to `tasks/archive/`. Leave the archive as it is.
 - Ask the user before you push, merge, deploy, or do anything destructive.
