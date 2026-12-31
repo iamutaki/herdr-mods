@@ -701,3 +701,106 @@ test("the shared control works in the narrow docked panel", async () => {
   await click(v, "tc-all.effort-high");
   eachRole(v, (r) => assert.equal(r.effort, "high"));
 });
+
+test("after a shared set, each role still changes on its own", async () => {
+  const v = await boot();
+  await withBins(v, ["hermes"]);
+  await click(v, "tc-dash-new");
+  await click(v, "tc-all.model");
+  await click(v, "tc-all.model-opus");
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-high");
+  eachRole(v, (r) => assert.deepEqual(r, { agent: "claude", model: "opus", effort: "high" }));
+  // One role on its own: agent, model, and effort, the other three keep theirs.
+  await click(v, "tc-tester.agent");
+  await click(v, "tc-tester.agent-hermes");
+  assert.deepEqual(v.roles.tester, { agent: "hermes", model: "", effort: "" });
+  await click(v, "tc-tester.model");
+  v.filter.set_value("sonnet"); // hermes lists no models: a typed word is taken
+  v.filter.on_.submit(null, cx);
+  await click(v, "tc-tester.effort");
+  await click(v, "tc-tester.effort-medium");
+  assert.deepEqual(v.roles.tester, { agent: "hermes", model: "sonnet", effort: "medium" });
+  for (const r of ["coordinator", "developer", "reviewer"]) assert.deepEqual(v.roles[r], { agent: "claude", model: "opus", effort: "high" });
+  // The shared fields say Mixed again.
+  assert.equal(text(byId(v, "tc-all.agent")), "Mixed");
+  assert.equal(text(byId(v, "tc-all.model")), "Mixed");
+  assert.equal(text(byId(v, "tc-all.effort")), "Mixed");
+});
+
+test("a task started with the shared control uses its agent, model, and effort", async () => {
+  const v = await boot();
+  await withBins(v, ["hermes"]);
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  await click(v, "tc-dash-new");
+  await click(v, "tc-all.agent");
+  await click(v, "tc-all.agent-hermes");
+  await click(v, "tc-all.model");
+  v.filter.set_value("opus"); // hermes lists no models: a typed word is taken
+  v.filter.on_.submit(null, cx);
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-high");
+  v.task.set_value("Fix the Login bug");
+  assert.ok(byId(v, "tc-start").a.on_click);
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  const files = readdirSync(`${G.home}/coord/tasks`);
+  assert.equal(files.length, 1);
+  const r = JSON.parse(readFileSync(`${G.home}/coord/tasks/${files[0]}`));
+  for (const role of ["coordinator", "developer", "tester", "reviewer"]) assert.deepEqual(r.roles[role], { agent: "hermes", model: "opus", effort: "high" });
+  const argv = G.runs.find(([n]) => n === "tab.new")[1].argv;
+  assert.deepEqual(argv.slice(0, 7), ["hermes", "chat", "--model", "opus", "--reasoning", "high", "-q"]);
+  assert.match(argv[7], /Fix the Login bug/);
+  assert.equal(v.page, "running");
+});
+
+test("the shared model takes a typed word, and bad input gets no options", async () => {
+  const v = await boot();
+  await click(v, "tc-dash-new");
+  await click(v, "tc-all.model");
+  // A one-word model no agent lists is still offered, as in a role's own field.
+  v.filter.set_value("glacier");
+  assert.deepEqual(ids(v, "tc-all.model-"), ["tc-all.model-glacier"]);
+  v.filter.on_.submit(null, cx);
+  eachRole(v, (r) => assert.equal(r.model, "glacier"));
+  // A model with a space is not, and Enter picks nothing.
+  await click(v, "tc-all.model");
+  v.filter.set_value("not a model");
+  assert.match(body(v), /No matches/);
+  v.filter.on_.submit(null, cx);
+  eachRole(v, (r) => assert.equal(r.model, "glacier"));
+});
+
+test("the shared row narrows at 640 px, and Default clears a shared effort", async () => {
+  const v = await boot();
+  await click(v, "tc-dash-new");
+  v.width = 640; // the last width that keeps one line
+  const wide = byId(v, "tc-all.agent");
+  assert.equal(wide.a.w, 130);
+  assert.equal(wide.a.flex_basis, undefined);
+  v.width = 639; // the first one too narrow
+  const narrow = byId(v, "tc-all.agent");
+  assert.equal(narrow.a.w, undefined);
+  assert.equal(narrow.a.flex_basis, 0);
+  assert.equal(narrow.a.flex_grow, 5);
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-high");
+  eachRole(v, (r) => assert.equal(r.effort, "high"));
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-");
+  eachRole(v, (r) => assert.equal(r.effort, ""));
+  assert.equal(text(byId(v, "tc-all.effort")), "Default");
+});
+
+test("a shared change offers Save as Project Default and writes it", async () => {
+  const v = await boot();
+  await click(v, "tc-dash-new");
+  assert.equal(byId(v, "tc-default"), undefined);
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-high");
+  assert.ok(byId(v, "tc-default")?.a.on_click);
+  await click(v, "tc-default");
+  const saved = readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
+  assert.equal((saved.match(/effort: "high"/g) ?? []).length, 4);
+  assert.equal(byId(v, "tc-default"), undefined); // they are the defaults now
+});
