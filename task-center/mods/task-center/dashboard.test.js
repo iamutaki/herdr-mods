@@ -5,6 +5,7 @@ import { register } from "node:module";
 import { parseYamlMaps } from "./core.js";
 register("./test-stubs/hooks.mjs", import.meta.url);
 const { boot, byId, ids, click, body, G, walk, text, cx, idle, timers, yaml } = await import("./test-stubs/lib.js");
+const { default: TaskCenter } = await import("./main.js");
 
 const now = new Date().toISOString();
 const task = (state, i, extra = {}) => ({ title: `${state} task ${i}`, project: "alpha", created: now, state, note: "n", terminal: null, ...extra });
@@ -1665,4 +1666,45 @@ test("removing the last project leaves New Task asking for one", async () => {
   await click(v, "tc-page-new");
   assert.match(body(v), /Add a project first/);
   assert.equal(byId(v, "tc-start").a.on_click, undefined);
+});
+
+test("a removed project stays out for a fresh view of the same folder", async () => {
+  const v = await boot({ names: ["alpha"], tasks: { "1-a": task("running", 1) } });
+  const shared = `${G.home}/coord/tasks/projects.yaml`;
+  writeFileSync(shared, "projects:\n  alpha:\n    type: repository\n");
+  Object.assign(G.shared, { "task-center.sync": { folder: `${G.home}/coord`, repo: "me/repo" } });
+  await click(v, "tc-page-projects");
+  await click(v, "tc-remove-alpha");
+  await click(v, "tc-confirm-go-alpha");
+  assert.equal(v.error, null);
+  // The shared list still names it, so only the marker can keep it out.
+  assert.match(readFileSync(shared, "utf8"), /alpha/);
+  // A fresh view is kept offline: the sync status counts as fresh, so no sync runs.
+  Object.assign(G.shared, { "task-center.sync-status": { at: new Date().toISOString(), error: null } });
+  const v2 = new TaskCenter();
+  v2.init({}, cx);
+  await idle();
+  assert.equal(v2.error, null);
+  assert.equal(v2.registry.projects.alpha, undefined);
+  await click(v2, "tc-page-projects");
+  assert.equal(byId(v2, "tc-place-alpha"), undefined);
+  assert.doesNotMatch(body(v2), /No folder on this computer/);
+  await click(v2, "tc-page-running");
+  assert.match(body(v2), /running task 1/);
+});
+
+test("removing a project leaves the task and checkpoint files as they were", async () => {
+  const v = await boot({ names: ["alpha", "beta"], tasks: { "1-a": task("done", 1, { finished: now }) } });
+  const file = `${G.home}/coord/tasks/1-a.json`;
+  const checkpoint = `${G.home}/coord/tasks/1-a/checkpoint.md`;
+  mkdirSync(`${G.home}/coord/tasks/1-a`);
+  writeFileSync(checkpoint, "# 1-a\nwork so far\n");
+  await click(v, "tc-page-projects");
+  const taskBefore = readFileSync(file, "utf8");
+  const checkpointBefore = readFileSync(checkpoint, "utf8");
+  await click(v, "tc-remove-alpha");
+  await click(v, "tc-confirm-go-alpha");
+  assert.equal(v.error, null);
+  assert.equal(readFileSync(file, "utf8"), taskBefore);
+  assert.equal(readFileSync(checkpoint, "utf8"), checkpointBefore);
 });
