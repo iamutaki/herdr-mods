@@ -13,13 +13,13 @@ test("an idle session's older numbers do not win", () => {
   const u = readUsage([line(1000, 40, 20000), line(2000, 10, 20060), "{ half", line(1500, 90, 2000)].join("\n"), 3000e3);
   assert.equal(u.at, 2000e3);
   assert.deepEqual(u.limits, [
-    { key: "five_hour", label: "5-hour limit", used: 40, resets: 20060e3 },
-    { key: "seven_day", label: "Weekly limit", used: 3, resets: 900000e3 },
+    { key: "five_hour", label: "5-hour", used: 40, resets: 20060e3 },
+    { key: "seven_day", label: "Weekly", used: 3, resets: 900000e3 },
   ]);
 });
 
 test("a window that ended counts as unused, and missing ones are left out", () => {
-  assert.deepEqual(readUsage(line(1000, 80, 2000), 2000e3).limits[0], { key: "five_hour", label: "5-hour limit", used: 0, resets: null });
+  assert.deepEqual(readUsage(line(1000, 80, 2000), 2000e3).limits[0], { key: "five_hour", label: "5-hour", used: 0, resets: null });
   assert.deepEqual(readUsage('{"at":1,"rate_limits":{}}', 0).limits, []);
   assert.equal(readUsage("", 0), null);
 });

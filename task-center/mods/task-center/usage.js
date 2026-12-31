@@ -1,6 +1,6 @@
 // Plan limits of Claude Code, as saved by claude-usage.sh.
 
-const WINDOWS = [["five_hour", "5-hour limit"], ["seven_day", "Weekly limit"]];
+const WINDOWS = [["five_hour", "5-hour"], ["seven_day", "Weekly"]];
 const SCRIPT = "task-center/claude-usage.sh";
 
 // Input: the saved reports, one JSON object per line. `now` in milliseconds.

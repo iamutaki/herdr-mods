@@ -6,13 +6,13 @@ Mods for the [Herdr](https://herdr.dev) desktop app.
 
 Give a coding task to a team of AI agents, answer their questions, and follow the work, all inside Herdr.
 
-![New Task: choose a project and an agent, model, and effort for each role](task-center/screenshots/new-task.png)
+![Dashboard: tasks that need approval, running tasks, and limits](task-center/screenshots/dashboard.png)
 
 ### Why use it
 
 - **You choose who does what.** Pick the agent, model, and effort for the coordinator, developer, tester, and reviewer.
 - **Each project remembers its agents.** Choose the project, describe the work, and start.
-- **You see when you are needed.** Questions and approvals from all tasks are on one page.
+- **You see when you are needed.** The dashboard lists tasks that wait for you first, then running ones.
 - **Work can continue after an agent stops.** Resume from the last checkpoint, with the same agent or another one.
 - **You see your Claude Code limits.** The 5-hour and weekly use, and when they reset.
 - **Your tasks can follow you.** Optional sync between computers through your own private repository.
@@ -46,6 +46,8 @@ To keep Task Center at the right of the main window, see [Dock it in the main wi
 ![Projects: public projects and a private one with a lock](task-center/screenshots/projects.png)
 
 **2. Start a task.** In **New Task**, describe the work, choose the project and the agents, and press **Start**. The coordinator opens in a new tab and starts the other agents.
+
+![New Task: choose a project and an agent, model, and effort for each role](task-center/screenshots/new-task.png)
 
 **3. Answer.** In **Needs Approval**, press **Approve**, pick an option and press **Send Choice**, or write a **Reply…**. **Open** shows the agent's terminal.
 
