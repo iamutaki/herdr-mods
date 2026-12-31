@@ -530,3 +530,23 @@ test("text that was never synced is copied before it is replaced", async (t) => 
   assert.equal(a.get("tasks/flat.md.before-sync-2"), "my only copy");
   assert.ok(!(await files(git)).some((p) => p.includes("before-sync")));
 });
+
+const probe = mkdtempSync(join(tmpdir(), "task-case-"));
+writeFileSync(join(probe, "a"), "");
+const ignoresCase = existsSync(join(probe, "A"));
+rmSync(probe, { recursive: true });
+
+test("another letter case does not replace a local file", { skip: !ignoresCase }, async (t) => {
+  const { root, url, pcs: [a] } = await setup(t);
+  a.put("tasks/fix.json", { title: "x" });
+  a.put("tasks/fix.md", "v1");
+  a.put("tasks/fix/checkpoint.md", "v1");
+  await a.sync();
+  const edited = ["tasks/fix.json", "tasks/fix.md", "tasks/fix/checkpoint.md"];
+  for (const f of edited) a.put(f, { title: "local edit", machine: { id: "a" } });
+  const before = edited.map(a.get);
+  // Built without a work tree, which would fold the names together.
+  await hostile(url, root, ["tasks/FIX.json", "tasks/FIX.md", "tasks/fix/Checkpoint.md"]);
+  await a.sync();
+  assert.deepEqual(edited.map(a.get), before);
+});

@@ -186,7 +186,8 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
           if (!ours || !other || pickTask(ours, other, me.id) === ours) continue;
         } else if (await isMine(path, archived) || await isLeftover(path, archived)) continue;
       } else if (path.endsWith(".json") && !parse(text)) continue;
-      if (current === text) continue;
+      // A file that is here but not listed differs only in letter case.
+      if (current === text || (current !== null && !local.has(path))) continue;
       await run("mkdir", ["-p", full(path.slice(0, path.lastIndexOf("/")))]);
       // Never synced, so Git has no copy of it. The copy's name is never sent.
       if (current !== null && !known.has(path) && known.get(unarchived(path)) !== local.get(path)) await keep(path);
