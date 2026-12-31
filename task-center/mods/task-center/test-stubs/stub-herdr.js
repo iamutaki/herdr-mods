@@ -8,7 +8,7 @@ export const exec = (bin, args) => new Promise((ok) => (busy.n++, execFile(bin, 
 export const hc = async (a) => (G.runs.push(["hc", a]), { code: 0, stdout: "", stderr: "" });
 export const pickFiles = async () => G.files, pickFolder = async () => G.pick, settings = () => ({ zoom: 1 }), focused = () => null;
 export const readTextFile = async (f) => (existsSync(f) ? readFileSync(f, "utf8") : null);
-export const writeTextFile = async (f, t) => { G.writes.push(f); writeFileSync(f, t); };
+export const writeTextFile = async (f, t) => { if (G.writeFails) throw new Error("disk full"); G.writes.push(f); writeFileSync(f, t); };
 export const run = (name, args) => { G.runs.push([name, args]); if (name === "tab.new" && G.termFor) G.terminals.push(G.termFor(args)); };
 export const setShared = (k, v) => { G.shared[k] = v; }, shared = (k) => G.shared[k];
 export const terminals = () => G.terminals, theme = () => new Proxy({}, { get: (_t, k) => k });

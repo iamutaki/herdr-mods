@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 register("./test-stubs/hooks.mjs", import.meta.url);
-const { boot, byId, ids, click, body, G, walk, text, cx, idle } = await import("./test-stubs/lib.js");
+const { boot, byId, ids, click, body, G, walk, text, cx, idle, timers } = await import("./test-stubs/lib.js");
 
 const now = new Date().toISOString();
 const task = (state, i, extra = {}) => ({ title: `${state} task ${i}`, project: "alpha", created: now, state, note: "n", terminal: null, ...extra });
@@ -337,5 +337,167 @@ test("running, waiting, and completed tasks show their agents", async () => {
     const icons = byId(v, `tc-agents-of-${id}`);
     assert.equal(icons.kids.length, 2);
     assert.equal(icons.a.tooltip, "Claude Code: Coordinator. OpenCode: Developer");
+  }
+});
+
+const withImage = async (name = "a.png") => {
+  const v = await boot();
+  writeFileSync(`${G.home}/${name}`, name);
+  await click(v, "tc-dash-new");
+  v.task.set_value("x");
+  G.files = [`${G.home}/${name}`];
+  await click(v, "tc-image-add");
+  return v;
+};
+
+test("an unwritable tasks folder is not blamed on the image", async () => {
+  const v = await withImage();
+  chmodSync(`${G.home}/coord/tasks`, 0o500);
+  await click(v, "tc-start");
+  chmodSync(`${G.home}/coord/tasks`, 0o700);
+  assert.doesNotMatch(v.error, /image a\.png can't be read/);
+});
+
+test("a start stopped by a missing image leaves no copies behind", async () => {
+  const v = await withImage();
+  v.addImages([`${G.home}/gone.png`]);
+  await click(v, "tc-start");
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks`), []);
+});
+
+test("Open does not create a missing coordinator folder", async () => {
+  const v = await boot();
+  writeFileSync(`${G.home}/bin/open`, "#!/bin/sh\n", { mode: 0o755 });
+  rmSync(`${G.home}/coord`, { recursive: true });
+  await click(v, "tc-page-settings");
+  await click(v, "tc-folder-show");
+  assert.equal(existsSync(`${G.home}/coord`), false);
+});
+
+test("resume lists the task's images again", async () => {
+  const v = await boot({ tasks: { "1-a": task("running", 1, { task: "go", images: ["1-a.image-1.png"] }) } });
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  v.page = "running";
+  await click(v, "tc-resume-1-a");
+  await click(v, "tc-resume-go-1-a");
+  assert.ok(JSON.stringify(G.runs.find(([n]) => n === "tab.new")).includes(`${G.home}/coord/tasks/1-a.image-1.png`));
+});
+
+// Stands in for paste-image.sh: waits for `go`, then saves an "image". No clipboard is read.
+const fakePaste = (wait = false) => {
+  mkdirSync(`${G.home}/apphome/mods/task-center`, { recursive: true });
+  writeFileSync(`${G.home}/apphome/mods/task-center/paste-image.sh`, `${wait ? `n=0; while [ ! -f "$HOME/go" ] && [ $n -lt 300 ]; do sleep 0.02; n=$((n+1)); done\n` : ""}mkdir -p "$(dirname "$1")" && echo img > "$1" && echo "$1"\n`);
+};
+const pastedDir = () => `${G.home}/.local/state/task-center/images`;
+const taskFiles = () => readdirSync(`${G.home}/coord/tasks`).sort();
+const newTask = async () => {
+  const v = await boot();
+  await click(v, "tc-dash-new");
+  v.task.set_value("x");
+  return v;
+};
+
+test("a paste adds an image, and removing it deletes the copy", async () => {
+  const v = await newTask();
+  fakePaste();
+  v.task.on_.paste_other({}, cx);
+  await idle();
+  assert.equal(v.images.length, 1);
+  assert.equal(readdirSync(pastedDir()).length, 1);
+  await click(v, "tc-image-remove-0");
+  assert.deepEqual([v.images, readdirSync(pastedDir())], [[], []]);
+});
+
+test("Start waits for a running paste and takes it into that task", async () => {
+  const v = await newTask();
+  fakePaste(true);
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  v.task.on_.paste_other({}, cx);
+  byId(v, "tc-start").a.on_click({}, cx);
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual(taskFiles(), []);
+  writeFileSync(`${G.home}/go`, "");
+  await idle();
+  const [image, record] = taskFiles();
+  assert.deepEqual(JSON.parse(readFileSync(`${G.home}/coord/tasks/${record}`, "utf8")).images, [image]);
+  assert.deepEqual([v.images, readdirSync(pastedDir())], [[], []]);
+});
+
+test("a pasted image over the limit is deleted at once", async () => {
+  const v = await newTask();
+  fakePaste();
+  v.addImages(Array.from({ length: 10 }, (_, i) => `/nowhere/${i}.png`));
+  v.task.on_.paste_other({}, cx);
+  await idle();
+  assert.match(v.error, /up to 10/);
+  assert.deepEqual(readdirSync(pastedDir()), []);
+});
+
+test("loading removes only old pasted copies, and an open draft keeps its own", async () => {
+  const first = await boot();
+  const home = G.home;
+  const old = new Date(Date.now() - 30 * 86400000);
+  mkdirSync(`${pastedDir()}/sub`, { recursive: true });
+  for (const name of ["images/1.png", "images/2.png", "images/keep.txt", "images/sub/3.png", "4.png"]) {
+    writeFileSync(`${home}/.local/state/task-center/${name}`, "img");
+    if (name !== "images/2.png") utimesSync(`${home}/.local/state/task-center/${name}`, old, old);
+  }
+  first.dropOldPastes(cx);
+  await idle();
+  assert.deepEqual(readdirSync(pastedDir()).sort(), ["2.png", "keep.txt", "sub"]);
+  assert.ok(existsSync(`${pastedDir()}/sub/3.png`) && existsSync(`${home}/.local/state/task-center/4.png`));
+  utimesSync(`${pastedDir()}/2.png`, old, old);
+  first.images = [{ path: `${pastedDir()}/2.png`, pasted: true }];
+  timers.filter(([ms]) => ms === 3600000).forEach(([, f]) => f(cx));
+  await idle();
+  assert.ok(statSync(`${pastedDir()}/2.png`).mtimeMs > Date.now() - 60000);
+});
+
+test("a task file that can't be written leaves no copies, and keeps the draft", async () => {
+  const v = await withImage();
+  G.writeFails = true;
+  await click(v, "tc-start");
+  G.writeFails = false;
+  assert.match(v.error, /can't be saved in the tasks folder/);
+  assert.deepEqual([taskFiles(), v.images.length, v.task.value()], [[], 1, "x"]);
+});
+
+test("a folder named like an image is refused at Start, without leftovers", async () => {
+  const v = await newTask();
+  mkdirSync(`${G.home}/x.png`);
+  v.addImages([`${G.home}/x.png`]);
+  await click(v, "tc-start");
+  assert.match(v.error, /x\.png can't be read/);
+  assert.deepEqual(taskFiles(), []);
+});
+
+test("Open shows an error for a missing tasks folder", async () => {
+  const v = await boot();
+  writeFileSync(`${G.home}/bin/open`, "#!/bin/sh\n", { mode: 0o755 });
+  await click(v, "tc-page-settings");
+  rmSync(`${G.home}/coord/tasks`, { recursive: true });
+  await click(v, "tc-tasks-show");
+  assert.match(v.error, /does not exist/);
+  assert.equal(existsSync(`${G.home}/coord/tasks`), false);
+});
+
+test("resume ignores bad image values and keeps only plain image names", async () => {
+  for (const images of ["a.png", { length: 1 }, null, 3, ["../a.png", "/etc/b.png", "..", "c.txt", 7, "d\ne.png", "ok.png"]]) {
+    const v = await boot({ tasks: { "1-a": task("running", 1, { task: "go", images }) } });
+    G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+    v.page = "running";
+    await click(v, "tc-resume-1-a");
+    await click(v, "tc-resume-go-1-a");
+    assert.equal(v.error, null);
+    const sent = G.runs.find(([n]) => n === "tab.new")[1].task;
+    assert.deepEqual(sent.split("\n").filter((l) => l.startsWith("- ")), Array.isArray(images) ? [`- ${G.home}/coord/tasks/ok.png`] : []);
+  }
+});
+
+test("without a readable folder the task pages lead to Settings", async () => {
+  const v = await boot({ folder: false });
+  for (const page of ["approval", "running", "done", "dashboard", "new", "projects"]) {
+    await click(v, `tc-page-${page}`);
+    assert.equal(v.page, "settings", page);
   }
 });

@@ -289,6 +289,10 @@ export const isImage = (path) => Boolean(imageType(path));
 // The name of a task's nth image, beside the task file.
 export const imageName = (id, n, path) => `${id}.image-${n}.${imageType(path)}`;
 
+// The image names of a task file. An agent writes that file too, so only plain
+// names of images beside it count.
+export const taskImages = (images) => (Array.isArray(images) ? images.filter((n) => typeof n === "string" && !/[/\x00-\x1f]/.test(n) && n !== ".." && isImage(n)) : []);
+
 // The agents chosen for a task, coordinator first: [{ agent, roles }], `roles`
 // naming who does what. A task without choices was made by an agent itself:
 // `app` is what runs in its terminal.
@@ -309,8 +313,9 @@ export function taskAgents(task, app) {
 export const checkpointFile = (file) => file.replace(/\.json$/, ".md");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images = [], resumed = false, elsewhere }) {
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere }) {
   const checkpoint = checkpointFile(file);
+  const attached = taskImages(images);
   const perWorker = checkpoint.replace(/\.md$/, ".<worker>.md");
   const role = (label, choice, fallback) => [
     `${label} command: ${workerCommand(choice)}`,
@@ -337,10 +342,10 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     "",
     "Task:",
     task.trim(),
-    ...(images.length ? [
+    ...(attached.length ? [
       "",
       `Images that belong to the task. Open each one first, and give a worker the paths it needs.${elsewhere ? " They were not synced from the other computer: if they are missing here and you need them, ask the user." : ""}`,
-      ...images.map((name) => `- ${file.slice(0, file.lastIndexOf("/"))}/${name}`),
+      ...attached.map((name) => `- ${file.slice(0, file.lastIndexOf("/"))}/${name}`),
     ] : []),
   ].join("\n");
 }

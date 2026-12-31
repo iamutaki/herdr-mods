@@ -58,6 +58,7 @@ const RECENT = {
 };
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LISTED = 3; // tasks per list on the dashboard
+const KEPT_DAYS = "7"; // how long a pasted image without a draft is kept
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
@@ -98,6 +99,8 @@ export default class TaskCenter extends View {
     this.task.on("change", (_e, cx) => cx.notify());
     this.task.on("paste_other", (_e, cx) => this.pasteImage(cx));
     this.images = []; // of the new task: { path, pasted }, pasted ones being files of ours
+    this.pasting = Promise.resolve(); // settles when no paste is running
+    this.dropOldPastes(cx);
     this.filter = InputState.new({ placeholder: "Search" });
     this.filter.on("change", (_e, cx) => cx.notify());
     this.filter.on("submit", (_e, cx) => this.pickFirst(cx));
@@ -582,7 +585,7 @@ export default class TaskCenter extends View {
   show(page, cx) {
     this.stopEditing();
     // Without projects these pages are empty: go where that can be fixed.
-    const lost = !this.registry && ["dashboard", "new", "projects"].includes(page);
+    const lost = !this.registry && ["dashboard", "new", "approval", "running", "done", "projects"].includes(page);
     if (lost) page = "settings";
     this.page = page;
     this.open = null;
@@ -694,14 +697,36 @@ export default class TaskCenter extends View {
     this.attempt(cx, async () => this.addImages((await pickFiles({ prompt: "Add", multiple: true })) ?? []));
   }
 
+  pastedDir() {
+    return `${home()}/.local/state/task-center/images`;
+  }
+
+  // Removes the copies that closed or reloaded drafts left behind. An open draft,
+  // here or in another window, keeps its own ones new.
+  dropOldPastes(cx) {
+    cx.timer.every(3600000, () => {
+      const mine = this.images.filter((i) => i.pasted).map((i) => i.path);
+      if (mine.length) exec("touch", ["-c", ...mine]);
+    });
+    if (checking()) return;
+    cx.spawn(() => exec("sh", ["-c", '[ ! -d "$1" ] || find "$1" -maxdepth 1 -type f -name "*.png" -mtime "+$2" -exec rm -f {} +', "sh", this.pastedDir(), KEPT_DAYS]));
+  }
+
   // The text area reports a paste without text: an image, or a copied file.
   pasteImage(cx) {
-    this.attempt(cx, async () => {
-      const out = `${home()}/.local/state/task-center/images/${Date.now()}.png`;
-      const path = (await exec("sh", [`${appHome()}/mods/task-center/paste-image.sh`, out])).stdout.trim();
+    const out = `${this.pastedDir()}/${Date.now()}.png`;
+    const pasted = exec("sh", [`${appHome()}/mods/task-center/paste-image.sh`, out]).then(async ({ stdout }) => {
+      const path = stdout.trim();
       if (!path) throw new Error("The clipboard has no image that can be read.");
-      this.addImages([path], path === out);
+      try {
+        this.addImages([path], path === out);
+      } finally {
+        // A copy that was not added has no other use.
+        if (path === out && !this.images.some((i) => i.path === out)) await exec("rm", ["-f", out]);
+      }
     });
+    this.pasting = Promise.allSettled([this.pasting, pasted]);
+    this.attempt(cx, () => pasted);
   }
 
   removeImage(image, cx) {
@@ -710,13 +735,18 @@ export default class TaskCenter extends View {
     cx.notify();
   }
 
-  // Copies the images beside the task file, so they stay with the task. Returns their names.
-  async keepImages(id) {
+  // Copies the images beside the task file, so they stay with the task. Returns
+  // their names, and adds every file it may have made to `copies`.
+  async keepImages(id, images, copies) {
     const names = [];
-    for (const { path } of this.images) {
+    for (const { path } of images) {
       const name = imageName(id, names.length + 1, path);
-      const r = await exec("cp", [path, `${this.tasksDir()}/${name}`]);
-      if (r.code) throw new Error(`The image ${path.split("/").at(-1)} can't be read. Remove it or add it again.`);
+      const to = `${this.tasksDir()}/${name}`;
+      copies.push(to);
+      const r = await exec("sh", ["-c", '[ -f "$1" ] && [ -r "$1" ] || exit 3; cp "$1" "$2"', "sh", path, to]);
+      const source = path.split("/").at(-1);
+      if (r.code === 3) throw new Error(`The image ${source} can't be read. Remove it or add it again.`);
+      if (r.code) throw new Error(`The image ${source} can't be saved in the tasks folder: ${r.stderr.trim()}`);
       names.push(name);
     }
     return names;
@@ -725,22 +755,35 @@ export default class TaskCenter extends View {
   start(cx) {
     if (!this.ready() || this.starting) return;
     this.starting = true;
+    // What the page says now: it can change while the task is being saved.
+    const text = this.task.value();
+    const { project, workers, pasting } = this;
+    const roles = Object.fromEntries(ROLES.map(([role]) => [role, { ...this.roles[role] }]));
     this.attempt(cx, async (cx) => {
       try {
+        await pasting;
+        const draft = [...this.images];
         await this.requireIgnored("tasks/");
         const now = new Date();
-        const task = this.task.value().trim();
+        const task = text.trim();
         const id = taskId(now, task);
         const file = `${this.tasksDir()}/${id}.json`;
-        const images = await this.keepImages(id);
-        const title = taskTitle(task);
-        const { resume: _resume, ...roles } = this.roles;
-        // What it takes to start the task again later.
-        const record = { title, project: this.project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), workers: this.workers, roles };
-        await writeTextFile(file, `${JSON.stringify(record, null, 2)}\n`, null);
-        this.task.set_value("");
-        for (const image of this.images) if (image.pasted) await exec("rm", ["-f", image.path]);
-        this.images = [];
+        const copies = [];
+        let record;
+        try {
+          const images = await this.keepImages(id, draft, copies);
+          // What it takes to start the task again later.
+          record = { title: taskTitle(task), project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), workers, roles };
+          await writeTextFile(file, `${JSON.stringify(record, null, 2)}\n`, null).catch((e) => {
+            throw new Error(`The task can't be saved in the tasks folder: ${e?.message ?? e}`);
+          });
+        } catch (e) {
+          if (copies.length) await exec("rm", ["-f", ...copies]);
+          throw e;
+        }
+        if (this.task.value() === text) this.task.set_value("");
+        this.images = this.images.filter((i) => !draft.includes(i));
+        for (const image of draft) if (image.pasted) await exec("rm", ["-f", image.path]);
         await this.launchCoordinator({ ...record, file }, false, cx);
       } finally {
         this.starting = false;
@@ -1172,6 +1215,7 @@ export default class TaskCenter extends View {
   // A task with everything it says, and what can be done about it.
   taskCard(t, placed) {
     const { task, page, label, live, stopped, canReply } = placed;
+    const place = () => div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed));
     const waiting = page === "approval";
     const elsewhere = this.elsewhere(task);
     const canResume = !task.broken && label !== "Working" && Boolean(this.registry);
@@ -1282,7 +1326,8 @@ export default class TaskCenter extends View {
   // In the system's file manager.
   openFolder(path, cx) {
     this.attempt(cx, async () => {
-      const r = await exec("sh", ["-c", 'mkdir -p "$1" && if command -v open >/dev/null; then open "$1"; else xdg-open "$1"; fi', "sh", path]);
+      const r = await exec("sh", ["-c", '[ -d "$1" ] || exit 3; if command -v open >/dev/null; then open "$1"; else xdg-open "$1"; fi', "sh", path]);
+      if (r.code === 3) throw new Error(`The folder does not exist: ${tilde(path)}`);
       if (r.code) throw new Error(`The folder can't be opened: ${tilde(path)}`);
     });
   }

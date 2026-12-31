@@ -9,7 +9,8 @@ export { G, walk, text };
 const homes = [];
 after(() => homes.forEach((home) => rmSync(home, { recursive: true, force: true })));
 export const yaml = (names) => "defaults:\n" + ["coordinator","developer","tester","reviewer"].map((r) => `  ${r}:\n    agent: claude\n`).join("") + "projects:\n" + names.map((n) => `  ${n}:\n    path: "~/x/${n}"\n`).join("");
-let jobs = [], timers = [];
+let jobs = [];
+export const timers = [];
 // Work that fails in the background fails the test.
 const failed = [];
 afterEach(() => assert.deepEqual(failed.splice(0), []));
@@ -25,7 +26,7 @@ export async function boot({ tasks = {}, names = ["alpha", "beta"], folder = tru
   if (settings !== undefined) writeFileSync(`${home}/.claude/settings.json`, settings);
   if (usage) writeFileSync(`${home}/.local/state/task-center/usage/claude-a.json`, JSON.stringify(usage) + "\n");
   Object.assign(G, { home, shared: folder ? { "task-center.folder": `${home}/coord` } : {}, props, layout, terminals, runs: [], writes: [], termFor: null });
-  jobs = []; timers = [];
+  jobs = []; timers.length = 0;
   const v = new TaskCenter(); v.init(props, cx); await idle();
   return v;
 }
