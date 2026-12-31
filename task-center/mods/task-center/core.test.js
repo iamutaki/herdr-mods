@@ -362,3 +362,14 @@ test("runs once a day, one copy at a time, and only after a sync", async (t) => 
   utimesSync(join(b.root, "state", "x.done"), yesterday, yesterday);
   assert.equal(await b.run(), true);
 });
+
+test("a sync failure after the move leaves the files moved and no stamp", async (t) => {
+  const b = box(t);
+  b.put("1.json", b.old);
+  const calls = [];
+  await assert.rejects(b.run({ sync: async () => { calls.push(b.list().some((f) => f.startsWith("archive/"))); if (calls.length === 2) throw new Error("offline"); return true; } }), /offline/);
+  // Before the move, and again after it.
+  assert.deepEqual(calls, [false, true]);
+  assert.deepEqual(b.list(), ["archive/2026-03/1.json"]);
+  assert.equal(existsSync(join(b.root, "state", "x.done")), false);
+});

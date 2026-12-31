@@ -968,6 +968,17 @@ test("loading archives old completed tasks, and Completed opens the archive", as
   }
 });
 
+test("the archive line shows without completed tasks at 340 and 720 px", async () => {
+  for (const width of [340, 720]) {
+    const v = await boot();
+    mkdirSync(`${G.home}/coord/tasks/archive/2020-03`, { recursive: true });
+    await v.loadTasks();
+    await click(v, "tc-page-done");
+    v.width = width;
+    assert.equal(text(byId(v, "tc-archive")), "Open the archive folder");
+  }
+});
+
 test("a failed sync leaves old tasks in place, without an error", async () => {
   const v = await boot();
   writeFileSync(`${G.home}/bin/git`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
