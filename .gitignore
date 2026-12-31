@@ -1,0 +1,4 @@
+# Written by Herdr
+*.d.ts
+jsconfig.json
+.DS_Store
