@@ -38,6 +38,10 @@ And replace the `sheet` children, `main` and `panel`, with these two. The first 
 
 Without the panel, the button opens Task Center as a window.
 
+## Images
+
+In **New Task**, paste an image, drop image files on the text, or press **Add Image…** (PNG, JPEG, GIF, or WebP, up to 10). They are copied beside the task file, so they stay with the task, and the coordinator is told to open them first. Sync does not send images. Pasting on Linux needs `wl-paste` or `xclip`.
+
 ## Add a project
 
 **Projects → Add Project…** asks for a folder, then for the repository type: **Single repository** or **With submodules**. The type is filled in from the folder, and you can change it.

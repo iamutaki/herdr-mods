@@ -283,10 +283,16 @@ export function placeTask(task, terminal, elsewhere, together = false) {
   return { page: "running", label: terminal.status === "working" ? "Working" : "Idle" };
 }
 
+export const MAX_IMAGES = 10;
+const imageType = (path) => path.match(/\.(png|jpe?g|gif|webp)$/i)?.[1].toLowerCase();
+export const isImage = (path) => Boolean(imageType(path));
+// The name of a task's nth image, beside the task file.
+export const imageName = (id, n, path) => `${id}.image-${n}.${imageType(path)}`;
+
 export const checkpointFile = (file) => file.replace(/\.json$/, ".md");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, resumed = false, elsewhere }) {
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images = [], resumed = false, elsewhere }) {
   const checkpoint = checkpointFile(file);
   const perWorker = checkpoint.replace(/\.md$/, ".<worker>.md");
   const role = (label, choice, fallback) => [
@@ -314,5 +320,10 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     "",
     "Task:",
     task.trim(),
+    ...(images.length ? [
+      "",
+      `Images that belong to the task. Open each one first, and give a worker the paths it needs.${elsewhere ? " They were not synced from the other computer: if they are missing here and you need them, ask the user." : ""}`,
+      ...images.map((name) => `- ${file.slice(0, file.lastIndexOf("/"))}/${name}`),
+    ] : []),
   ].join("\n");
 }

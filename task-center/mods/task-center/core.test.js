@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied } from "./core.js";
+import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -218,4 +218,14 @@ test("an answer names its task, and a question is its note and options", () => {
   const q = { state: "approval", note: "Q", options: ["A", "B"] };
   assert.equal(question(q), question({ ...q, options: ["A", "", 3, "B"], title: "other" }));
   for (const other of [{ note: "Q2" }, { options: ["A"] }, { state: "running" }]) assert.notEqual(question(q), question({ ...q, ...other }));
+});
+
+test("names images after their task and tells the coordinator where they are", () => {
+  assert.deepEqual(["/a/B c.PNG", "x.jpeg", "x.heic", "png", "x.png.sh"].map(isImage), [true, true, false, false, false]);
+  assert.equal(imageName("1-fix", 2, "/a/Screen.shot.JPG"), "1-fix.image-2.jpg");
+  const c = { agent: "claude" };
+  const base = { task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1-fix.json" };
+  assert.match(message({ ...base, images: ["1-fix.image-1.png"] }), /\nx\n\nImages that belong[^\n]*needs\.\n- \/t\/1-fix\.image-1\.png$/);
+  assert.match(message({ ...base, images: ["a.png"], resumed: true, elsewhere: "Studio" }), /were not synced/);
+  assert.ok(!message(base).includes("Images"));
 });

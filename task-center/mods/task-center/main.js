@@ -10,8 +10,8 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, question, replied } from "./core.js";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { MAX_IMAGES, AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, question, replied, imageName, isImage } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -95,6 +95,8 @@ export default class TaskCenter extends View {
     this.open = null; // the field whose options show, e.g. "developer.model"
     this.task = TextareaState.new({ placeholder: "What needs to be done?", rows: 4 });
     this.task.on("change", (_e, cx) => cx.notify());
+    this.task.on("paste_other", (_e, cx) => this.pasteImage(cx));
+    this.images = []; // of the new task: { path, pasted }, pasted ones being files of ours
     this.filter = InputState.new({ placeholder: "Search" });
     this.filter.on("change", (_e, cx) => cx.notify());
     this.filter.on("submit", (_e, cx) => this.pickFirst(cx));
@@ -679,6 +681,46 @@ export default class TaskCenter extends View {
     return Boolean(this.registry && this.project && this.task.value().trim() && ROLES.every(([r]) => this.installed.includes(this.roles[r].agent)));
   }
 
+  addImages(paths, pasted = false) {
+    const added = paths.filter((path) => isImage(path) && !this.images.some((i) => i.path === path));
+    const room = MAX_IMAGES - this.images.length;
+    this.images.push(...added.slice(0, room).map((path) => ({ path, pasted })));
+    if (paths.some((path) => !isImage(path))) throw new Error("Only PNG, JPEG, GIF, and WebP images can be added.");
+    if (added.length > room) throw new Error(`A task can have up to ${MAX_IMAGES} images.`);
+  }
+
+  pickImages(cx) {
+    this.attempt(cx, async () => this.addImages((await pickFiles({ prompt: "Add", multiple: true })) ?? []));
+  }
+
+  // The text area reports a paste without text: an image, or a copied file.
+  pasteImage(cx) {
+    this.attempt(cx, async () => {
+      const out = `${home()}/.local/state/task-center/images/${Date.now()}.png`;
+      const path = (await exec("sh", [`${appHome()}/mods/task-center/paste-image.sh`, out])).stdout.trim();
+      if (!path) throw new Error("The clipboard has no image that can be read.");
+      this.addImages([path], path === out);
+    });
+  }
+
+  removeImage(image, cx) {
+    this.images = this.images.filter((i) => i !== image);
+    if (image.pasted) exec("rm", ["-f", image.path]);
+    cx.notify();
+  }
+
+  // Copies the images beside the task file, so they stay with the task. Returns their names.
+  async keepImages(id) {
+    const names = [];
+    for (const { path } of this.images) {
+      const name = imageName(id, names.length + 1, path);
+      const r = await exec("cp", [path, `${this.tasksDir()}/${name}`]);
+      if (r.code) throw new Error(`The image ${path.split("/").at(-1)} can't be read. Remove it or add it again.`);
+      names.push(name);
+    }
+    return names;
+  }
+
   start(cx) {
     if (!this.ready() || this.starting) return;
     this.starting = true;
@@ -687,13 +729,17 @@ export default class TaskCenter extends View {
         await this.requireIgnored("tasks/");
         const now = new Date();
         const task = this.task.value().trim();
-        const file = `${this.tasksDir()}/${taskId(now, task)}.json`;
+        const id = taskId(now, task);
+        const file = `${this.tasksDir()}/${id}.json`;
+        const images = await this.keepImages(id);
         const title = taskTitle(task);
         const { resume: _resume, ...roles } = this.roles;
         // What it takes to start the task again later.
-        const record = { title, project: this.project, created: now.toISOString(), state: "running", note: "", terminal: null, task, workers: this.workers, roles };
+        const record = { title, project: this.project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), workers: this.workers, roles };
         await writeTextFile(file, `${JSON.stringify(record, null, 2)}\n`, null);
         this.task.set_value("");
+        for (const image of this.images) if (image.pasted) await exec("rm", ["-f", image.path]);
+        this.images = [];
         await this.launchCoordinator({ ...record, file }, false, cx);
       } finally {
         this.starting = false;
@@ -702,13 +748,13 @@ export default class TaskCenter extends View {
   }
 
   // Opens a tab with the coordinator and records its terminal in the task file.
-  async launchCoordinator({ title, project, task, workers, roles, file, elsewhere }, resumed, cx) {
+  async launchCoordinator({ title, project, task, images, workers, roles, file, elsewhere }, resumed, cx) {
     const before = new Set(terminals().map((t) => t.address));
     const name = `${project}: ${title}`;
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, project, workers, file, resumed, elsewhere, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
+      ...launch(roles.coordinator, message({ ...roles, task, images, project, workers, file, resumed, elsewhere, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
     });
     this.page = "running";
     await this.loadTasks();
@@ -1040,10 +1086,27 @@ export default class TaskCenter extends View {
       .children(this.panel(t, key));
   }
 
+  // The images of the new task, and the button that adds one.
+  imageStrip(t) {
+    const one = (item, i) => h_flex().id(`tc-image-${i}`).h(24).max_w(180).pl(3).pr(5).gap(6).items_center().rounded(6).bg(t.raised).text_size(11.5)
+      .tooltip(item.pasted ? "Pasted image" : tilde(item.path))
+      .child(image(item.path).size(18).flex_none().rounded(3))
+      .child(div().min_w(0).truncate().child(item.pasted ? "Pasted image" : item.path.split("/").at(-1)))
+      .child(div().id(`tc-image-remove-${i}`).size(14).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted).cursor_pointer()
+        .accessibility_label("Remove image").hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.removeImage(item, cx)).child("×"));
+    return h_flex().flex_none().px(8).pt(2).gap(6).items_center().flex_wrap()
+      .children(this.images.map(one))
+      .children(this.images.length < MAX_IMAGES ? [h_flex().id("tc-image-add").h(24).px(5).gap(5).items_center().rounded(6).text_size(11.5).text_color(t.muted).cursor_pointer()
+        .tooltip("You can also paste an image or drop files on the text").hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => this.pickImages(cx)).child(icon("image").size(13).flex_none()).child("Add Image…")] : []);
+  }
+
   newPage(t) {
     return [
       this.card(t, [v_flex()
+        .on_drop((e, cx) => this.attempt(cx, async () => this.addImages(e.paths)))
         .child(Textarea.new(this.task).w_full().h(this.taskHeight()).px(12).py(9).text_size(13))
+        .child(this.imageStrip(t))
         .child(this.grip(t))]),
       this.card(t, [
         this.row(t, "project", "Project", [this.field(t, "project", this.project ?? "Add a project first", Boolean(this.project))], chrome("folder")),
@@ -1224,7 +1287,7 @@ export default class TaskCenter extends View {
   // The height chosen by dragging, or what the rest of the New Task page leaves.
   taskHeight() {
     if (this.taskSize) return this.taskSize;
-    const rest = this.compact() ? 500 : 370;
+    const rest = this.compact() ? 530 : 400;
     return Math.max(130, Math.min(320, (this.height ?? 0) / (settings().zoom || 1) - rest));
   }
 

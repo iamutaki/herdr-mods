@@ -20,6 +20,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 
 - A field opens its options under its row, with a check mark on the current one. Project and model fields have a search box, and Enter picks the first match. The model field accepts any one-word model.
 - Changing the agent resets its model and effort. Effort is disabled for agents without that option.
+- New Task takes images: the text area reports a paste without text (`paste_other`), its card takes dropped files, and Add Image… opens the file picker. They show as small chips with a remove button. Start copies them to `tasks/<task id>.image-<n>.<type>`, keeps the names in `images`, and lists the paths in the first message.
 - Start creates `tasks/<UTC timestamp>-<first words of the task>.json`, opens a tab with the coordinator and its first message, and records the terminal in the file.
 - Placement: file state `done` is Completed. A blocked terminal, or state `approval` unless the agent is working, is Needs Approval. The rest is Running: Working, Idle, or Stopped when the terminal is gone.
 - When the task file has `options`, the card lists them; select one, then Send Choice. A selection belongs to the note and options it was made for, and is dropped when they change.

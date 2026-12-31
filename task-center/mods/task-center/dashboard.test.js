@@ -271,3 +271,46 @@ test("task cards keep the title readable when narrow", async () => {
   v.width = 340; v.page = "done";
   assert.match(body(v), /Fix the empty cart error\|\d+ \w+ \d+, [\d:]+ · a-very-long/);
 });
+
+test("a new task takes picked, dropped, and pasted images along", async () => {
+  const v = await boot();
+  const file = (name) => { const path = `${G.home}/${name}`; writeFileSync(path, name); return path; };
+  await click(v, "tc-dash-new");
+  v.task.set_value("Match this design");
+  G.files = [file("one image.png"), file("two.JPG")];
+  await click(v, "tc-image-add");
+  const drop = (paths) => { walk(byId(v, "tc-body")).find((n) => n.a?.on_drop).a.on_drop({ paths }, cx); return idle(); };
+  await drop([G.files[0], file("three.webp"), file("notes.txt")]);
+  assert.match(v.error, /Only PNG/);
+  const pasted = file("pasted.png");
+  v.addImages([pasted], true);
+  assert.equal(ids(v, "tc-image-remove-").length, 4);
+  await click(v, "tc-image-remove-1");
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  const files = readdirSync(`${G.home}/coord/tasks`).sort();
+  const record = JSON.parse(readFileSync(`${G.home}/coord/tasks/${files.find((f) => f.endsWith(".json"))}`));
+  assert.deepEqual(record.images.map((n) => n.replace(/^.*?image/, "image")), ["image-1.png", "image-2.webp", "image-3.png"]);
+  assert.deepEqual(record.images.map((n) => readFileSync(`${G.home}/coord/tasks/${n}`, "utf8")), ["one image.png", "three.webp", "pasted.png"]);
+  const said = JSON.stringify(G.runs.find(([n]) => n === "tab.new"));
+  for (const n of record.images) assert.ok(said.includes(`${G.home}/coord/tasks/${n}`));
+  // Only the pasted copy is ours to delete.
+  assert.deepEqual(["one image.png", "two.JPG", "pasted.png"].map((n) => readdirSync(G.home).includes(n)), [true, true, false]);
+  assert.equal(v.images.length, 0);
+});
+test("limits the images, and a missing one stops the start and keeps the text", async () => {
+  const v = await boot();
+  await click(v, "tc-dash-new");
+  G.files = Array.from({ length: 12 }, (_, i) => `/nowhere/${i}.png`);
+  await click(v, "tc-image-add");
+  assert.equal(v.images.length, 10);
+  assert.match(v.error, /up to 10/);
+  assert.equal(byId(v, "tc-image-add"), undefined);
+  v.task.set_value("x");
+  await click(v, "tc-start");
+  assert.match(v.error, /can't be read/);
+  assert.equal(v.task.value(), "x");
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks`), []);
+  G.files = null;
+});
