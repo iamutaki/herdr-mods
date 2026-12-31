@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AGENTS, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, workerCommand } from "./core.js";
+import { AGENTS, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, workerCommand, question, replied } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -189,4 +189,16 @@ test("names a task file by time and first words", () => {
   assert.equal(taskId(at, "../../etc/x.json"), "20260102030405006-etc-x-json");
   assert.equal(taskId(at, "修复"), "20260102030405006");
   assert.equal(taskId(at, "a".repeat(90)).length, 58);
+});
+
+test("an answer names its task, and a question is its note and options", () => {
+  const [a, b] = ["1-a", "2-b"].map((id) => ({ id, title: "Same", note: "Push?" }));
+  for (const say of [approval, (t) => chosen(t, "Yes"), (t) => replied(t, "yes")]) {
+    assert.notEqual(say(a), say(b));
+    assert.match(say(b), /Task: "Same" \(2-b\)\./);
+  }
+  assert.match(approval(a), /^Approved: "Push\?"\. This covers only what is quoted\./);
+  const q = { state: "approval", note: "Q", options: ["A", "B"] };
+  assert.equal(question(q), question({ ...q, options: ["A", "", 3, "B"], title: "other" }));
+  for (const other of [{ note: "Q2" }, { options: ["A"] }, { state: "running" }]) assert.notEqual(question(q), question({ ...q, ...other }));
 });

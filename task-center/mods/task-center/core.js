@@ -239,9 +239,16 @@ export function timeLabel(iso) {
 }
 
 // Quotes what the person saw, so the approval covers that and nothing else.
-export const approval = (task) => `Approved: "${task.note || task.title}". This covers only what is quoted.`;
+// The task is named too: several can wait in one terminal, even with the same note.
+const named = (task) => `Task: "${task.title}" (${task.id}).`;
+export const approval = (task) => `Approved: "${task.note || task.title}". This covers only what is quoted. ${named(task)}`;
 
-export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for: "${task.note}"` : ""}. This covers only what is quoted.`;
+export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for: "${task.note}"` : ""}. This covers only what is quoted. ${named(task)}`;
+
+export const replied = (task, text) => `${named(task)} Reply: ${text}`;
+
+// What a task asks. An answer belongs to one question and to no later one.
+export const question = ({ state, note, options }) => JSON.stringify([state, note ?? "", (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim())]);
 
 // Where a task belongs, from its file and its terminal (undefined when gone).
 // `elsewhere`: the name of the other computer the task runs on.

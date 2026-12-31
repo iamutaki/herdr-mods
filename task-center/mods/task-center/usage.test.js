@@ -39,6 +39,12 @@ test("changes only the status line in Claude Code's settings", () => {
   assert.equal(usageState(setUsage(null, true, "/x/task-center/claude-usage.sh")), "on");
   const other = '{"statusLine":{"type":"command","command":"mine"}}';
   assert.equal(usageState(other), "other");
+  const ours = JSON.parse(on).statusLine.command;
+  for (const command of [`${ours} | tee /tmp/x`, `mine; ${ours}`, `sh '/mine.sh' '/x/task-center/claude-usage.sh'`, "bash /x/task-center/claude-usage.sh", undefined]) {
+    const own = JSON.stringify({ statusLine: { type: "command", command } });
+    assert.equal(usageState(own), "other");
+    assert.throws(() => setUsage(own, false, ""), /another status line/);
+  }
   for (const v of [true, false]) assert.throws(() => setUsage(other, v, "/x"), /another status line/);
   assert.throws(() => setUsage("{ broken", true, "/x"), /can't be read/);
 });

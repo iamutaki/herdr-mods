@@ -1,7 +1,8 @@
 // Plan limits of Claude Code, as saved by claude-usage.sh.
 
 const WINDOWS = [["five_hour", "5-hour"], ["seven_day", "Weekly"]];
-const SCRIPT = "task-center/claude-usage.sh";
+// Exactly what setUsage writes. A command that does more is the person's own.
+const OURS = /^sh '(?:[^']|'\\'')*\/task-center\/claude-usage\.sh'$/;
 
 // Input: the saved reports, one JSON object per line. `now` in milliseconds.
 // Several sessions report, some of them old. Within one window use only grows,
@@ -48,7 +49,7 @@ const settingsOf = (text) => {
 // "on", "off", or "other" when Claude Code already has another status line.
 export function usageState(text) {
   const line = settingsOf(text).statusLine;
-  return !line ? "off" : line.command?.includes(SCRIPT) ? "on" : "other";
+  return !line ? "off" : OURS.test(line.command) ? "on" : "other";
 }
 
 // Claude Code's settings with the status line added or removed.
