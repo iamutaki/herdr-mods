@@ -134,3 +134,12 @@ test("without projects, Dashboard and New Task lead to Projects and keep the err
   Object.assign(v, { registry: null, error: "projects.yaml can't be read" });
   for (const page of ["dashboard", "new"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "projects"); assert.equal(v.error, "projects.yaml can't be read"); }
 });
+test("approving one task keeps the others of the same terminal waiting", async () => {
+  const v = await boot({ terminals: [{ address: "t1", state: "live", status: "idle", labels: {} }], tasks: { "2-a": task("approval", 1, { terminal: "t1" }), "1-b": task("approval", 2, { terminal: "t1" }) } });
+  await click(v, "tc-page-approval");
+  G.terminals[0].status = "working";
+  await click(v, "tc-approve-2-a");
+  assert.equal(byId(v, "tc-approve-2-a"), undefined);
+  assert.ok(byId(v, "tc-approve-1-b"));
+  assert.deepEqual(G.runs.filter(([n]) => n === "hc").map(([, a]) => a.slice(0, 2)), [["send", "t1"]]);
+});

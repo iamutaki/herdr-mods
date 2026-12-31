@@ -245,14 +245,16 @@ export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for
 
 // Where a task belongs, from its file and its terminal (undefined when gone).
 // `elsewhere`: the name of the other computer the task runs on.
-export function placeTask(task, terminal, elsewhere) {
+// `together`: other unfinished tasks run in the same terminal.
+export function placeTask(task, terminal, elsewhere, together = false) {
   const live = terminal?.state === "live";
   if (task.state === "done") return { page: "done", label: "Completed" };
   if (elsewhere) return { page: task.state === "approval" ? "approval" : "running", label: `On ${elsewhere}` };
   if (live && terminal.status === "error") return { page: "approval", label: "Agent error" };
   if (live && terminal.status === "blocked") return { page: "approval", label: "Waiting for you" };
   // The agent works again after an answer, whether or not it updated the file.
-  if (task.state === "approval" && !(live && terminal.status === "working")) return { page: "approval", label: "Needs approval", canReply: live };
+  // With several tasks in one terminal it may work on another one, so this one still waits.
+  if (task.state === "approval" && (together || !(live && terminal.status === "working"))) return { page: "approval", label: "Needs approval", canReply: live };
   if (!live) return { page: "running", label: "Stopped", stopped: true };
   return { page: "running", label: terminal.status === "working" ? "Working" : "Idle" };
 }

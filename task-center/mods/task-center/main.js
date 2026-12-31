@@ -1098,7 +1098,8 @@ export default class TaskCenter extends View {
     const t = theme();
     const placed = this.tasks.map((task) => {
       const terminal = this.terminal(task);
-      return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task)) };
+      const together = this.tasks.some((other) => other !== task && other.state !== "done" && task.terminal && other.terminal === task.terminal && !this.elsewhere(other));
+      return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task), together) };
     });
     if (this.isButton) return this.buttonView(t, placed);
     const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
