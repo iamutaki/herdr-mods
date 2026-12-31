@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, question, replied, imageName, isImage } from "./core.js";
+import { MAX_IMAGES, AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, question, replied, imageName, isImage } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -1015,6 +1015,15 @@ export default class TaskCenter extends View {
     return (tint ? svg(`icons/${name}.svg`) : image(`icons/${name}.svg`)).size(13).flex_none();
   }
 
+  // The agents of a task, one icon each.
+  taskIcons(t, task) {
+    const agents = taskAgents(task, this.terminal(task)?.app);
+    if (!agents.length) return [];
+    return [h_flex().id(`tc-agents-of-${task.id}`).flex_none().gap(4).items_center().text_color(t.foreground)
+      .tooltip(agents.map(({ agent, roles }) => `${AGENTS[agent].label}: ${roles.join(", ")}`).join(". "))
+      .children(agents.map(({ agent }) => this.agentIcon(agent)))];
+  }
+
   // A small glyph on a colored tile, as in a settings sidebar.
   // Turns while an agent works.
   spinner(color) {
@@ -1130,6 +1139,7 @@ export default class TaskCenter extends View {
       const when = timeLabel(task.finished) || label;
       const compact = this.compact();
       return this.item(t, null, task.title, [compact && when, task.project, task.note || (compact ? "" : label)].filter(Boolean).join(" · "), [
+        ...this.taskIcons(t, task),
         ...(compact ? [] : [h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(when)]),
         ...(live ? [this.openButton(t, task)] : []),
       ]);
@@ -1179,8 +1189,8 @@ export default class TaskCenter extends View {
           // Too narrow for one line: the project goes under the title.
           .children(this.compact()
             ? [v_flex().flex_1().min_w(0).child(this.title(task.title).font_medium())
-              .child(div().truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed)))]
-            : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
+              .child(h_flex().gap(6).items_center().children(this.taskIcons(t, task)).child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))))]
+            : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), ...this.taskIcons(t, task), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
           .children(live ? [this.openButton(t, task).mr(-6)] : []))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
         .when(waiting && !live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))

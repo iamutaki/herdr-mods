@@ -328,3 +328,14 @@ test("Settings has the folders and sync, Projects only projects", async () => {
   assert.doesNotMatch(body(v), /Coordinator folder|Tasks folder|Sync/);
   assert.ok(byId(v, "tc-add"));
 });
+
+test("running, waiting, and completed tasks show their agents", async () => {
+  const roles = { coordinator: { agent: "claude" }, developer: { agent: "opencode" } };
+  const v = await boot({ tasks: { "3-r": task("running", 1, { roles }), "2-a": task("approval", 1, { roles }), "1-d": task("done", 1, { roles, finished: now }) } });
+  for (const [page, id] of [["running", "3-r"], ["approval", "2-a"], ["done", "1-d"]]) for (const width of [340, 720]) {
+    v.page = page; v.width = width;
+    const icons = byId(v, `tc-agents-of-${id}`);
+    assert.equal(icons.kids.length, 2);
+    assert.equal(icons.a.tooltip, "Claude Code: Coordinator. OpenCode: Developer");
+  }
+});

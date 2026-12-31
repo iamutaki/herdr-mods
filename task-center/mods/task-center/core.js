@@ -289,6 +289,23 @@ export const isImage = (path) => Boolean(imageType(path));
 // The name of a task's nth image, beside the task file.
 export const imageName = (id, n, path) => `${id}.image-${n}.${imageType(path)}`;
 
+// The agents chosen for a task, coordinator first: [{ agent, roles }], `roles`
+// naming who does what. A task without choices was made by an agent itself:
+// `app` is what runs in its terminal.
+export function taskAgents(task, app) {
+  const found = [];
+  for (const role of ROLE_KEYS) {
+    const { agent, model } = task.roles?.[role] ?? {};
+    if (!Object.hasOwn(AGENTS, agent ?? "")) continue;
+    const text = `${role[0].toUpperCase()}${role.slice(1)}${model ? ` (${model})` : ""}`;
+    const same = found.find((f) => f.agent === agent);
+    if (same) same.roles.push(text);
+    else found.push({ agent, roles: [text] });
+  }
+  const own = app?.replace(/-(code|agent|cli)$/, "");
+  return found.length || !Object.hasOwn(AGENTS, own ?? "") ? found : [{ agent: own, roles: ["Coordinator"] }];
+}
+
 export const checkpointFile = (file) => file.replace(/\.json$/, ".md");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
+import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -228,4 +228,12 @@ test("names images after their task and tells the coordinator where they are", (
   assert.match(message({ ...base, images: ["1-fix.image-1.png"] }), /\nx\n\nImages that belong[^\n]*needs\.\n- \/t\/1-fix\.image-1\.png$/);
   assert.match(message({ ...base, images: ["a.png"], resumed: true, elsewhere: "Studio" }), /were not synced/);
   assert.ok(!message(base).includes("Images"));
+});
+
+test("names the agents of a task once, coordinator first", () => {
+  const roles = { reviewer: { agent: "claude", model: "opus" }, developer: { agent: "opencode" }, coordinator: { agent: "claude" }, tester: { agent: "../x" } };
+  assert.deepEqual(taskAgents({ roles }), [{ agent: "claude", roles: ["Coordinator", "Reviewer (opus)"] }, { agent: "opencode", roles: ["Developer"] }]);
+  assert.deepEqual(["claude-code", "cursor-agent", "opencode", "vim", "toString", null, undefined].map((app) => taskAgents({}, app)[0]?.agent), ["claude", "cursor", "opencode", undefined, undefined, undefined, undefined]);
+  // What was chosen counts, not what runs in the terminal by now.
+  assert.equal(taskAgents({ roles }, "cursor")[0].agent, "claude");
 });
