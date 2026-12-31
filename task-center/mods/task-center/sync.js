@@ -122,11 +122,12 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
     const ownerThere = async (path) => (theirs.has(path) ? parse(await show(theirs.get(path)))?.machine?.id : undefined);
     const archivedThere = archivedRecords(theirs.keys());
     const all = await allFiles();
+    const ids = [...new Set(all.filter((p) => TASK.test(p) && p.endsWith(".json")).map((p) => unarchived(p).slice(6, -5)))];
     // Another computer took over a task that was archived here: it comes back.
     for (const [rec] of archivedRecords(all.filter((p) => ARCHIVED.test(p)).map((p) => recordOf(p)))) {
       const owner = await ownerThere(rec);
       if (!owner || owner === me.id || archivedThere.has(rec)) continue;
-      for (const path of all) if (ARCHIVED.test(path) && belongsTo(unarchived(path), rec)) await move(path, unarchived(path));
+      for (const path of all) if (ARCHIVED.test(path) && belongsTo(unarchived(path), rec, ids)) await move(path, unarchived(path));
     }
     // Another computer archived a task: the copy here moves too, except files changed here.
     for (const [rec, to] of archivedThere) {
@@ -138,7 +139,7 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
       const ours = await record(rec);
       if (ours?.machine?.id === me.id && pickTask(ours, parse(await show(theirs.get(to))) ?? ours, me.id) === ours) continue;
       // The record last, so that an interrupted move is finished the next time.
-      for (const path of all.filter((p) => !ARCHIVED.test(p) && belongsTo(p, rec)).sort((a, b) => (a === rec) - (b === rec))) {
+      for (const path of all.filter((p) => !ARCHIVED.test(p) && belongsTo(p, rec, ids)).sort((a, b) => (a === rec) - (b === rec))) {
         if (!TASK.test(path) || unchanged(path)) await move(path, beside(path, to));
       }
     }

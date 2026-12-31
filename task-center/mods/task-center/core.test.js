@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, archiveMonth, archiveTasks, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
+import { AGENTS, archiveMonth, archiveTasks, addBlocks, addProject, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -291,6 +291,12 @@ function box(t) {
   return { root, at, io, put, old, run, list };
 }
 const OF_ONE = ["1.json", "1.md", "1.dev.md", "1.image-1.png", "1/checkpoint.md", "1/image-1.png", "1/brief-dev.md"];
+
+test("a path belongs to its task, not to another name that starts with the same text", () => {
+  const ids = ["1", "1-fix", "1.x"];
+  for (const path of ["tasks/1.json", "tasks/1.md", "tasks/1.dev.md", "tasks/1.image-1.png", "tasks/1/checkpoint.md", "tasks/1/image-1.png"]) assert.ok(belongsTo(path, "tasks/1.json", ids), path);
+  for (const path of ["tasks/1.x.json", "tasks/1.x.md", "tasks/1.notes.txt", "tasks/1-fix.json", "tasks/1-fix.md"]) assert.equal(belongsTo(path, "tasks/1.json", ids), false, path);
+});
 
 test("moves a task with all its files, and no other task's", async (t) => {
   const b = box(t);

@@ -566,6 +566,25 @@ test("a former owner moves its copy when a takeover and an archive passed it by"
   assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
 });
 
+test("following an archive leaves another name's local files in place", async (t) => {
+  const { pcs: [a, b] } = await shared(t);
+  b.put("tasks/1.x.json", "unsynced other task");
+  b.put("tasks/1.notes.txt", "private notes");
+  b.put("tasks/1-fix.json", { title: "fix", state: "running" });
+  archive(a, "1");
+  await a.sync();
+  await b.sync();
+  assert.equal(b.get("tasks/1.x.json"), "unsynced other task");
+  assert.equal(b.get("tasks/1.notes.txt"), "private notes");
+  assert.ok(b.get("tasks/1-fix.json"));
+  assert.equal(b.get(`${MONTH}/1.x.json`), null);
+  assert.equal(b.get(`${MONTH}/1.notes.txt`), null);
+  for (const f of FILES) {
+    assert.equal(b.get(`tasks/${f}`), null, f);
+    assert.ok(b.get(`${MONTH}/${f}`), f);
+  }
+});
+
 test("the monthly archive reaches the other computer", async (t) => {
   const { root, pcs: [a, b], git } = await shared(t);
   a.put("tasks/1.json", { ...a.task("1"), finished: "2026-01-05T00:00:00Z" });

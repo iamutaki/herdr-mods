@@ -363,7 +363,19 @@ export const TASK = /^tasks\/(?:archive\/\d{4}-(?:0[1-9]|1[0-2])\/)?(?![Aa][Rr][
 export const ARCHIVED = /^tasks\/archive\/[\d-]+\//;
 export const unarchived = (path) => path.replace(ARCHIVED, "tasks/");
 export const recordOf = (path) => path.replace(/^(tasks\/(?:archive\/[\d-]+\/)?[^./]+)[./].*$/, "$1.json");
-export const belongsTo = (path, record) => path.startsWith(record.slice(0, -4)) || path.startsWith(`${record.slice(0, -5)}/`);
+// That task's record, files, images, and folder. Another id can start with the same text, as 1.x does with 1.
+export function belongsTo(path, record, ids = []) {
+  if (path === record) return true;
+  const cut = record.lastIndexOf("/");
+  const dir = record.slice(0, cut + 1);
+  const id = record.slice(cut + 1, -5);
+  if (!path.startsWith(dir)) return false;
+  const name = path.slice(dir.length);
+  if (name === id || name.startsWith(`${id}/`)) return true;
+  if (name.includes("/")) return false;
+  if (ids.some((other) => other.startsWith(`${id}.`) && name.startsWith(`${other}.`))) return false;
+  return (TASK.test(path) && recordOf(path) === record) || isTaskImage(name, id);
+}
 // Archived task files by the path their record had before.
 export const archivedRecords = (paths) => new Map([...paths].filter((p) => TASK.test(p) && ARCHIVED.test(p) && p.endsWith(".json")).map((p) => [unarchived(p), p]));
 // Where a task file goes when its record is moved to `archived`.
@@ -406,12 +418,7 @@ async function moveTask(io, folder, record, month, files, ids) {
   const id = record.slice(6, -5);
   const to = `tasks/archive/${month}/${id}.json`;
   if (!TASK.test(to) || files.some((p) => ARCHIVED.test(p) && unarchived(p) === record)) return false;
-  // Another task can start with the same text, as 1.x does with 1.
-  const others = ids.filter((other) => other.startsWith(`${id}.`));
-  const items = files.filter((p) => {
-    const name = p.slice(6);
-    return p !== record && !name.includes("/") && ((TASK.test(p) && recordOf(p) === record) || isTaskImage(name, id)) && !others.some((other) => name.startsWith(`${other}.`));
-  });
+  const items = files.filter((p) => p !== record && belongsTo(p, record, ids) && !p.slice(6).includes("/"));
   if (!(await io.exec("test", ["-d", `${folder}/tasks/${id}`])).code) items.push(`tasks/${id}`);
   const pairs = [];
   for (const from of [...items, record]) {
