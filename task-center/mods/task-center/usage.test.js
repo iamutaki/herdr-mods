@@ -50,7 +50,7 @@ test("the script keeps only the limits", (t) => {
   const session = { session_id: "ab-1", cwd: "/secret", rate_limits: { five_hour: { used_percentage: 42.5, resets_at: 5 }, seven_day: { used_percentage: 7, resets_at: 6 } }, cost: { x: {} } };
   for (const input of [JSON.stringify(session), JSON.stringify(session, null, 2)]) {
     assert.equal(run(input).stdout, "5h 42% · week 7%\n");
-    assert.deepEqual(readdirSync(dir), ["claude-ab-1.json"]);
+    assert.deepEqual(readdirSync(dir).filter((f) => !f.startsWith("history")), ["claude-ab-1.json"]);
     const saved = readFileSync(join(dir, "claude-ab-1.json"), "utf8");
     assert.deepEqual(Object.keys(JSON.parse(saved)), ["at", "rate_limits"]);
     assert.deepEqual(JSON.parse(saved).rate_limits, session.rate_limits);
@@ -59,9 +59,9 @@ test("the script keeps only the limits", (t) => {
   // Before the first answer there are no limits: nothing is saved.
   const none = run('{"session_id":"cd-2"}');
   assert.equal(none.status, 0);
-  assert.equal(readdirSync(dir).length, 1);
+  assert.equal(readdirSync(dir).length, 2);
   run('{"session_id":"../x","rate_limits":{}}');
-  assert.equal(readdirSync(dir).length, 1);
+  assert.equal(readdirSync(dir).length, 2);
 });
 
 const codex = (at, plan, five, week, ends = 900000) => ({ at, rate_limits: { limit_id: "codex", primary: { used_percent: five, window_minutes: 300, resets_at: 20000 }, secondary: { used_percent: week, window_minutes: 10080, resets_at: ends }, plan_type: plan } });
@@ -96,4 +96,19 @@ test("reads the recent use of OpenCode and Hermes", () => {
   assert.deepEqual(readHermes("  Sessions:          3             Messages:        20\n  Total tokens:      249,924\n"), { sessions: 3, tokens: 249924 });
   assert.equal(readHermes("No sessions found"), null);
   assert.deepEqual([999, 1000, 249924, 999499, 999500, 12345678].map(short), ["999", "1K", "250K", "999K", "1.0M", "12.3M"]);
+});
+
+test("keeps a history of changed Claude Code limits", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const report = (session_id, used) => spawnSync("sh", [fileURLToPath(new URL("claude-usage.sh", import.meta.url))], {
+    input: JSON.stringify({ session_id, cwd: "/secret", rate_limits: { five_hour: { used_percentage: used, resets_at: 5 } } }), env: { ...process.env, TASK_CENTER_USAGE: dir } });
+  // The idle session "b" repeats its old number between the others.
+  for (const [session, used] of [["a", 10], ["b", 10], ["a", 10], ["a", 12], ["b", 10], ["a", 15], ["b", 10]]) report(session, used);
+  const files = readdirSync(dir).filter((f) => f.startsWith("history"));
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^history-claude-\d{4}-\d\d\.jsonl$/);
+  const lines = readFileSync(join(dir, files[0]), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(lines.map((l) => l.rate_limits.five_hour.used_percentage), [10, 10, 12, 15]);
+  assert.deepEqual(Object.keys(lines[0]), ["at", "rate_limits"]);
 });
