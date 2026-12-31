@@ -35,7 +35,7 @@ cp -R herdr-mods/task-center/mods/task-center ~/.config/herdr-app/mods/
 cp -R herdr-mods/task-center/example ~/coordinator
 ```
 
-`~/coordinator` is your coordinator folder: it holds the rules for your agents, your project list, and your tasks. Then press `Cmd+Shift+P` in Herdr, open **Task Center**, and choose that folder under **Projects**.
+`~/coordinator` is your coordinator folder: it holds the rules for your agents, your project list, and your tasks. Then press `Cmd+Shift+P` in Herdr, open **Task Center**, and choose that folder under **Settings**.
 
 To keep Task Center at the right of the main window, see [Dock it in the main window](task-center/README.md#dock-it-in-the-main-window).
 

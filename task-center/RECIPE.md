@@ -6,11 +6,12 @@ A small floating window, styled like a settings app, for starting coding tasks a
 
 ## What you see
 
-- A 720 × 500 window. The 176 px sidebar has a red 12 px close dot, then Dashboard, Usage, New Task, Needs Approval, Running, Completed, and Projects. Needs Approval and Running show a count when it is not zero. The selected page has the accent color.
+- A 720 × 500 window. The 176 px sidebar has a red 12 px close dot, then Dashboard, Usage, New Task, Needs Approval, Running, Completed, Projects, and Settings. Needs Approval and Running show a count when it is not zero. The selected page has the accent color.
 - **New Task:** a text field; a card with Project and Max workers; a card with Coordinator, Developer, Tester, and Reviewer, each with agent, model, and effort; a Start button.
 - **Needs Approval, Running:** one card per task with its whole note, then the actions that apply: Mark Done, Resume…, Reply…, and Approve. A chevron at the end of the title opens its terminal; it is dimmed while that terminal is already in front of the docked panel. Below 640 px the project goes under the title, which may take two lines.
 - **Completed:** a card with one row per task: title, project and note, and a colored status dot. Completed tasks show when they finished, newest first.
-- **Projects:** a card of projects with path and worker limit, private ones marked "Private"; Add Project; the coordinator folder. After a folder is picked, a card asks for the repository type (single, or with submodules) and visibility (private by default).
+- **Settings:** the coordinator folder (Open, Change…), the tasks folder (Open), and sync. It opens by itself when there is no folder or it can't be read.
+- **Projects:** a card of projects with path and worker limit, private ones marked "Private"; and Add Project. After a folder is picked, a card asks for the repository type (single, or with submodules) and visibility (private by default).
 
 - **Sidebar button** (optional, props `{"part": "button"}`): a 28 px row with an icon, "Task Center", and the number of tasks that need approval. In a sidebar narrower than 160 px only the icon shows, in the blocked color when something waits.
 

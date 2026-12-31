@@ -15,12 +15,13 @@ const usage = (a, b, at = Math.floor(Date.now() / 1000)) => ({ at, rate_limits: 
 test("sidebar order and first page", async () => {
   const v = await boot();
   assert.equal(v.page, "dashboard");
-  assert.deepEqual(ids(v, "tc-page-").map((i) => i.slice(8)), ["dashboard", "usage", "new", "approval", "running", "done", "projects"]);
+  assert.deepEqual(ids(v, "tc-page-").map((i) => i.slice(8)), ["dashboard", "usage", "new", "approval", "running", "done", "projects", "settings"]);
   assert.equal(v.task.focused, 0);
 });
-test("no folder opens Projects; bad registry opens Projects", async () => {
+test("no folder opens Settings", async () => {
   const v = await boot({ folder: false });
-  assert.equal(v.page, "projects");
+  assert.equal(v.page, "settings");
+  assert.deepEqual([ids(v, "tc-folder"), ids(v, "tc-tasks-show"), ids(v, "tc-sync")], [["tc-folder"], [], []]);
   await click(v, "tc-page-dashboard");
   assert.equal(byId(v, "tc-dash-new"), undefined);
 });
@@ -129,10 +130,10 @@ test("narrow panels: two stats per row, titles above projects, short labels", as
     assert.equal(byId(v, ids(v, "tc-dash-2026")[0]).kids[1].kids.length, 2);
   }
 });
-test("without projects, Dashboard and New Task lead to Projects and keep the error", async () => {
+test("without projects, the pages that need them lead to Settings and keep the error", async () => {
   const v = await boot();
   Object.assign(v, { registry: null, error: "projects.yaml can't be read" });
-  for (const page of ["dashboard", "new"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "projects"); assert.equal(v.error, "projects.yaml can't be read"); }
+  for (const page of ["dashboard", "new", "projects"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "settings"); assert.equal(v.error, "projects.yaml can't be read"); }
 });
 test("approving one task keeps the others of the same terminal waiting", async () => {
   const v = await boot({ terminals: [{ address: "t1", state: "live", status: "idle", labels: {} }], tasks: { "2-a": task("approval", 1, { terminal: "t1" }), "1-b": task("approval", 2, { terminal: "t1" }) } });
@@ -313,4 +314,17 @@ test("limits the images, and a missing one stops the start and keeps the text", 
   assert.equal(v.task.value(), "x");
   assert.deepEqual(readdirSync(`${G.home}/coord/tasks`), []);
   G.files = null;
+});
+
+test("Settings has the folders and sync, Projects only projects", async () => {
+  const v = await boot();
+  await click(v, "tc-page-settings");
+  assert.match(body(v), /Coordinator folder\|~\/coord\|.*Tasks folder\|~\/coord\/tasks\|.*Sync/);
+  writeFileSync(`${G.home}/bin/open`, `#!/bin/sh\necho "$1" >> "${G.home}/opened"\n`, { mode: 0o755 });
+  await click(v, "tc-folder-show");
+  await click(v, "tc-tasks-show");
+  assert.equal(readFileSync(`${G.home}/opened`, "utf8"), `${G.home}/coord\n${G.home}/coord/tasks\n`);
+  await click(v, "tc-page-projects");
+  assert.doesNotMatch(body(v), /Coordinator folder|Tasks folder|Sync/);
+  assert.ok(byId(v, "tc-add"));
 });

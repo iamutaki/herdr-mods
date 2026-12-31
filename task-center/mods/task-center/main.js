@@ -38,6 +38,7 @@ const PAGES = [
   ["running", "Running", () => icon("play"), "ansi3"],
   ["done", "Completed", () => chrome("check"), "ansi2"],
   ["projects", "Projects", () => chrome("folder"), "ansi5"],
+  ["settings", "Settings", () => chrome("settings"), "muted"],
 ];
 const DRAFT = {
   type: [["single", "Single repository"], ["multi", "With submodules"]],
@@ -164,7 +165,7 @@ export default class TaskCenter extends View {
     this.watching?.cancel();
     this.watching = null;
     if (!this.folder) {
-      this.page = "projects";
+      this.page = "settings";
       return;
     }
     const names = Object.keys(AGENTS);
@@ -174,7 +175,7 @@ export default class TaskCenter extends View {
     try {
       await this.loadRegistry();
     } catch (e) {
-      this.page = "projects";
+      this.page = "settings";
       throw e;
     }
     const made = await exec("mkdir", ["-p", this.tasksDir()]);
@@ -458,7 +459,7 @@ export default class TaskCenter extends View {
     });
   }
 
-  // Resolves to true when synced. Problems show under Projects.
+  // Resolves to true when synced. Problems show under Settings.
   async syncNow(options = {}) {
     const s = this.syncOn();
     // `herdr-app check` runs this code too.
@@ -581,8 +582,8 @@ export default class TaskCenter extends View {
   show(page, cx) {
     this.stopEditing();
     // Without projects these pages are empty: go where that can be fixed.
-    const lost = !this.registry && ["dashboard", "new"].includes(page);
-    if (lost) page = "projects";
+    const lost = !this.registry && ["dashboard", "new", "projects"].includes(page);
+    if (lost) page = "settings";
     this.page = page;
     this.open = null;
     this.draft = null;
@@ -1088,9 +1089,9 @@ export default class TaskCenter extends View {
 
   // The images of the new task, and the button that adds one.
   imageStrip(t) {
-    const one = (item, i) => h_flex().id(`tc-image-${i}`).h(24).max_w(180).pl(3).pr(5).gap(6).items_center().rounded(6).bg(t.raised).text_size(11.5)
+    const one = (item, i) => h_flex().id(`tc-image-${i}`).h(24).max_w(180).pl(6).pr(5).gap(6).items_center().rounded(6).bg(t.raised).text_size(11.5)
       .tooltip(item.pasted ? "Pasted image" : tilde(item.path))
-      .child(image(item.path).size(18).flex_none().rounded(3))
+      .child(icon("image").size(13).flex_none().text_color(t.muted))
       .child(div().min_w(0).truncate().child(item.pasted ? "Pasted image" : item.path.split("/").at(-1)))
       .child(div().id(`tc-image-remove-${i}`).size(14).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted).cursor_pointer()
         .accessibility_label("Remove image").hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.removeImage(item, cx)).child("×"));
@@ -1229,10 +1230,7 @@ export default class TaskCenter extends View {
   }
 
   projectsPage(t) {
-    const folder = this.item(t, chrome("settings"), "Coordinator folder", this.folder ? tilde(this.folder) : "Choose the folder that holds projects.yaml", [
-      this.button(t, "tc-folder", this.folder ? "Change…" : "Choose…", (_e, cx) => this.chooseFolder(cx), { primary: !this.folder }),
-    ]);
-    if (!this.registry) return [this.card(t, [folder])];
+    if (!this.registry) return [];
     const projects = Object.entries(this.registry.projects);
     const max = (p) => p.max_parallel_workers ?? this.registry.defaults.max_parallel_workers ?? 1;
     return [
@@ -1253,9 +1251,30 @@ export default class TaskCenter extends View {
       ...(this.draft ? this.draftForm(t) : [
         h_flex().flex_none().justify_end().child(this.button(t, "tc-add", "Add Project…", (_e, cx) => this.pickProject(cx), { primary: true })),
       ]),
-      this.card(t, [folder]),
-      this.syncCard(t),
     ];
+  }
+
+  settingsPage(t) {
+    return [
+      this.card(t, [
+        this.item(t, chrome("folder"), "Coordinator folder", this.folder ? tilde(this.folder) : "Choose the folder that holds projects.yaml", [
+          ...(this.folder ? [this.button(t, "tc-folder-show", "Open", (_e, cx) => this.openFolder(this.folder, cx))] : []),
+          this.button(t, "tc-folder", this.folder ? "Change…" : "Choose…", (_e, cx) => this.chooseFolder(cx), { primary: !this.folder }),
+        ]),
+        ...(this.folder ? [this.item(t, icon("tasks"), "Tasks folder", tilde(this.tasksDir()), [
+          this.button(t, "tc-tasks-show", "Open", (_e, cx) => this.openFolder(this.tasksDir(), cx)),
+        ])] : []),
+      ]),
+      ...(this.registry ? [this.syncCard(t)] : []),
+    ];
+  }
+
+  // In the system's file manager.
+  openFolder(path, cx) {
+    this.attempt(cx, async () => {
+      const r = await exec("sh", ["-c", 'mkdir -p "$1" && if command -v open >/dev/null; then open "$1"; else xdg-open "$1"; fi', "sh", path]);
+      if (r.code) throw new Error(`The folder can't be opened: ${tilde(path)}`);
+    });
   }
 
   buttonView(t, placed) {
@@ -1356,7 +1375,7 @@ export default class TaskCenter extends View {
       return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task), together) };
     });
     if (this.isButton) return this.buttonView(t, placed);
-    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
+    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "settings" ? this.settingsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
     const compact = this.compact();
     return h_flex().id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
       .on_size_change((size, cx) => { this.width = size.width; this.height = size.height; cx.notify(); })
