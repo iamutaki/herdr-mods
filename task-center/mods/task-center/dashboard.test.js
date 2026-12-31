@@ -48,7 +48,7 @@ test("counts match lists, limit of 3, every link", async () => {
 test("Show all count, order, live states, broken file, long title", async () => {
   const long = "x".repeat(400);
   const v = await boot({ terminals: [{ address: "t1", state: "live", status: "working", labels: {} }, { address: "t2", state: "live", status: "blocked", labels: {} }],
-    tasks: { "5-a": task("running", 1, { terminal: "t1", title: long, project: "p".repeat(200) }), "4-b": task("running", 2, { terminal: "t2" }), "3-c": "{bad", "2-d": task("done", 1, { finished: "2020-01-01T00:00:00Z" }), "1-e": task("done", 2, { finished: undefined }), "0-f": task("running", 3, { machine: { id: "o", name: "laptop" } }) } });
+    tasks: { "5-a": task("running", 1, { terminal: "t1", title: long, project: "p".repeat(200) }), "4-b": task("running", 2, { terminal: "t2" }), "3-c": "{bad", "2-d": task("done", 1, { finished: new Date(Date.now() - 10 * 86400000).toISOString() }), "1-e": task("done", 2, { finished: undefined }), "0-f": task("running", 3, { machine: { id: "o", name: "laptop" } }) } });
   assert.deepEqual(nums(v), [2, 2, 2, 2]);
   const row = byId(v, "tc-dash-5-a");
   const [, title, place] = row.kids;
@@ -944,6 +944,27 @@ test("Start makes the task folder; Resume keeps the flat checkpoint of an older 
     assert.equal(sent.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a.md`), flat);
     assert.equal(sent.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a/checkpoint.md`), !flat);
     assert.equal(existsSync(`${G.home}/coord/tasks/1-a`), !flat);
+  }
+});
+
+test("loading archives old completed tasks, and Completed opens the archive", async () => {
+  const old = task("done", 1, { finished: "2020-03-05T00:00:00Z" });
+  for (const props of [{}, { part: "button" }]) {
+    await boot({ tasks: { "1-a": old }, props });
+    await idle();
+    assert.deepEqual(readdirSync(`${G.home}/coord/tasks/archive/2020-03`), ["1-a.json"]);
+  }
+  for (const width of [340, 720]) {
+    const v = await boot({ tasks: { "2-b": task("done", 2, { finished: now }) } });
+    await click(v, "tc-page-done");
+    assert.equal(byId(v, "tc-archive"), undefined);
+    mkdirSync(`${G.home}/coord/tasks/archive`);
+    await v.loadTasks();
+    v.width = width;
+    writeFileSync(`${G.home}/bin/open`, `#!/bin/sh\necho "$1" > "${G.home}/opened"\n`, { mode: 0o755 });
+    assert.equal(text(byId(v, "tc-archive")), "Open the archive folder");
+    await click(v, "tc-archive");
+    assert.equal(readFileSync(`${G.home}/opened`, "utf8").trim(), `${G.home}/coord/tasks/archive`);
   }
 });
 

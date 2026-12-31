@@ -11,23 +11,12 @@
 // Private projects are shared without their folder, which differs per computer:
 // projects.local.yaml stays here, and tasks/projects.yaml lists all of them.
 
-import { addBlocks, projectBlocks, withoutPath } from "./core.js";
+import { ARCHIVED, TASK, addBlocks, archivedRecords, belongsTo, beside, isLinked, projectBlocks, recordOf, taskFiles, unarchived, withoutPath } from "./core.js";
 
 const LOCAL = "projects.local.yaml";
 const SHARED = "tasks/projects.yaml";
 const MARKER = ".task-center";
-// A synced repository must not be able to write any other file.
-// Task files, worker files beside them or one folder deep, and the same in an
-// archive month. `archive` is no task id, in any case: macOS and Windows ignore it.
-const TASK = /^tasks\/(?:archive\/\d{4}-(?:0[1-9]|1[0-2])\/)?(?![Aa][Rr][Cc][Hh][Ii][Vv][Ee][./])[\w-]+(?:\.json|(?:\.[\w.-]+)?\.md|\/[\w-][\w.-]*\.md)$/;
-const ARCHIVED = /^tasks\/archive\/[\d-]+\//;
-const unarchived = (path) => path.replace(ARCHIVED, "tasks/");
-const recordOf = (path) => path.replace(/^(tasks\/(?:archive\/[\d-]+\/)?[^./]+)[./].*$/, "$1.json");
-const belongsTo = (path, record) => path.startsWith(record.slice(0, -4)) || path.startsWith(`${record.slice(0, -5)}/`);
-// Archived task files by the path their record had before.
-const archivedRecords = (paths) => new Map([...paths].filter((p) => TASK.test(p) && ARCHIVED.test(p) && p.endsWith(".json")).map((p) => [unarchived(p), p]));
-// Where a task file goes when its record is moved to `archived`.
-const beside = (path, archived) => path.replace("tasks/", archived.slice(0, archived.lastIndexOf("/") + 1));
+// A synced repository must not be able to write any other file than TASK.
 const parse = (text) => {
   try {
     const t = JSON.parse(text);
@@ -74,20 +63,13 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
   };
   const show = (hash) => git("cat-file", "blob", hash);
   const store = async (text) => (await run("sh", ["-c", 'text=$1; shift; printf %s "$text" | "$@"', "sh", text, "env", ...gitArgs(["hash-object", "-w", "--stdin"])])).trim();
-  // Every file in the tasks folder. Linked folders are not entered.
-  const allFiles = async () => (await run("sh", ["-c", 'cd "$1/tasks" && find . -mindepth 1 -maxdepth 4 \\( -type f -print \\) -o \\( -type l -exec test -f {} \\; -print \\)', "sh", folder]))
-    .split("\n").filter(Boolean).map((p) => `tasks/${p.slice(2)}`);
+  const allFiles = () => taskFiles(io, folder);
+  const linked = (path) => isLinked(io, folder, path);
   const localFiles = async () => {
     const paths = (await allFiles()).filter((p) => TASK.test(p));
     if (!paths.length) return new Map();
     const hashes = (await git("hash-object", "--no-filters", "--", ...paths)).trim().split("\n");
     return new Map(paths.map((p, i) => [p, hashes[i]]));
-  };
-  // Whether a task file, or a folder on the way to it, is a link.
-  const linked = async (path) => {
-    const parts = path.split("/");
-    for (let n = 2; n <= parts.length; n++) if (!(await io.exec("test", ["-L", full(parts.slice(0, n).join("/"))])).code) return true;
-    return false;
   };
   // Never overwrites.
   const move = async (from, to) => {

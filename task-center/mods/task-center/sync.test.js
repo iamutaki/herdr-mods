@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { projectBlocks } from "./core.js";
+import { archiveTasks, projectBlocks } from "./core.js";
 import { pickTask, repoName, sync } from "./sync.js";
 
 const exec = (command, args) => new Promise((done) => execFile(command, args, (e, stdout, stderr) => done({ code: e ? e.code ?? 1 : 0, stdout, stderr })));
@@ -564,4 +564,17 @@ test("a former owner moves its copy when a takeover and an archive passed it by"
     assert.ok(a.get(`${MONTH}/${f}`), f);
   }
   assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+});
+
+test("the monthly archive reaches the other computer", async (t) => {
+  const { root, pcs: [a, b], git } = await shared(t);
+  a.put("tasks/1.json", { ...a.task("1"), finished: "2026-01-05T00:00:00Z" });
+  a.put("tasks/1.image-1.png", "old");
+  await a.sync();
+  await b.sync();
+  assert.equal(await archiveTasks({ exec, read }, { folder: a.folder, state: join(root, "a-state"), me: "a", isLive: () => false, sync: () => a.sync() }), true);
+  await b.sync();
+  assert.deepEqual(await files(git), FILES.map((f) => `${MONTH}/${f}`).sort());
+  for (const f of FILES) assert.ok(a.get(`${MONTH}/${f}`) && b.get(`${MONTH}/${f}`) && !b.get(`tasks/${f}`), f);
+  assert.equal(a.get(`${MONTH}/1.image-1.png`), "old");
 });
