@@ -98,7 +98,7 @@ export default class TaskCenter extends View {
     this.draft = null; // the project being added
     this.editing = null; // the project whose default agents are edited: { name, roles }, roles being the New Task ones to put back
     this.choice = {}; // task id -> { option, asked }: the option selected, and the question it answers
-    this.replyTo = null; // the id of the task being answered
+    this.replyTo = null; // { id, asked, stale }: the task being answered, the question it is for, and whether that changed since
     this.resuming = null; // the id of the task being resumed; its choice is this.roles.resume
     this.drag = null; // where a drag of the task text's lower edge began
     this.taskSize = shared(TASK_SIZE) ?? null; // the height chosen by dragging
@@ -207,6 +207,10 @@ export default class TaskCenter extends View {
   async loadTasks() {
     const r = await exec("sh", ["-c", 'for f in "$1"/*.json; do [ -f "$f" ] || continue; printf "\\036%s\\n" "$f"; cat "$f"; done; true', "sh", this.tasksDir()]);
     this.tasks = parseTasks(r.stdout);
+    // An answer that was prepared for another question must not come back for a later one.
+    const asks = (id, asked) => this.tasks.some((task) => task.id === id && question(task) === asked);
+    for (const [id, { asked }] of Object.entries(this.choice)) if (!asks(id, asked)) delete this.choice[id];
+    if (this.replyTo && !asks(this.replyTo.id, this.replyTo.asked)) this.replyTo.stale = true;
   }
 
   // Reloads the tasks when a file changes, until another folder is chosen.
@@ -764,13 +768,13 @@ export default class TaskCenter extends View {
     });
   }
 
-  // Sends the person's answer to the agent, once, and moves the task on.
   // The option selected for what the task asks now.
   chosenOption(task) {
     const choice = this.choice[task.id];
     return choice?.asked === question(task) ? choice.option : undefined;
   }
 
+  // Sends the person's answer to the agent, once, and moves the task on.
   // `task` as it was shown: the answer is not sent when the file asks something else by now.
   answer(task, text, note, cx) {
     if (this.answering) return;
@@ -799,17 +803,25 @@ export default class TaskCenter extends View {
   }
 
   toggleReply(task, cx) {
-    this.replyTo = this.replyTo === task.id ? null : task.id;
+    const { id, stale } = this.replyTo ?? {};
+    // After the question changed, pressing Reply again takes the text over to the new one.
+    const keep = id === task.id && stale;
+    this.replyTo = id === task.id && !stale ? null : { id: task.id, asked: question(task), stale: false };
     this.resuming = null;
-    this.reply.set_value("");
+    if (!keep) this.reply.set_value("");
     if (this.replyTo) this.reply.focus();
     cx.notify();
   }
 
   sendReply(cx) {
-    const task = this.tasks.find((t) => t.id === this.replyTo);
+    if (!this.replyTo) return;
+    const { id, asked, stale } = this.replyTo;
+    const task = this.tasks.find((t) => t.id === id);
     const text = this.reply.value().trim();
-    if (task && text) this.answer(task, replied(task, text), "Answered, continuing", cx);
+    if (stale || !task || question(task) !== asked) {
+      this.error = `Not sent: ${task ? `"${task.title}"` : "the task"} changed while you were typing. Your text is kept.`;
+      cx.notify();
+    } else if (text) this.answer(task, replied(task, text), "Answered, continuing", cx);
   }
 
   close() {
@@ -1081,7 +1093,7 @@ export default class TaskCenter extends View {
     const waiting = page === "approval";
     const elsewhere = this.elsewhere(task);
     const canResume = !task.broken && label !== "Working" && Boolean(this.registry);
-    const replying = canReply && this.replyTo === task.id;
+    const replying = canReply && this.replyTo?.id === task.id;
     const free = !this.answering;
     const choice = this.chosenOption(task);
     const choosing = canReply && task.options.length > 0;
@@ -1116,9 +1128,11 @@ export default class TaskCenter extends View {
           choosing ? this.button(t, `tc-choose-${task.id}`, "Send Choice", (_e, cx) => this.answer(task, chosen(task, choice), `Chosen: ${choice}`, cx), { primary: true, enabled: Boolean(choice) && free })
           : this.button(t, `tc-approve-${task.id}`, "Approve", (_e, cx) => this.answer(task, approval(task), "Approved, continuing", cx), { primary: true, enabled: Boolean(task.note) && free }),
         ] : [])] : []),
+      ...(replying && this.replyTo.stale ? [div().px(12).py(7).text_size(11.5).line_height("16px").text_color(t.blocked)
+        .child("The question changed while you were typing. Press Reply… to answer this one with your text.")] : []),
       ...(replying ? [h_flex().px(8).py(7).gap(6).items_center()
         .child(Input.new(this.reply).flex_1().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
-        .child(this.button(t, `tc-send-${task.id}`, "Send", (_e, cx) => this.sendReply(cx), { primary: true, enabled: Boolean(this.reply.value().trim()) && free }))] : []),
+        .child(this.button(t, `tc-send-${task.id}`, "Send", (_e, cx) => this.sendReply(cx), { primary: true, enabled: Boolean(this.reply.value().trim()) && free && !this.replyTo.stale }))] : []),
       ...(canResume && this.resuming === task.id ? [this.resumeForm(t, task, live)] : []),
     ]);
   }

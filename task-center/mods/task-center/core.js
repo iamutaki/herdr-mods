@@ -262,7 +262,7 @@ export const approval = (task) => `Approved: "${task.note || task.title}". This 
 
 export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for: "${task.note}"` : ""}. This covers only what is quoted. ${named(task)}`;
 
-export const replied = (task, text) => `${named(task)} Reply: ${text}`;
+export const replied = (task, text) => `${named(task)} Reply${task.note ? ` to "${task.note}"` : ""}: ${text}`;
 
 // What a task asks. An answer belongs to one question and to no later one.
 export const question = ({ state, note, options }) => JSON.stringify([state, note ?? "", (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim())]);

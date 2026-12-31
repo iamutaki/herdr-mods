@@ -193,3 +193,56 @@ test("nothing is sent when the file asks something else by now", async () => {
     assert.match(body(v), /Q2/);
   }
 });
+
+const put = (note, extra = {}) => writeFileSync(`${G.home}/coord/tasks/2-a.json`, JSON.stringify({ ...waiting(note), ...extra }));
+const submit = async (v) => { v.reply.on_.submit(null, cx); await idle(); };
+test("a reply is not sent to a question that came while typing", async () => {
+  for (const next of [{ note: "Delete the production database?" }, { note: "Keep the old table?", options: ["Yes"] }, { note: "Working", state: "running" }]) {
+    const v = await boot({ terminals: idleTerminal(), tasks: { "2-a": waiting("Keep the old table?") } });
+    await click(v, "tc-page-approval");
+    await click(v, "tc-reply-2-a");
+    v.reply.set_value("yes");
+    put(next.note, next);
+    await v.loadTasks();
+    assert.equal(byId(v, "tc-send-2-a")?.a.on_click, undefined);
+    await submit(v);
+    assert.deepEqual(sent(), []);
+    assert.equal(v.reply.value(), "yes");
+    assert.match(v.error, /changed while you were typing/);
+    // Even when the first question comes back, the person has to look again.
+    put("Keep the old table?");
+    await v.loadTasks();
+    await submit(v);
+    assert.deepEqual(sent(), []);
+    assert.match(body(v), /Press Reply… to answer this one/);
+    await click(v, "tc-reply-2-a");
+    assert.equal(v.reply.value(), "yes");
+    await click(v, "tc-send-2-a");
+    assert.deepEqual(sent(), ['Task: "Same title" (2-a). Reply to "Keep the old table?": yes']);
+  }
+});
+test("Enter sends a reply, and Reply… closes and clears it", async () => {
+  const v = await boot({ terminals: idleTerminal(), tasks: { "2-a": waiting("Push?") } });
+  await click(v, "tc-page-approval");
+  await submit(v);
+  await click(v, "tc-reply-2-a");
+  v.reply.set_value("no");
+  await click(v, "tc-reply-2-a");
+  assert.equal(byId(v, "tc-send-2-a"), undefined);
+  await click(v, "tc-reply-2-a");
+  assert.equal(v.reply.value(), "");
+  v.reply.set_value("yes");
+  await submit(v);
+  assert.equal(sent().length, 1);
+});
+test("an old choice does not come back with the same question", async () => {
+  const options = { options: ["Yes", "No"] };
+  const v = await boot({ terminals: idleTerminal(), tasks: { "2-a": waiting("Push?", options.options) } });
+  await click(v, "tc-page-approval");
+  await click(v, "tc-option-2-a-0");
+  put("Working", { state: "running" });
+  await v.loadTasks();
+  put("Push?", options);
+  await v.loadTasks();
+  assert.equal(byId(v, "tc-choose-2-a").a.on_click, undefined);
+});
