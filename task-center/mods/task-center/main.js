@@ -13,7 +13,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath } from "./core.js";
 import { repoName, sync } from "./sync.js";
-import { readCodex, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
+import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
 const FOLDER = "task-center.folder";
 const SYNC = "task-center.sync"; // { folder, repo } while sync is on
@@ -46,6 +46,15 @@ const DRAFT = {
 const PANEL = "task-center";
 const docked = (node) => node?.id === PANEL || Boolean(node?.children?.some(docked));
 const RECENT_DAYS = "7"; // for agents that report no limits
+// Installed agents that report no limits: the command that tells their recent
+// use, and how to read it. Cursor and Gemini only have session files to count.
+const countFiles = (folder, ...match) => ["sh", ["-c", 'cd "$HOME/$1" 2>/dev/null || { echo 0; exit; }; shift; find . "$@" | wc -l', "sh", folder, ...match, "-mtime", `-${RECENT_DAYS}`]];
+const RECENT = {
+  opencode: [["opencode", ["stats", "--days", RECENT_DAYS, "--json"]], readOpenCode],
+  hermes: [["hermes", ["insights", "--days", RECENT_DAYS]], readHermes],
+  cursor: [countFiles(".cursor/projects", "-path", "*/agent-transcripts/*", "-name", "*.jsonl", "-not", "-path", "*/subagents/*"), readCount],
+  gemini: [countFiles(".gemini/tmp", "-path", "*/chats/*", "-name", "session-*"), readCount],
+};
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LISTED = 3; // tasks per list on the dashboard
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
@@ -111,7 +120,7 @@ export default class TaskCenter extends View {
     cx.timer.every(30000, () => { if (window()?.visible) usage(); });
     usage();
     this.codex = []; // Codex accounts, last used first
-    this.recent = {}; // agent -> { sessions, tokens }
+    this.recent = {}; // agent -> { sessions, tokens }, or null when it can't be read
     // Slower to read, so less often.
     cx.timer.every(300000, (cx) => { if (window()?.visible) this.loadOthers(cx); });
     this.loadOthers(cx);
@@ -241,10 +250,10 @@ export default class TaskCenter extends View {
       cx.notify();
     });
     if (this.page !== "usage") return;
-    for (const [agent, args, read] of [["opencode", ["stats", "--days", RECENT_DAYS, "--json"], readOpenCode], ["hermes", ["insights", "--days", RECENT_DAYS], readHermes]]) {
+    for (const [agent, [[bin, args], read]] of Object.entries(RECENT)) {
       if (!this.installed.includes(agent)) continue;
       cx.spawn(async (cx) => {
-        const r = await exec(AGENTS[agent].bin, args).catch(() => null);
+        const r = await exec(bin, args).catch(() => null);
         this.recent[agent] = r?.code === 0 ? read(r.stdout) : null;
         cx.notify();
       });
@@ -295,17 +304,19 @@ export default class TaskCenter extends View {
         .child(div().flex_1().h(4).rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(this.usageColor(t, l.used) ?? t.accent).w(`${l.used}%`)))
         .child(h_flex().w(32).flex_none().justify_end().text_color(this.usageColor(t, l.used) ?? t.foreground).child(`${Math.floor(l.used)}%`))
         .children(this.compact() ? [] : [h_flex().w(44).flex_none().justify_end().text_size(11.5).text_color(t.muted).child(l.resets ? timeUntil(l.resets - Date.now()) : "–")])));
-    const recent = Object.entries(this.recent).filter(([, r]) => r?.sessions);
-    return [this.card(t, [
+    const recent = Object.keys(RECENT).filter((agent) => this.installed.includes(agent));
+    const recentText = (r) => (r === undefined ? "Loading…" : !r ? "No data" : !r.sessions ? "No recent use"
+      : `${r.sessions} ${r.sessions === 1 ? "session" : "sessions"}${r.tokens === undefined ? "" : ` · ${short(r.tokens)} tokens`}`);
+    return [...(!this.installed.includes("claude") && !on ? [] : [this.card(t, [
       h_flex().flex_none().h(36).pl(12).pr(6).gap(8).items_center().text_size(13)
         .child(this.agentIcon("claude")).child(div().flex_1().child("Claude Code"))
         .children(usageOn === null || usageOn === "other" ? [] : [this.button(t, "tc-usage", on ? "Turn Off" : "Turn On", (_e, cx) => this.switchUsage(!on, cx), { primary: !on })]),
       ...limits.map(limit(usage?.at)),
       ...(about ? [div().px(12).py(7).text_size(11.5).line_height("16px").text_color(t.muted).child(about)] : []),
-    ]),
+    ])]),
     ...(this.codex.length ? [this.card(t, [head(this.agentIcon("codex"), "Codex"), ...this.codex.map(account)])] : []),
     ...(recent.length ? [this.card(t, [
-      ...recent.map(([agent, r]) => head(this.agentIcon(agent), AGENTS[agent].label, `${r.sessions} ${r.sessions === 1 ? "session" : "sessions"} · ${short(r.tokens)} tokens`)),
+      ...recent.map((agent) => head(this.agentIcon(agent), AGENTS[agent].label, recentText(this.recent[agent]))),
       div().px(12).py(7).text_size(11.5).text_color(t.muted).child(`Last ${RECENT_DAYS} days on this computer. These agents report no limits.`),
     ])] : [])];
   }

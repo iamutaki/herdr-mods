@@ -75,6 +75,9 @@ export function readHermes(text) {
   return Number.isFinite(sessions) && Number.isFinite(tokens) ? { sessions, tokens } : null;
 }
 
+// A bare number of sessions, for agents that don't tell their tokens.
+export const readCount = (text) => (/^\s*\d+\s*$/.test(text) ? { sessions: Number(text) } : null);
+
 export const short = (n) => (n >= 999500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
 
 export function timeUntil(ms) {
