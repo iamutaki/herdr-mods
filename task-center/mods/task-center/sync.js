@@ -208,12 +208,20 @@ export async function sync(io, { folder, dir, url, me, checkPrivate, onlyIfChang
 
     // Push this computer's own changes on top.
     const own = [];
-    for (const [path, hash] of await localFiles()) {
+    const now = await localFiles();
+    for (const [path, hash] of now) {
       if (theirs.get(path) !== hash && await isMine(path, archived) && !(await superseded(path)) && (!path.endsWith(".json") || await record(path))) own.push(path);
     }
     await (remote ? git("read-tree", remote) : git("read-tree", "--empty"));
     if (own.length) await git("add", "-f", "--", ...own);
-    if (moved.size) await git("update-index", "--force-remove", "--", ...moved);
+    // An old path leaves only when its copy, under this computer's record, is in this commit or already there.
+    const gone = [];
+    for (const path of moved) {
+      const to = archivedHere.get(recordOf(path));
+      const copy = beside(path, to);
+      if (await isMine(to, archived) && (own.includes(copy) || (theirs.has(copy) && theirs.get(copy) === now.get(copy)))) gone.push(path);
+    }
+    if (gone.length) await git("update-index", "--force-remove", "--", ...gone);
     const entries = [];
     if (missing.size) entries.push([SHARED, list]);
     if (theirs.has(LOCAL)) await git("update-index", "--force-remove", LOCAL);

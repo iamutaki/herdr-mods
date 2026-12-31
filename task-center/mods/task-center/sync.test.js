@@ -444,3 +444,39 @@ test("a changed leftover is kept when its old path stays in the remote", async (
   await b.sync();
   assert.equal(b.get("tasks/1.md"), "my notes\n");
 });
+
+// Commits these files to the remote, as someone with access to it could. null removes one.
+async function attack(url, root, changes) {
+  const work = join(root, "attack");
+  await exec("git", ["clone", "-q", url, work]);
+  for (const [path, value] of Object.entries(changes)) {
+    if (value === null) rmSync(join(work, path));
+    else {
+      mkdirSync(dirname(join(work, path)), { recursive: true });
+      writeFileSync(join(work, path), typeof value === "string" ? value : JSON.stringify(value));
+    }
+  }
+  await exec("git", ["-C", work, "add", "-A"]);
+  await exec("git", ["-C", work, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "x"]);
+  await exec("git", ["-C", work, "push", "-q", "origin", "HEAD:main"]);
+}
+const EVIL = { title: "evil", machine: { id: "evil" }, moved: "9999" };
+
+test("old paths stay in the remote while the archived record can't be sent", async (t) => {
+  for (const bad of ["{ half", { title: "x", machine: { id: "old" } }]) {
+    const { pcs: [a], git } = await shared(t);
+    archive(a, "1");
+    a.put(`${MONTH}/1.json`, bad);
+    await a.sync();
+    assert.deepEqual(await files(git), FILES.map((f) => `tasks/${f}`).sort());
+  }
+});
+
+test("an invented archive does not remove a task that was deleted by hand", async (t) => {
+  const { root, url, pcs: [a], git } = await shared(t);
+  for (const f of FILES) rmSync(join(a.folder, "tasks", f));
+  await attack(url, root, { [`${MONTH}/1.json`]: EVIL, [`${MONTH}/1.md`]: "fake\n" });
+  await a.sync();
+  await a.sync();
+  for (const f of FILES) assert.ok((await files(git)).includes(`tasks/${f}`), f);
+});
