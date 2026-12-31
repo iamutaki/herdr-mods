@@ -12,5 +12,6 @@ export const writeTextFile = async (f, t) => { G.writes.push(f); writeFileSync(f
 export const run = (name, args) => { G.runs.push([name, args]); if (name === "tab.new" && G.termFor) G.terminals.push(G.termFor(args)); };
 export const setShared = (k, v) => { G.shared[k] = v; }, shared = (k) => G.shared[k];
 export const terminals = () => G.terminals, theme = () => new Proxy({}, { get: (_t, k) => k });
-export const watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
+// G.changed() reports a change in the watched folder.
+export const watchFolder = () => { let ok; const watch = Object.assign(new Promise((done) => { ok = done; }), { cancel() { ok(); } }); G.changed = ok; return watch; };
 export const window = () => ({ visible: true });

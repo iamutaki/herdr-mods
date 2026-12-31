@@ -1,4 +1,5 @@
-import { after } from "node:test";
+import { after, afterEach } from "node:test";
+import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { G, busy } from "./stub-herdr.js";
@@ -9,7 +10,10 @@ const homes = [];
 after(() => homes.forEach((home) => rmSync(home, { recursive: true, force: true })));
 export const yaml = (names) => "defaults:\n" + ["coordinator","developer","tester","reviewer"].map((r) => `  ${r}:\n    agent: claude\n`).join("") + "projects:\n" + names.map((n) => `  ${n}:\n    path: "~/x/${n}"\n`).join("");
 let jobs = [], timers = [];
-export const cx = { notify() {}, spawn: (f) => jobs.push(Promise.resolve().then(() => f(cx)).catch((e) => { console.log("JOB ERROR", e); })), timer: { every: (ms, f) => timers.push([ms, f]) }, sleep: async () => {}, stop_propagation() {} };
+// Work that fails in the background fails the test.
+const failed = [];
+afterEach(() => assert.deepEqual(failed.splice(0), []));
+export const cx = { notify() {}, spawn: (f) => jobs.push(Promise.resolve().then(() => f(cx)).catch((e) => { failed.push(e); })), timer: { every: (ms, f) => timers.push([ms, f]) }, sleep: async () => {}, stop_propagation() {} };
 export const idle = async () => { for (let quiet = 0; quiet < 20; ) { await new Promise((r) => setTimeout(r, 2)); quiet = busy.n ? 0 : quiet + 1; } };
 export async function boot({ tasks = {}, names = ["alpha", "beta"], folder = true, settings, usage, terminals = [], props = {}, layout = null } = {}) {
   const home = mkdtempSync(`${tmpdir()}/tc-`);

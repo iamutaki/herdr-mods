@@ -64,6 +64,9 @@ export default class TaskCenter extends View {
   init(_props, cx) {
     this.error = null;
     this.tasks = [];
+    // loadTasks uses these, in the sidebar button too.
+    this.choice = {}; // task id -> { option, asked }: the option selected, and the question it answers
+    this.replyTo = null; // { id, asked, stale }: the task being answered, the question it is for, and whether that changed since
     this.isButton = props()?.part === "button";
     this.isPanel = props()?.part === "panel";
     if (this.isButton) {
@@ -97,8 +100,6 @@ export default class TaskCenter extends View {
     this.filter.on("submit", (_e, cx) => this.pickFirst(cx));
     this.draft = null; // the project being added
     this.editing = null; // the project whose default agents are edited: { name, roles }, roles being the New Task ones to put back
-    this.choice = {}; // task id -> { option, asked }: the option selected, and the question it answers
-    this.replyTo = null; // { id, asked, stale }: the task being answered, the question it is for, and whether that changed since
     this.resuming = null; // the id of the task being resumed; its choice is this.roles.resume
     this.drag = null; // where a drag of the task text's lower edge began
     this.taskSize = shared(TASK_SIZE) ?? null; // the height chosen by dragging

@@ -246,3 +246,18 @@ test("an old choice does not come back with the same question", async () => {
   await v.loadTasks();
   assert.equal(byId(v, "tc-choose-2-a").a.on_click, undefined);
 });
+
+test("the sidebar button follows the tasks", async () => {
+  const v = await boot({ props: { part: "button" }, terminals: idleTerminal(), tasks: { "2-a": waiting("Push?") } });
+  const count = () => { v.width = 200; return text(v.render()); };
+  assert.match(count(), /Task Center\|1$/);
+  assert.ok(v.watching);
+  put("Working", { state: "running" });
+  G.changed();
+  await idle();
+  assert.match(count(), /Task Center$/);
+  put("Push?");
+  G.changed();
+  await idle();
+  assert.match(count(), /Task Center\|1$/);
+});
