@@ -1,0 +1,3 @@
+# Private projects and task state: never publish
+projects.local.yaml
+tasks/

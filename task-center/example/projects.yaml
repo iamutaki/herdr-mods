@@ -1,0 +1,30 @@
+version: 1
+
+defaults:
+  coordinator:
+    agent: claude
+    model: opus
+    effort: high
+  developer:
+    agent: claude
+    model: sonnet
+    effort: medium
+  tester:
+    agent: claude
+    model: sonnet
+    effort: medium
+  reviewer:
+    agent: claude
+    model: opus
+    effort: high
+  max_parallel_workers: 3
+
+projects:
+  website:
+    path: ~/Code/website
+    type: repository
+
+  mobile-app:
+    path: ~/Code/mobile-app
+    type: repository
+    max_parallel_workers: 2

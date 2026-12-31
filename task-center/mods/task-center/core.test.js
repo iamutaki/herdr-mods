@@ -1,0 +1,131 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { AGENTS, addProject, approval, argv, byFinished, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectName, taskTitle, timeLabel, validModel, workerCommand } from "./core.js";
+
+test("builds each agent's command", () => {
+  assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
+  assert.deepEqual(argv({ agent: "hermes", model: "x/y", effort: "low" }), ["hermes", "chat", "--model", "x/y", "--reasoning", "low"]);
+  assert.deepEqual(argv({ agent: "opencode", model: "a/b", effort: "" }), ["opencode", "mini", "--model", "a/b"]);
+  assert.deepEqual(argv({ agent: "claude", model: "", effort: "" }), ["claude"]);
+});
+
+test("passes the first message the way each agent takes it", () => {
+  assert.deepEqual(launch({ agent: "claude" }, "Hi"), { argv: ["claude"], task: "Hi" });
+  assert.deepEqual(launch({ agent: "hermes", model: "m" }, "Hi"), { argv: ["hermes", "chat", "--model", "m", "-q", "Hi"] });
+  assert.deepEqual(launch({ agent: "opencode" }, "Hi"), { argv: ["opencode", "mini", "--prompt", "Hi"] });
+  assert.equal(workerCommand({ agent: "claude", model: "opus" }), 'claude --model opus "<brief>"');
+  assert.equal(workerCommand({ agent: "hermes" }), 'hermes chat -q "<brief>"');
+});
+
+test("leaves out an effort the agent does not support", () => {
+  assert.deepEqual(argv({ agent: "cursor", model: "auto", effort: "high" }), ["cursor-agent", "--model", "auto"]);
+});
+
+test("rejects unknown agents and quotes shell characters", () => {
+  assert.throws(() => argv({ agent: "nope" }));
+  assert.equal(command({ agent: "claude", model: "opus[1m];ls" }), "claude --model 'opus[1m];ls'");
+  assert.equal(command({ agent: "claude", model: "a'b" }), "claude --model 'a'\\''b'");
+});
+
+test("accepts one-word models only", () => {
+  for (const ok of ["", "opus", "opencode-go/glm-5.4"]) assert.ok(validModel(ok), ok);
+  for (const bad of ["--yolo", "opus --yolo", " "]) assert.ok(!validModel(bad), bad);
+});
+
+test("reads model lists", () => {
+  const cursor = "\x1b[2K\x1b[GLoading models…\n\x1b[2K\x1b[1A\x1b[2K\x1b[GAvailable models\n\nauto - Auto  (current, default)\ngpt-5.2 - GPT-5.2\n";
+  assert.deepEqual(parseModels("cursor", cursor), ["auto", "gpt-5.2"]);
+  assert.deepEqual(parseModels("opencode", "opencode/big-pickle\nsome notice here\n"), ["opencode/big-pickle"]);
+});
+
+const example = readFileSync(new URL("../../example/projects.yaml", import.meta.url), "utf8");
+
+test("reads the example projects.yaml, with usable defaults", () => {
+  const y = parseYamlMaps(example);
+  for (const p of Object.values(y.projects)) assert.ok(p.path);
+  for (const role of ["coordinator", "developer", "tester", "reviewer"]) {
+    const d = y.defaults[role];
+    assert.ok(AGENTS[d.agent].efforts.includes(d.effort), role);
+  }
+  assert.throws(() => parseYamlMaps("a:\n  - b"));
+});
+
+test("adds projects without touching the rest", () => {
+  const one = addProject(example, { name: "shop", path: "~/Code/my shop", multi: true });
+  assert.ok(one.startsWith(example.trimEnd()));
+  assert.equal(parseYamlMaps(one).projects.shop.discovery.source, "git-submodules");
+  assert.throws(() => addProject(one, { name: "shop", path: "~/x" }), /already exists/);
+  assert.throws(() => addProject(example, { name: "x", path: "~/a #b" }), /can't be written/);
+  assert.equal(parseYamlMaps(addProject("version: 1\n", { name: "a", path: "/a" })).projects.a.path, "/a");
+  const middle = parseYamlMaps(addProject("projects:\n  a:\n    path: /a\n\nother:\n  k: v\n", { name: "b", path: "/b" }));
+  assert.deepEqual([Object.keys(middle.projects), middle.other], [["a", "b"], { k: "v" }]);
+});
+
+test("merges private projects and starts a new file", () => {
+  const local = addProject("", { name: "secret", path: "~/Code/secret" });
+  assert.equal(local, 'projects:\n  secret:\n    path: "~/Code/secret"\n    type: repository\n');
+  const base = parseYamlMaps(example);
+  const merged = mergeMaps(base, { projects: { ...parseYamlMaps(local).projects, website: { max_parallel_workers: "1" } } });
+  assert.deepEqual(Object.keys(merged.projects), ["website", "mobile-app", "secret"]);
+  assert.deepEqual(merged.projects.website, { path: "~/Code/website", type: "repository", max_parallel_workers: "1" });
+  assert.equal(base.projects.website.max_parallel_workers, undefined);
+});
+
+test("names projects and tasks", () => {
+  assert.equal(projectName("/Users/me/My Shop/"), "my-shop");
+  assert.equal(taskTitle("\n Fix it\nmore"), "Fix it");
+  assert.equal(taskTitle("x".repeat(80)).length, 60);
+});
+
+test("reads task files, newest first, and shows broken ones", () => {
+  const out = '\x1e/t/1.json\n{"title":"A","state":"done"}\n\x1e/t/2.json\n{oops';
+  const [b, a] = parseTasks(out);
+  assert.deepEqual([a.id, a.title, a.file], ["1", "A", "/t/1.json"]);
+  assert.deepEqual([b.broken, b.state], [true, "approval"]);
+  assert.deepEqual(parseTasks(""), []);
+  assert.deepEqual([a.options, b.options], [[], []]);
+  assert.deepEqual(parseTasks('\x1e/t/3.json\n{"title":"C","options":["Red",2," ","Blue"]}')[0].options, ["Red", "Blue"]);
+});
+
+test("orders completed tasks by finish time and labels it", () => {
+  const a = { id: "a", created: "2026-01-01T00:00:00Z", finished: "2026-01-05T00:00:00Z" };
+  const b = { id: "b", created: "2026-01-02T00:00:00Z", finished: "2026-01-03T00:00:00Z" };
+  const c = { id: "c", created: "2026-01-04T00:00:00Z" };
+  assert.deepEqual([b, c, a, { id: "d" }].sort(byFinished).map((t) => t.id), ["a", "c", "b", "d"]);
+  assert.equal(timeLabel(new Date(2026, 0, 5, 9, 7).toISOString()), "5 Jan 2026, 09:07");
+  assert.equal(timeLabel(undefined), "");
+  assert.equal(timeLabel("soon"), "");
+});
+
+test("places tasks by file state and live terminal", () => {
+  const at = (state, status) => placeTask({ state }, status && { state: "live", status });
+  assert.equal(at("done").page, "done");
+  assert.equal(at("running", "working").label, "Working");
+  assert.equal(at("running", "blocked").page, "approval");
+  assert.equal(at("approval", "done").page, "approval");
+  assert.equal(at("approval").page, "approval");
+  assert.ok(at("approval", "idle").canReply);
+  assert.ok(!at("approval").canReply);
+  // A permission prompt in the terminal must be answered there.
+  assert.ok(!at("approval", "blocked").canReply);
+  assert.equal(at("approval", "working").page, "running");
+  assert.ok(at("running").stopped);
+  assert.ok(placeTask({ state: "running" }, { state: "finished" }).stopped);
+});
+
+test("quotes what was approved", () => {
+  assert.match(approval({ title: "T", note: "Push fix/1" }), /^Approved: "Push fix\/1"\./);
+  assert.match(chosen({ note: "Color?" }, "Red"), /^Chosen: "Red", for: "Color\?"\./);
+  assert.match(chosen({ note: "" }, "Red"), /^Chosen: "Red"\./);
+  assert.match(approval({ title: "T", note: "" }), /^Approved: "T"\./);
+});
+
+test("writes the coordinator's first message", () => {
+  const c = { agent: "claude", model: "sonnet", effort: "medium" };
+  const m = message({ task: " Fix it\nnow ", project: "shop", developer: c, tester: { ...c, model: "haiku" }, reviewer: { ...c, model: "opus" }, workers: 2, file: "/t/1.json" });
+  assert.match(m, /^Project: shop\nDeveloper command: claude --model sonnet --effort medium "<brief>"\nTester command: claude --model haiku --effort medium "<brief>"\nReviewer command: claude --model opus --effort medium "<brief>"\nMax parallel workers: 2\nTask file: \/t\/1\.json\n/);
+  assert.ok(!m.includes("private"));
+  assert.match(message({ task: "x", project: "s", isPrivate: true, developer: c, tester: c, reviewer: c, workers: 1, file: "/f" }), /This project is private/);
+  assert.ok(m.endsWith("\n\nTask:\nFix it\nnow"));
+});
