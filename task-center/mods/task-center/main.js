@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath } from "./core.js";
+import { AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -46,6 +46,7 @@ const DRAFT = {
 const PANEL = "task-center";
 const docked = (node) => node?.id === PANEL || Boolean(node?.children?.some(docked));
 const RECENT_DAYS = "7"; // for agents that report no limits
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LISTED = 3; // tasks per list on the dashboard
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
@@ -329,8 +330,6 @@ export default class TaskCenter extends View {
           .children(items.length > LISTED ? [div().id(`tc-all-${page}`).text_color(t.accent).cursor_pointer().on_click((_e, cx) => this.show(page, cx)).child(`Show all ${items.length}`)] : []))
         .child(items.length ? this.card(t, items.slice(0, LISTED).map(line)) : div().px(4).text_size(12).text_color(t.dim).child(EMPTY[page]));
     };
-    const today = new Date().toDateString();
-    const finished = done.filter((p) => new Date(p.task.finished ?? "").toDateString() === today).length;
     const limits = this.claudeLimits();
     return [
       h_flex().flex_none().gap(compact ? 6 : 8).children([
@@ -341,12 +340,32 @@ export default class TaskCenter extends View {
       ].map(stat)),
       list("approval", "Needs Approval", approval),
       list("running", "Running", running),
-      ...(finished || limits.length ? [h_flex().flex_none().px(4).gap(10).items_center().text_size(11.5).text_color(t.muted)
-        .child(div().flex_1().min_w(0).truncate().child(finished ? `${finished} completed today` : ""))
+      this.doneChart(t, done.map((p) => p.task)),
+      ...(limits.length ? [h_flex().flex_none().px(4).gap(10).items_center().text_size(11.5).text_color(t.muted)
+        .child(div().flex_1().min_w(0).truncate().child("Plan limits"))
         .children(limits.length ? [h_flex().id("tc-dash-usage").flex_none().gap(8).items_center().cursor_pointer().on_click((_e, cx) => this.show("usage", cx))
           .child(this.agentIcon("claude"))
           .children(limits.map((l) => div().text_color(this.usageColor(t, l.used) ?? t.muted).child(`${l.label} ${Math.floor(l.used)}%`)))] : [])] : []),
     ];
+  }
+
+  // Completed tasks of the last 7 days, one column a day.
+  doneChart(t, done) {
+    const days = perDay(done, Date.now());
+    const most = Math.max(1, ...days.map((d) => d.count));
+    const total = days.reduce((n, d) => n + d.count, 0);
+    const column = ({ day, count }, i) => {
+      const today = i === days.length - 1;
+      return v_flex().id(`tc-day-${i}`).flex_1().flex_basis(0).min_w(0).gap(4).items_center()
+        .tooltip(`${timeLabel(day).split(",")[0]}: ${count} completed`)
+        .child(v_flex().h(58).w_full().items_center().justify_end().gap(3).border_b_1().border_color(t.border)
+          .children(count ? [div().text_size(11).line_height("12px").text_color(t.foreground).child(String(count)),
+            div().w(20).h(Math.max(3, Math.round((count / most) * 40))).rounded_t(4).bg(t.accent)] : []))
+        .child(div().text_size(10.5).text_color(today ? t.foreground : t.muted).child(today ? "Today" : WEEKDAYS[new Date(day).getDay()]));
+    };
+    return v_flex().flex_none().gap(5)
+      .child(h_flex().px(4).text_size(11.5).text_color(t.muted).child(div().flex_1().child("Completed, last 7 days")).child(String(total)))
+      .child(this.card(t, [h_flex().id("tc-done-chart").px(10).pt(8).pb(7).cursor_pointer().on_click((_e, cx) => this.show("done", cx)).children(days.map(column))]));
   }
 
   // What a task is doing: a spinner, or a dot that pulses when it waits for the person.

@@ -236,6 +236,17 @@ export function parseTasks(out) {
 const finishedAt = (task) => Date.parse(task.finished ?? "") || Date.parse(task.created ?? "") || 0;
 export const byFinished = (a, b) => finishedAt(b) - finishedAt(a);
 
+// How many of the completed tasks finished on each of the last days, oldest
+// first: [{ day, count }], `day` being that day's local midnight.
+export function perDay(done, now, days = 7) {
+  const today = new Date(now);
+  const midnight = (back) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - back).getTime();
+  return Array.from({ length: days }, (_, i) => {
+    const [day, next] = [midnight(days - 1 - i), midnight(days - 2 - i)];
+    return { day, count: done.filter((task) => finishedAt(task) >= day && finishedAt(task) < next).length };
+  });
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export function timeLabel(iso) {
   const d = new Date(iso ?? "");

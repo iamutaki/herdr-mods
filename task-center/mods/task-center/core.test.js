@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand } from "./core.js";
+import { AGENTS, addBlocks, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -197,4 +197,13 @@ test("takes a project's folder out and puts another in", () => {
   const y = parseYamlMaps(addBlocks("", new Map([["a", withPath(withoutPath(block), "~/my two")]])));
   assert.deepEqual(y.projects.a, { path: "~/my two", type: "repository", discovery: { path: "kept" } });
   assert.deepEqual(withPath(withoutPath(["  b:", "    path: /x"]), "/y"), ["  b:", '    path: "/y"']);
+});
+
+test("counts completed tasks for each of the last days", () => {
+  const at = (day, hour, minute = 0) => new Date(2026, 2, day, hour, minute).toISOString();
+  const done = [{ finished: at(10, 0) }, { finished: at(10, 23, 59) }, { finished: at(9, 23, 59) }, { created: at(4, 8) }, { finished: at(3, 23, 59) }, { finished: at(11, 0) }, {}];
+  const days = perDay(done, new Date(2026, 2, 10, 15).getTime());
+  assert.deepEqual(days.map((d) => d.count), [1, 0, 0, 0, 0, 1, 2]);
+  assert.deepEqual(days.map((d) => new Date(d.day).getDate()), [4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(perDay([], Date.now(), 3).map((d) => d.count), [0, 0, 0]);
 });
