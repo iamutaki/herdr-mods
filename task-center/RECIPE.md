@@ -24,6 +24,8 @@ A small floating window, styled like a settings app, for starting coding tasks a
 - Placement: file state `done` is Completed. A blocked terminal, or state `approval` unless the agent is working, is Needs Approval. The rest is Running: Working, Idle, or Stopped when the terminal is gone.
 - When the task file has `options`, the card lists them; select one, then Send Choice.
 - Approve sends the agent a message quoting the request that was shown; Reply sends typed text. Both use `hc send` and set the file state to `running`. When the agent shows a prompt of its own, only Open is offered.
+- Needs Approval has a badge that pulses, and Running a spinner that turns only while an agent works. Both also show in the sidebar button. Use the native `loop` and `spin`, never a timer.
+- Choosing a project fills in its `defaults`, then the general ones. When the choices differ, Save as Project Default writes them to the file that defines the project.
 - Resume… is offered unless the agent is working. It asks for agent, model, and effort, ends the old terminal, and starts a new coordinator told to read the checkpoint `tasks/<id>.md`. It refuses while the old agent runs in a terminal Task Center did not start.
 - Open shows the task's terminal and closes the window. Mark Done appears on tasks that need approval or have stopped.
 - Dragging the sidebar moves the window. The red dot closes it.

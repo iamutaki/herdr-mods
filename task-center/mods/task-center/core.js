@@ -92,6 +92,72 @@ export function addProject(text, { name, path, multi }) {
   return next;
 }
 
+export const ROLE_KEYS = ["coordinator", "developer", "tester", "reviewer"];
+
+// The roles and fallbacks a project starts with: its own `defaults`, then the general ones.
+export function projectDefaults(registry, name) {
+  const roles = {};
+  const fallbacks = {};
+  const choice = (d, where) => {
+    if (!AGENTS[d?.agent]) throw new Error(`projects.yaml: ${where}.agent is not valid`);
+    return { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
+  };
+  for (const role of ROLE_KEYS) {
+    const general = registry.defaults?.[role];
+    const own = registry.projects?.[name]?.defaults?.[role];
+    const where = `${own ? `${name}.` : ""}defaults.${role}`;
+    // Another agent has other models and efforts, so its entry stands alone.
+    roles[role] = choice(own?.agent ? own : { ...general, ...own }, where);
+    const fallback = own?.fallback ?? general?.fallback;
+    if (fallback) fallbacks[role] = choice(fallback, `${where}.fallback`);
+  }
+  return { roles, fallbacks };
+}
+
+export const sameRoles = (a, b) => ROLE_KEYS.every((r) => ["agent", "model", "effort"].every((k) => a[r]?.[k] === b[r]?.[k]));
+
+// Writes a project's `defaults`, leaving the rest of the file as it is.
+export function saveDefaults(text, name, roles) {
+  const before = parseYamlMaps(text).projects?.[name];
+  if (!before) throw new Error(`Project "${name}" is not in this file`);
+  const lines = text.trimEnd().split("\n");
+  const indent = (l) => l.length - l.trimStart().length;
+  // The line after a block: the next one that is not deeper, without trailing blanks and comments.
+  const blockEnd = (start) => {
+    let end = start + 1;
+    for (let i = start + 1; i < lines.length; i++) {
+      if (!lines[i].trim() || lines[i].trim().startsWith("#")) continue;
+      if (indent(lines[i]) <= indent(lines[start])) break;
+      end = i + 1;
+    }
+    return end;
+  };
+  const root = lines.findIndex((l) => l.startsWith("projects:"));
+  const childIndent = indent(lines.slice(root + 1).find((l) => l.trim() && !l.trim().startsWith("#")));
+  const at = lines.findIndex((l, i) => i > root && indent(l) === childIndent && l.trimStart().startsWith(`${name}:`));
+  const pad = " ".repeat(indent(lines.slice(at + 1).find((l) => l.trim() && !l.trim().startsWith("#"))));
+  const old = lines.findIndex((l, i) => i > at && i < blockEnd(at) && l.startsWith(`${pad}defaults:`));
+  if (old >= 0) lines.splice(old, blockEnd(old) - old);
+  const entry = [`${pad}defaults:`];
+  const put = (depth, choice) => {
+    for (const k of ["agent", "model", "effort"]) if (choice[k]) entry.push(`${pad}${"  ".repeat(depth)}${k}: "${choice[k]}"`);
+  };
+  for (const role of ROLE_KEYS) {
+    entry.push(`${pad}  ${role}:`);
+    put(2, roles[role]);
+    const fallback = before.defaults?.[role]?.fallback;
+    if (fallback) {
+      entry.push(`${pad}    fallback:`);
+      put(3, fallback);
+    }
+  }
+  lines.splice(blockEnd(at), 0, ...entry);
+  const next = `${lines.join("\n")}\n`;
+  const after = parseYamlMaps(next);
+  if (after.projects?.[name]?.path !== before.path || !sameRoles(projectDefaults({ projects: after.projects }, name).roles, roles)) throw new Error("These defaults can't be written to the project file");
+  return next;
+}
+
 export const projectName = (folder) => folder.split("/").filter(Boolean).at(-1)?.toLowerCase().replace(/[^\w.-]+/g, "-") ?? "";
 
 export const taskTitle = (task) => {

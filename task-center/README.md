@@ -42,6 +42,21 @@ Without the panel, the button opens Task Center as a window.
 
 **Projects → Add Project…** asks for a folder, then for the repository type: **Single repository** or **With submodules**. The type is filled in from the folder, and you can change it.
 
+## Default agents for a project
+
+Choose a project in **New Task** and its agents, models, and efforts are filled in. To change them for good, pick others and press **Save as Project Default**. They are saved with the project, in `projects.yaml` or, for a private project, `projects.local.yaml`:
+
+```yaml
+projects:
+  website:
+    path: ~/Code/website
+    defaults:
+      developer:
+        agent: opencode
+```
+
+Roles a project does not set use the general `defaults`.
+
 ## When an agent stops early
 
 Agents run out of context or usage, or crash. The coordinator is asked to keep a checkpoint next to the task file, `tasks/<id>.md`, so another agent can continue.

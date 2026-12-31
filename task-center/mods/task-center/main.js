@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { closeOverlay, exec, hc, home, layout, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, writeTextFile } from "herdr";
-import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectName, taskTitle, timeLabel, validModel } from "./core.js";
+import { AGENTS, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskTitle, timeLabel, validModel } from "./core.js";
 
 const FOLDER = "task-center.folder";
 const TASK_SIZE = "task-center.task-size";
@@ -151,21 +151,13 @@ export default class TaskCenter extends View {
     if (text === null) throw new Error("This folder has no projects.yaml. Copy one from the example folder.");
     const local = parseYamlMaps((await readTextFile(`${this.folder}/projects.local.yaml`)) ?? "");
     const registry = mergeMaps(parseYamlMaps(text), local);
-    const roles = {};
-    const fallbacks = {};
-    for (const [role] of ROLES) {
-      const d = registry.defaults?.[role];
-      if (!AGENTS[d?.agent]) throw new Error(`projects.yaml: defaults.${role}.agent is not valid`);
-      roles[role] = { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
-      const f = d.fallback;
-      if (f && !AGENTS[f.agent]) throw new Error(`projects.yaml: defaults.${role}.fallback.agent is not valid`);
-      if (f) fallbacks[role] = { agent: f.agent, model: f.model ?? "", effort: f.effort ?? "" };
-    }
-    this.fallbacks = fallbacks;
     registry.projects ??= {};
-    this.privates = Object.keys(local.projects ?? {});
+    // Reports a wrong agent now, not when the project is chosen.
+    for (const name of [null, ...Object.keys(registry.projects)]) projectDefaults(registry, name);
+    // A local entry without a path only adjusts a public project.
+    this.privates = Object.keys(local.projects ?? {}).filter((n) => local.projects[n].path);
     this.registry = registry;
-    if (!Object.keys(this.roles).length) this.roles = roles;
+    if (!Object.keys(this.roles).length) this.roles = projectDefaults(registry, null).roles;
     if (!registry.projects[this.project]) this.setProject(Object.keys(registry.projects)[0] ?? null);
   }
 
@@ -195,6 +187,20 @@ export default class TaskCenter extends View {
   setProject(name) {
     this.project = name;
     this.workers = this.limit();
+    this.roles = projectDefaults(this.registry, name).roles;
+  }
+
+  // Remembers the chosen agents for this project, in the file that defines it.
+  saveProjectDefaults(cx) {
+    const { project, roles } = this;
+    this.attempt(cx, async () => {
+      const isPrivate = this.privates.includes(project);
+      const file = `${this.folder}/${isPrivate ? "projects.local.yaml" : "projects.yaml"}`;
+      if (isPrivate) await this.requireIgnored("projects.local.yaml");
+      const text = await readTextFile(file);
+      await writeTextFile(file, saveDefaults(text ?? "", project, roles), text);
+      await this.loadRegistry();
+    });
   }
 
   show(page, cx) {
@@ -307,7 +313,7 @@ export default class TaskCenter extends View {
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, project, workers, file, resumed, isPrivate: this.privates.includes(project), fallbacks: this.fallbacks })),
+      ...launch(roles.coordinator, message({ ...roles, task, project, workers, file, resumed, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
     });
     this.page = "running";
     await this.loadTasks();
@@ -329,7 +335,7 @@ export default class TaskCenter extends View {
     this.resuming = this.resuming === task.id ? null : task.id;
     this.replyTo = null;
     this.open = null;
-    this.roles.resume = { ...(task.roles?.coordinator ?? this.roles.coordinator) };
+    this.roles.resume = { ...(task.roles?.coordinator ?? projectDefaults(this.registry, task.project).roles.coordinator) };
     cx.notify();
   }
 
@@ -347,7 +353,7 @@ export default class TaskCenter extends View {
           const r = await hc(["kill", task.terminal]);
           if (r.code) throw new Error(`The old agent could not be stopped: ${(r.stderr || r.stdout).trim()}`);
         }
-        const { resume: _resume, ...defaults } = this.roles;
+        const defaults = projectDefaults(this.registry, task.project).roles;
         const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...defaults, ...task.roles, coordinator } };
         await this.update(task.file, { ...fields, state: "running", note: `Resumed with ${AGENTS[coordinator.agent].label}`, options: [], terminal: null });
         this.resuming = null;
@@ -520,6 +526,17 @@ export default class TaskCenter extends View {
   }
 
   // A small glyph on a colored tile, as in a settings sidebar.
+  // Turns while an agent works.
+  spinner(color) {
+    return chrome("spinner").size(12).flex_none().text_color(color).spin(900);
+  }
+
+  // How many tasks wait for the person: a badge that pulses until they are answered.
+  waitingBadge(t, n) {
+    return h_flex().h(16).min_w(16).px(5).flex_none().items_center().justify_center().rounded(8).bg(t.blocked).text_color(t.background)
+      .text_size(10.5).font_semibold().loop("opacity", { from: 0.45, to: 1, period: 1400 }).child(String(n));
+  }
+
   tile(t, glyph, color) {
     return div().size(20).flex_none().flex().items_center().justify_center().rounded(5).bg(t[color]).text_color(t.background).child(glyph.size(12));
   }
@@ -583,7 +600,9 @@ export default class TaskCenter extends View {
         this.row(t, "workers", "Max workers", [this.field(t, "workers", String(this.workers))], chrome("layers")),
       ]),
       this.card(t, ROLES.map(role)),
-      h_flex().flex_none().justify_end().child(this.button(t, "tc-start", "Start", (_e, cx) => this.start(cx), { primary: true, enabled: this.ready() && !this.starting })),
+      h_flex().flex_none().gap(8).justify_end()
+        .children(this.project && !sameRoles(this.roles, projectDefaults(this.registry, this.project).roles) ? [this.button(t, "tc-default", "Save as Project Default", (_e, cx) => this.saveProjectDefaults(cx))] : [])
+        .child(this.button(t, "tc-start", "Start", (_e, cx) => this.start(cx), { primary: true, enabled: this.ready() && !this.starting })),
     ];
   }
 
@@ -604,7 +623,7 @@ export default class TaskCenter extends View {
   resumeForm(t, task, live) {
     const { agent, model, effort } = this.roles.resume;
     const { efforts, label: name } = AGENTS[agent];
-    const fallback = this.fallbacks.coordinator;
+    const fallback = projectDefaults(this.registry, task.project).fallbacks.coordinator;
     // An agent that made its own task file may run in the person's own terminal.
     const foreign = live && !task.roles;
     const fields = [
@@ -636,7 +655,8 @@ export default class TaskCenter extends View {
     return this.card(t, [
       v_flex().px(12).py(10).gap(4)
         .child(h_flex().gap(8).items_center()
-          .child(div().size(7).flex_none().rounded(4).bg(color))
+          .child(label === "Working" ? this.spinner(color)
+            : div().size(7).flex_none().rounded(4).bg(color).when(waiting, (el) => el.loop("opacity", { from: 0.3, to: 1, period: 1400 })))
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title))
           .child(div().flex_none().text_size(11.5).text_color(t.muted).child([task.project, waiting ? "" : label].filter(Boolean).join(" · "))))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
@@ -705,6 +725,7 @@ export default class TaskCenter extends View {
 
   buttonView(t, placed) {
     const n = placed.filter((p) => p.page === "approval").length;
+    const working = placed.some((p) => p.label === "Working");
     const narrow = this.width && this.width < 160;
     return h_flex().id("tc-button-root").size_full().px(narrow ? 4 : 8).items_center()
       .on_size_change((size, cx) => { this.width = size.width; cx.notify(); })
@@ -713,9 +734,10 @@ export default class TaskCenter extends View {
         .text_color(narrow && n ? t.blocked : t.muted).cursor_pointer().tooltip("Task Center")
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click(() => (docked(layout()) ? run("layout.toggle", { id: PANEL }) : run("mod.open", { name: "task-center" })))
-        .child(icon("tasks").size(15).flex_none())
+        .child(narrow && n ? icon("tasks").size(15).flex_none().loop("opacity", { from: 0.35, to: 1, period: 1400 }) : icon("tasks").size(15).flex_none())
         .when(!narrow, (el) => el.child(div().flex_1().min_w(0).truncate().child("Task Center")))
-        .when(!narrow && n > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.blocked).child(String(n)))));
+        .when(!narrow && working, (el) => el.child(this.spinner(t.working)))
+        .when(!narrow && n > 0, (el) => el.child(this.waitingBadge(t, n))));
   }
 
   compact() {
@@ -764,6 +786,7 @@ export default class TaskCenter extends View {
 
   sidebar(t, placed) {
     const count = (page) => placed.filter((p) => p.page === page).length;
+    const working = placed.some((p) => p.label === "Working");
     return v_flex().w(176).flex_none().h_full().p(10).gap(2).bg(t.surface).border_r_1().border_color(t.border)
       .child(h_flex().h(22).mb(8).pl(4).items_center()
         .child(div().id("tc-close").size(12).rounded(6).bg(t.ansi1).cursor_pointer().hover((s) => s.opacity(0.7)).on_click(() => this.close())))
@@ -776,7 +799,8 @@ export default class TaskCenter extends View {
           .on_click((_e, cx) => this.show(page, cx))
           .child(this.tile(t, glyph(), color))
           .child(div().flex_1().child(label))
-          .when(n > 0, (el) => el.child(div().text_size(11.5).text_color(on ? t.accent_foreground : page === "approval" ? t.blocked : t.muted).child(String(n))));
+          .when(page === "running" && working, (el) => el.child(this.spinner(on ? t.accent_foreground : t.working)))
+          .when(n > 0, (el) => el.child(page === "approval" ? this.waitingBadge(t, n) : div().text_size(11.5).text_color(on ? t.accent_foreground : t.muted).child(String(n))));
       }));
   }
 

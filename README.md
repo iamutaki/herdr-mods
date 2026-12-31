@@ -11,6 +11,7 @@ Give a coding task to a team of AI agents, answer their questions, and follow th
 ### Why use it
 
 - **You choose who does what.** Pick the agent, model, and effort for the coordinator, developer, tester, and reviewer.
+- **Each project remembers its agents.** Choose the project, describe the work, and start.
 - **You see when you are needed.** Questions and approvals from all tasks are on one page.
 - **Work can continue after an agent stops.** Resume from the last checkpoint, with the same agent or another one.
 - **Private projects stay out of Git.** Your agents know them, but they are saved in a file that Git ignores.
