@@ -180,6 +180,25 @@ test("takes out the folders an earlier version sent", async (t) => {
   assert.equal(b.get("projects.local.yaml"), null);
 });
 
+test("a removed marker in projects.local.yaml is never shared", async (t) => {
+  const { pcs: [a, b], git } = await setup(t);
+  a.put("projects.local.yaml", "removed:\n  gone:\n");
+  await a.sync();
+  assert.equal(a.get("tasks/projects.yaml"), null);
+  assert.equal(await git("ls-tree", "-r", "--name-only", "main"), ".task-center");
+  // The `projects` map is shared; the `removed` map next to it is not.
+  a.put("projects.local.yaml", "projects:\n  shop:\n    path: /a/shop\n\nremoved:\n  shop:\n  gone:\n");
+  await a.sync();
+  await b.sync();
+  for (const pc of [a, b]) {
+    const shared = pc.get("tasks/projects.yaml");
+    assert.deepEqual([...projectBlocks(shared).keys()], ["shop"]);
+    assert.doesNotMatch(shared, /removed|gone/);
+  }
+  assert.equal(a.get("projects.local.yaml"), "projects:\n  shop:\n    path: /a/shop\n\nremoved:\n  shop:\n  gone:\n");
+  assert.doesNotMatch(await git("log", "-p", "main"), /removed|gone/);
+});
+
 test("a deleted task stays on the other computer, and a broken one is not sent", async (t) => {
   const { pcs: [a, b] } = await setup(t);
   a.put("tasks/1.json", { title: "x" });

@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, archiveMonth, archiveTasks, addBlocks, addProject, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
+import { AGENTS, archiveMonth, archiveTasks, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -158,6 +158,31 @@ test("a project's own defaults come before the general ones", () => {
   assert.deepEqual(roles.tester, { agent: "claude", model: "sonnet", effort: "high" });
   assert.deepEqual(roles.coordinator, projectDefaults(parseYamlMaps(y), "website").roles.coordinator);
   assert.throws(() => projectDefaults(parseYamlMaps(y.replaceAll("opencode", "nope")), "mobile-app"), /mobile-app\.defaults\.developer\.agent/);
+});
+
+test("removes a project and keeps the rest of the file byte for byte", () => {
+  const text = "# note\ndefaults:\n  coordinator:\n    agent: claude\n\nprojects:\n  a:\n    path: /a # keep\n  b:\n    defaults:\n      tester:\n        agent: hermes\n    path: /b\n\nother:\n  k: v\n";
+  assert.equal(removeProject(text, "a"), "# note\ndefaults:\n  coordinator:\n    agent: claude\n\nprojects:\n  b:\n    defaults:\n      tester:\n        agent: hermes\n    path: /b\n\nother:\n  k: v\n");
+  assert.equal(removeProject(text, "b"), "# note\ndefaults:\n  coordinator:\n    agent: claude\n\nprojects:\n  a:\n    path: /a # keep\n\nother:\n  k: v\n");
+  // Absent, or a bare map, is untouched; an empty map is what is left.
+  assert.equal(removeProject(text, "missing"), text);
+  assert.equal(removeProject("projects:\n  a:\n", "a"), "projects:\n");
+  assert.deepEqual(parseYamlMaps(removeProject(example, "website")), { ...parseYamlMaps(example), projects: { "mobile-app": parseYamlMaps(example).projects["mobile-app"] } });
+});
+
+test("marks and clears removed projects in the local file", () => {
+  const local = 'projects:\n  secret:\n    path: "~/Code/secret"\n    type: repository\n';
+  const marked = addRemoved(local, "secret");
+  assert.equal(marked, `${local}\nremoved:\n  secret:\n`);
+  assert.deepEqual(parseYamlMaps(marked), { projects: { secret: { path: "~/Code/secret", type: "repository" } }, removed: { secret: {} } });
+  assert.equal(addRemoved(marked, "secret"), marked);
+  const two = addRemoved(marked, "other");
+  assert.deepEqual(Object.keys(parseYamlMaps(two).removed), ["secret", "other"]);
+  assert.deepEqual(parseYamlMaps(two).projects, { secret: { path: "~/Code/secret", type: "repository" } });
+  assert.equal(removeRemoved(two, "secret"), `${local}\nremoved:\n\n  other:\n`);
+  assert.equal(removeRemoved(local, "secret"), local);
+  assert.equal(addRemoved("", "gone"), "removed:\n  gone:\n");
+  assert.equal(removeRemoved("removed:\n  gone:\n", "gone"), "removed:\n");
 });
 
 test("saves project defaults and keeps the rest of the file", () => {

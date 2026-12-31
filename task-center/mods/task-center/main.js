@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, addBlocks, addProject, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks } from "./core.js";
+import { MAX_IMAGES, AGENTS, addBlocks, addProject, addRemoved, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -114,6 +114,7 @@ export default class TaskCenter extends View {
     this.filter.on("submit", (_e, cx) => this.pickFirst(cx));
     this.draft = null; // the project being added
     this.editing = null; // the project whose default agents are edited: { name, roles }, roles being the New Task ones to put back
+    this.removing = null; // the project whose removal waits for confirmation: { name }
     this.resuming = null; // the id of the task being resumed; its choice is this.roles.resume
     this.drag = null; // where a drag of the task text's lower edge began
     this.taskSize = shared(TASK_SIZE) ?? null; // the height chosen by dragging
@@ -212,11 +213,14 @@ export default class TaskCenter extends View {
     // Reports a wrong agent now, not when the project is chosen.
     for (const name of [null, ...Object.keys(registry.projects)]) projectDefaults(registry, name);
     // A local entry without a path only adjusts a public project.
-    this.privates = Object.keys(local.projects ?? {}).filter((n) => local.projects[n].path);
+    this.localProjects = Object.keys(local.projects ?? {});
+    this.privates = this.localProjects.filter((n) => local.projects[n].path);
     this.registry = registry;
-    // Synced from another computer, without a folder here yet.
+    // Synced from another computer, without a folder here yet. A project
+    // removed here stays out, even when sync brings its entry back.
+    const removed = new Set(Object.keys(local.removed ?? {}));
     const synced = this.syncOn() ? projectBlocks((await readTextFile(`${this.tasksDir()}/projects.yaml`)) ?? "") : new Map();
-    this.unplaced = new Map([...synced].filter(([name]) => !registry.projects[name]));
+    this.unplaced = new Map([...synced].filter(([name]) => !registry.projects[name] && !removed.has(name)));
     if (!Object.keys(this.roles).length) this.roles = projectDefaults(registry, null).roles;
     if (!registry.projects[this.project]) this.setProject(Object.keys(registry.projects)[0] ?? null);
   }
@@ -635,7 +639,40 @@ export default class TaskCenter extends View {
   stopEditing() {
     if (this.editing) this.roles = this.editing.roles;
     this.editing = null;
+    this.removing = null;
     this.open = null;
+  }
+
+  // Asks in the row before removing the project; its folder and tasks stay.
+  toggleRemove(name, cx) {
+    const same = this.removing?.name === name;
+    this.stopEditing();
+    if (!same) this.removing = { name };
+    cx.notify();
+  }
+
+  // Sync can only bring back a project with an entry of its own here, or one
+  // it already listed in tasks/projects.yaml.
+  removeRemembered(name) {
+    return this.localProjects.includes(name) || this.unplaced.has(name);
+  }
+
+  removeProject(name, cx) {
+    this.attempt(cx, async () => {
+      const sharedFile = `${this.folder}/projects.yaml`;
+      const localFile = `${this.folder}/projects.local.yaml`;
+      const sharedText = await readTextFile(sharedFile);
+      const localText = await readTextFile(localFile);
+      if (parseYamlMaps(sharedText ?? "").projects?.[name]) await writeTextFile(sharedFile, removeProject(sharedText ?? "", name), sharedText);
+      const inLocal = Boolean(parseYamlMaps(localText ?? "").projects?.[name]);
+      if (inLocal || this.removeRemembered(name)) {
+        await this.requireIgnored("projects.local.yaml");
+        const kept = inLocal ? removeProject(localText ?? "", name) : localText ?? "";
+        await writeTextFile(localFile, addRemoved(kept, name), localText);
+      }
+      this.removing = null;
+      await this.loadRegistry();
+    });
   }
 
   show(page, cx) {
@@ -712,6 +749,11 @@ export default class TaskCenter extends View {
       if (isPrivate) await this.requireIgnored(yaml);
       const text = await readTextFile(`${this.folder}/${yaml}`);
       await writeTextFile(`${this.folder}/${yaml}`, addProject(text ?? "", { name, path: tilde(root), multi: type === "multi" }), text);
+      // A project added again is no longer remembered as removed.
+      const localFile = `${this.folder}/projects.local.yaml`;
+      const localText = await readTextFile(localFile);
+      const kept = removeRemoved(localText ?? "", name);
+      if (localText !== null && kept !== localText) await writeTextFile(localFile, kept, localText);
       this.draft = null;
       await this.loadRegistry();
     });
@@ -1439,25 +1481,44 @@ export default class TaskCenter extends View {
     if (!this.registry) return [];
     const projects = Object.entries(this.registry.projects);
     const max = (p) => p.max_parallel_workers ?? this.registry.defaults.max_parallel_workers ?? 1;
+    const confirm = (name) => (this.removing?.name === name ? [this.removeRow(t, name)] : []);
     return [
       ...(projects.length ? [this.card(t, projects.flatMap(([name, p]) => [
         this.item(t, this.privates.includes(name) ? icon("lock") : chrome("folder"), name, p.path ?? "", [
           ...(this.compact() ? [] : [div().flex_none().text_size(11.5).text_color(t.muted).child(`${this.privates.includes(name) ? "Private · " : ""}${max(p)} workers max`)]),
           this.button(t, `tc-agents-${name}`, "Agents…", (_e, cx) => this.editDefaults(name, cx)),
+          this.button(t, `tc-remove-${name}`, "Remove…", (_e, cx) => this.toggleRemove(name, cx)),
         ]),
         ...(this.editing?.name === name ? [...this.roleRows(t),
           h_flex().px(12).py(7).gap(6).items_center()
             .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child("New tasks start with these."))
             .child(this.button(t, "tc-agents-cancel", "Cancel", (_e, cx) => { this.stopEditing(); cx.notify(); }))
             .child(this.button(t, "tc-agents-save", "Save", (_e, cx) => this.saveProjectDefaults(name, cx), { primary: true, enabled: !sameRoles(this.roles, projectDefaults(this.registry, name).roles) }))] : []),
+        ...confirm(name),
       ]))] : []),
-      ...(this.unplaced.size ? [this.card(t, [...this.unplaced.keys()].map((name) => this.item(t, icon("lock"), name, "No folder on this computer", [
-        this.button(t, `tc-place-${name}`, "Choose Folder…", (_e, cx) => this.placeProject(name, cx)),
-      ])))] : []),
+      ...(this.unplaced.size ? [this.card(t, [...this.unplaced.keys()].flatMap((name) => [
+        this.item(t, icon("lock"), name, "No folder on this computer", [
+          this.button(t, `tc-place-${name}`, "Choose Folder…", (_e, cx) => this.placeProject(name, cx)),
+          this.button(t, `tc-remove-${name}`, "Remove…", (_e, cx) => this.toggleRemove(name, cx)),
+        ]),
+        ...confirm(name),
+      ]))] : []),
       ...(this.draft ? this.draftForm(t) : [
         h_flex().flex_none().justify_end().child(this.button(t, "tc-add", "Add Project…", (_e, cx) => this.pickProject(cx), { primary: true })),
       ]),
     ];
+  }
+
+  // Under the project's row, before anything is written.
+  removeRow(t, name) {
+    const unfinished = this.tasks.filter((task) => task.project === name && task.state !== "done").length;
+    return v_flex().px(12).py(8).gap(6)
+      .child(div().text_size(12).line_height("17px").child(`Remove "${name}" from the list of projects? Only its entry goes: the folder and the task files stay.`))
+      .when(unfinished > 0, (el) => el.child(div().text_size(11.5).text_color(t.muted).child(`${unfinished} unfinished task(s) still name it; they stay in the lists.`)))
+      .when(this.removeRemembered(name), (el) => el.child(div().text_size(11.5).text_color(t.muted).child("It won't come back through sync on this computer.")))
+      .child(h_flex().gap(6).justify_end()
+        .child(this.button(t, "tc-remove-cancel", "Cancel", (_e, cx) => { this.removing = null; cx.notify(); }))
+        .child(this.button(t, `tc-remove-go-${name}`, "Remove", (_e, cx) => this.removeProject(name, cx), { primary: true })));
   }
 
   settingsPage(t) {

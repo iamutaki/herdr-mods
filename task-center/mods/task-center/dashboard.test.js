@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
+import { parseYamlMaps } from "./core.js";
 register("./test-stubs/hooks.mjs", import.meta.url);
-const { boot, byId, ids, click, body, G, walk, text, cx, idle, timers } = await import("./test-stubs/lib.js");
+const { boot, byId, ids, click, body, G, walk, text, cx, idle, timers, yaml } = await import("./test-stubs/lib.js");
 
 const now = new Date().toISOString();
 const task = (state, i, extra = {}) => ({ title: `${state} task ${i}`, project: "alpha", created: now, state, note: "n", terminal: null, ...extra });
@@ -1029,5 +1030,167 @@ test("a failed sync leaves old tasks in place, without an error", async () => {
   await v.archive(cx);
   await idle();
   assert.deepEqual([v.error, existsSync(`${G.home}/coord/tasks/1-a.json`)], [null, true]);
+});
+
+test("projects are removed only after confirming, and Cancel writes nothing", async () => {
+  const v = await boot({ names: ["alpha", "beta"], tasks: { "1-a": task("running", 1), "2-a": task("approval", 2), "3-d": task("done", 3, { finished: now }), "4-b": task("running", 4, { project: "beta" }) } });
+  await click(v, "tc-page-projects");
+  const before = readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
+  assert.ok(byId(v, "tc-remove-alpha") && byId(v, "tc-remove-beta"));
+  await click(v, "tc-remove-alpha");
+  assert.match(body(v), /Remove "alpha" from the list of projects\? Only its entry goes: the folder and the task files stay\./);
+  assert.match(body(v), /2 unfinished task\(s\) still name it; they stay in the lists\./);
+  assert.doesNotMatch(body(v), /come back through sync/);
+  // Cancel: nothing written, nothing changed.
+  await click(v, "tc-remove-cancel");
+  assert.equal(v.removing, null);
+  assert.deepEqual(G.writes, []);
+  assert.equal(readFileSync(`${G.home}/coord/projects.yaml`, "utf8"), before);
+  assert.ok(byId(v, "tc-remove-alpha"));
+  // The Remove… button toggles its row closed, and the Agents… editor replaces it.
+  await click(v, "tc-remove-alpha");
+  await click(v, "tc-remove-alpha");
+  assert.equal(v.removing, null);
+  await click(v, "tc-remove-alpha");
+  await click(v, "tc-agents-alpha");
+  assert.equal(v.removing, null);
+  assert.equal(v.editing?.name, "alpha");
+  await click(v, "tc-remove-alpha");
+  assert.equal(v.editing, null);
+  assert.equal(v.removing?.name, "alpha");
+  assert.deepEqual(G.writes, []);
+});
+
+test("removing a public project leaves the other entries, the folder, and the tasks", async () => {
+  const v = await boot({ names: ["alpha", "beta"], tasks: { "1-a": task("running", 1) } });
+  mkdirSync(`${G.home}/x/alpha`, { recursive: true });
+  writeFileSync(`${G.home}/x/alpha/keep.txt`, "stay");
+  await click(v, "tc-page-projects");
+  const before = readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
+  await click(v, "tc-remove-alpha");
+  await click(v, "tc-remove-go-alpha");
+  assert.equal(v.error, null);
+  assert.equal(v.removing, null);
+  assert.equal(readFileSync(`${G.home}/coord/projects.yaml`, "utf8"), before.replace('  alpha:\n    path: "~/x/alpha"\n', ""));
+  assert.deepEqual(parseYamlMaps(readFileSync(`${G.home}/coord/projects.yaml`, "utf8")), { ...parseYamlMaps(before), projects: { beta: { path: "~/x/beta" } } });
+  assert.deepEqual(G.writes, [`${G.home}/coord/projects.yaml`]);
+  assert.equal(existsSync(`${G.home}/x/alpha/keep.txt`), true);
+  assert.equal(existsSync(`${G.home}/coord/tasks/1-a.json`), true);
+  assert.doesNotMatch(body(v), /alpha/);
+  assert.equal(v.project, "beta");
+  // The task stays listed, and Resume asks for a folder for its project.
+  await click(v, "tc-page-running");
+  assert.match(body(v), /running task 1/);
+  await click(v, "tc-resume-1-a");
+  await click(v, "tc-resume-go-1-a");
+  assert.equal(v.error, 'Choose a folder for "alpha" under Projects first.');
+});
+
+test("removing a private project clears its local entry and marks it removed", async () => {
+  const v = await boot({ names: ["alpha"] });
+  const shared = readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, 'projects:\n  secret:\n    path: "~/Code/secret"\n    type: repository\n');
+  await click(v, "tc-page-projects");
+  await click(v, "tc-remove-secret");
+  assert.match(body(v), /It won't come back through sync on this computer\./);
+  await click(v, "tc-remove-go-secret");
+  assert.equal(v.error, null);
+  assert.equal(readFileSync(`${G.home}/coord/projects.local.yaml`, "utf8"), "projects:\n\nremoved:\n  secret:\n");
+  assert.equal(readFileSync(`${G.home}/coord/projects.yaml`, "utf8"), shared);
+  assert.deepEqual(G.writes, [`${G.home}/coord/projects.local.yaml`]);
+  assert.equal(v.registry.projects.secret, undefined);
+  assert.doesNotMatch(body(v), /secret/);
+});
+
+test("a private removal needs projects.local.yaml ignored", async () => {
+  const v = await boot({ names: ["alpha"] });
+  const local = 'projects:\n  secret:\n    path: "~/Code/secret"\n';
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, local);
+  await click(v, "tc-page-projects");
+  writeFileSync(`${G.home}/bin/git`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  await click(v, "tc-remove-secret");
+  await click(v, "tc-remove-go-secret");
+  assert.match(v.error, /Add "projects\.local\.yaml" to \.gitignore/);
+  assert.equal(readFileSync(`${G.home}/coord/projects.local.yaml`, "utf8"), local);
+  assert.deepEqual(G.writes, []);
+  assert.equal(v.removing?.name, "secret");
+});
+
+test("a public project with a local entry is removed from both files", async () => {
+  const v = await boot({ names: ["alpha", "beta"] });
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, 'projects:\n  alpha:\n    max_parallel_workers: "2"\n');
+  await click(v, "tc-page-projects");
+  assert.match(body(v), /2 workers max/);
+  await click(v, "tc-remove-alpha");
+  assert.match(body(v), /It won't come back through sync on this computer\./);
+  await click(v, "tc-remove-go-alpha");
+  assert.equal(v.error, null);
+  assert.equal(readFileSync(`${G.home}/coord/projects.yaml`, "utf8"), yaml(["beta"]));
+  assert.equal(readFileSync(`${G.home}/coord/projects.local.yaml`, "utf8"), "projects:\n\nremoved:\n  alpha:\n");
+  assert.deepEqual(G.writes.sort(), [`${G.home}/coord/projects.local.yaml`, `${G.home}/coord/projects.yaml`]);
+  assert.equal(v.registry.projects.alpha, undefined);
+});
+
+test("a removed unplaced project stays out when sync brings its entry back", async () => {
+  const v = await boot({ names: ["alpha"] });
+  const shared = `${G.home}/coord/tasks/projects.yaml`;
+  writeFileSync(shared, "projects:\n  ghost:\n    type: repository\n  alpha:\n    type: repository\n");
+  Object.assign(G.shared, { "task-center.sync": { folder: `${G.home}/coord`, repo: "me/repo" } });
+  await click(v, "tc-page-projects");
+  assert.ok(byId(v, "tc-place-ghost") && byId(v, "tc-remove-ghost"));
+  assert.equal(byId(v, "tc-place-alpha"), undefined); // it has a folder here
+  await click(v, "tc-remove-ghost");
+  assert.match(body(v), /It won't come back through sync on this computer\./);
+  await click(v, "tc-remove-go-ghost");
+  assert.equal(v.error, null);
+  assert.equal(readFileSync(`${G.home}/coord/projects.local.yaml`, "utf8"), "removed:\n  ghost:\n");
+  assert.equal(byId(v, "tc-place-ghost"), undefined);
+  assert.doesNotMatch(body(v), /ghost/);
+  // The next sync writes the shared list again: the removed project stays out.
+  writeFileSync(shared, "projects:\n  ghost:\n    type: repository\n  alpha:\n    type: repository\n");
+  await click(v, "tc-page-projects");
+  assert.equal(byId(v, "tc-place-ghost"), undefined);
+  assert.doesNotMatch(body(v), /ghost/);
+  // Added by hand again, it shows, even with the old marker still there.
+  writeFileSync(`${G.home}/coord/projects.yaml`, readFileSync(`${G.home}/coord/projects.yaml`, "utf8") + '  ghost:\n    path: "~/x/ghost"\n');
+  await click(v, "tc-page-projects");
+  assert.equal(v.registry.projects.ghost.path, "~/x/ghost");
+  assert.ok(byId(v, "tc-remove-ghost"));
+  assert.doesNotMatch(body(v), /No folder on this computer/);
+});
+
+test("adding a project again clears its removed marker", async () => {
+  const v = await boot({ names: ["alpha"] });
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, "removed:\n  beta:\n");
+  await click(v, "tc-page-projects");
+  v.draft = { root: "/tmp/beta", name: "beta", type: "single", visibility: "private" };
+  v.saveProject(cx);
+  await idle();
+  assert.equal(v.error, null);
+  const local = parseYamlMaps(readFileSync(`${G.home}/coord/projects.local.yaml`, "utf8"));
+  assert.equal(local.removed?.beta, undefined);
+  assert.equal(local.projects.beta.path, "/tmp/beta");
+  assert.equal(v.registry.projects.beta.path, "/tmp/beta");
+  // The public file clears the marker too.
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, "removed:\n  gamma:\n");
+  v.draft = { root: "/tmp/gamma", name: "gamma", type: "single", visibility: "public" };
+  v.saveProject(cx);
+  await idle();
+  assert.equal(parseYamlMaps(readFileSync(`${G.home}/coord/projects.local.yaml`, "utf8")).removed?.gamma, undefined);
+  assert.equal(parseYamlMaps(readFileSync(`${G.home}/coord/projects.yaml`, "utf8")).projects.gamma.path, "/tmp/gamma");
+});
+
+test("removing the last project leaves New Task asking for one", async () => {
+  const v = await boot({ names: ["alpha"] });
+  await click(v, "tc-page-projects");
+  await click(v, "tc-remove-alpha");
+  assert.doesNotMatch(body(v), /unfinished task/);
+  await click(v, "tc-remove-go-alpha");
+  assert.equal(v.error, null);
+  assert.equal(v.project, null);
+  assert.equal(byId(v, "tc-remove-alpha"), undefined);
+  await click(v, "tc-page-new");
+  assert.match(body(v), /Add a project first/);
+  assert.equal(byId(v, "tc-start").a.on_click, undefined);
 });
 

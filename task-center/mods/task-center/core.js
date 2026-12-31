@@ -82,11 +82,64 @@ export function addProject(text, { name, path, multi }) {
   return next;
 }
 
-function insertProject(text, block) {
+// Removes a project's block from the `projects` map, leaving the rest of the file as it is.
+export function removeProject(text, name) {
+  const before = parseYamlMaps(text);
+  if (!before.projects?.[name]) return text;
+  const lines = text.trimEnd().split("\n");
+  const indent = (l) => l.length - l.trimStart().length;
+  const root = lines.findIndex((l) => /^projects:\s*(#.*)?$/.test(l));
+  const childIndent = indent(lines.slice(root + 1).find((l) => l.trim() && !l.trim().startsWith("#")));
+  const at = lines.findIndex((l, i) => i > root && indent(l) === childIndent && l.trimStart().startsWith(`${name}:`));
+  const blockEnd = (start) => {
+    let end = start + 1;
+    for (let i = start + 1; i < lines.length; i++) {
+      if (!lines[i].trim() || lines[i].trim().startsWith("#")) continue;
+      if (indent(lines[i]) <= indent(lines[start])) break;
+      end = i + 1;
+    }
+    return end;
+  };
+  lines.splice(at, blockEnd(at) - at);
+  const next = `${lines.join("\n")}\n`;
+  const after = parseYamlMaps(next);
+  const kept = Object.fromEntries(Object.entries(before.projects).filter(([n]) => n !== name));
+  if (after.projects?.[name] || JSON.stringify(after.projects ?? {}) !== JSON.stringify(kept)) throw new Error(`Project "${name}" can't be removed from this file`);
+  return next;
+}
+
+// Remembers a removed project in projects.local.yaml; sync reads only that
+// file's `projects` map, so its `removed` map never leaves this computer.
+export function addRemoved(text, name) {
+  if (parseYamlMaps(text).removed?.[name]) return text;
+  const next = insertProject(text, [`  ${name}:`], "removed");
+  if (!parseYamlMaps(next).removed?.[name]) throw new Error(`Project "${name}" can't be marked as removed in projects.local.yaml`);
+  return next;
+}
+
+export function removeRemoved(text, name) {
+  if (!parseYamlMaps(text).removed?.[name]) return text;
+  const lines = text.trimEnd().split("\n");
+  const start = lines.findIndex((l) => /^removed:\s*(#.*)?$/.test(l));
+  let at = -1;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (!lines[i].trim() || lines[i].trim().startsWith("#")) continue;
+    if (!lines[i].startsWith(" ")) break;
+    if (lines[i].trim() === `${name}:`) { at = i; break; }
+  }
+  if (at < 0) return text;
+  lines.splice(at, 1);
+  const next = `${lines.join("\n")}\n`;
+  if (parseYamlMaps(next).removed?.[name]) throw new Error(`The removed marker of "${name}" can't be cleared from projects.local.yaml`);
+  return next;
+}
+
+function insertProject(text, block, section = "projects") {
   const entry = [...block];
   const lines = text.trimEnd().split("\n");
-  let start = lines.findIndex((l) => /^projects:\s*(#.*)?$/.test(l));
-  if (start < 0) start = lines.push("", "projects:") - 1;
+  const head = new RegExp(`^${section}:\\s*(#.*)?$`);
+  let start = lines.findIndex((l) => head.test(l));
+  if (start < 0) start = lines.push("", `${section}:`) - 1;
   let end = start + 1;
   while (end < lines.length && !/^[^\s#]/.test(lines[end])) end++;
   while (end > start + 1 && !lines[end - 1].trim()) end--;
