@@ -111,6 +111,127 @@ test("start negative: empty, double click, no terminal", async () => {
   v.task.set_value("a"); v.start(cx); v.start(cx); await idle();
   assert.equal(G.writes.length, 1); assert.match(v.error, /did not start/);
 });
+
+const withCodex = async (options) => {
+  const v = await boot(options);
+  await withBins(v, ["codex"]);
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  return v;
+};
+
+const pickCodex = async (v, role, model) => {
+  await click(v, `tc-${role}.agent`);
+  await click(v, `tc-${role}.agent-codex`);
+  assert.equal(text(byId(v, `tc-${role}.agent`)), "Codex");
+  assert.equal(byId(v, `tc-${role}.effort`).a.on_click, undefined);
+  if (model) {
+    await click(v, `tc-${role}.model`);
+    v.filter.set_value(model);
+    await click(v, `tc-${role}.model-${model}`);
+  }
+};
+
+test("New Task starts Codex with the default model and a typed worker model", async () => {
+  const v = await withCodex();
+  await click(v, "tc-dash-new");
+  await pickCodex(v, "all");
+  eachRole(v, (role) => assert.equal(role.agent, "codex"));
+  await pickCodex(v, "developer", "worker-model");
+  v.task.set_value("Fix the title");
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  const tab = G.runs.find(([name]) => name === "tab.new")[1];
+  assert.deepEqual(tab.argv, ["codex", "--no-daemon"]);
+  assert.match(tab.task, /^Developer command: codex --no-daemon --model worker-model "<brief>"$/m);
+  assert.match(tab.task, /Task:\nFix the title$/);
+});
+
+test("Projects saves the Codex model and New Task uses it after reload", async () => {
+  const v = await withCodex();
+  await click(v, "tc-page-projects");
+  await click(v, "tc-agents-beta");
+  await pickCodex(v, "coordinator", "custom-model");
+  await click(v, "tc-agents-save");
+  assert.equal(v.error, null);
+  await v.load(cx);
+  await click(v, "tc-page-new");
+  assert.equal(text(byId(v, "tc-coordinator.agent")), "Claude Code");
+  await click(v, "tc-project");
+  await click(v, "tc-project-beta");
+  assert.equal(text(byId(v, "tc-coordinator.agent")), "Codex");
+  assert.equal(text(byId(v, "tc-coordinator.model")), "custom-model");
+  v.task.set_value("Update the title");
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  assert.deepEqual(G.runs.find(([name]) => name === "tab.new")[1].argv, ["codex", "--no-daemon", "--model", "custom-model"]);
+});
+
+test("Resume sends Codex the original task and checkpoint with either model choice", async () => {
+  for (const model of ["", "custom-model"]) {
+    const v = await withCodex({ tasks: { "1-a": task("running", 1, { task: "Fix the title" }) } });
+    await click(v, "tc-page-running");
+    await click(v, "tc-resume-1-a");
+    await pickCodex(v, "resume", model);
+    await click(v, "tc-resume-go-1-a");
+    assert.equal(v.error, null);
+    const tab = G.runs.find(([name]) => name === "tab.new")[1];
+    assert.deepEqual(tab.argv, model ? ["codex", "--no-daemon", "--model", model] : ["codex", "--no-daemon"]);
+    assert.match(tab.task, /First read the checkpoint file/);
+    assert.ok(tab.task.includes(`Checkpoint file: ${G.home}/coord/tasks/1-a.md`));
+    assert.match(tab.task, /Task:\nFix the title$/);
+    const saved = JSON.parse(readFileSync(`${G.home}/coord/tasks/1-a.json`));
+    assert.deepEqual(saved.roles.coordinator, { agent: "codex", model, effort: "" });
+  }
+});
+
+test("missing Codex is absent from all pickers and blocks Start and Resume", async () => {
+  const roles = { coordinator: { agent: "codex" } };
+  const v = await withCodex({ tasks: { "1-a": task("running", 1, { roles }) } });
+  await click(v, "tc-page-new");
+  await pickCodex(v, "coordinator");
+  await click(v, "tc-default");
+  rmSync(`${G.home}/bin/codex`);
+  await v.load(cx);
+  v.task.set_value("Fix the title");
+  assert.equal(text(byId(v, "tc-coordinator.agent")), "Codex (not installed)");
+  assert.equal(byId(v, "tc-start").a.on_click, undefined);
+  const checkOptions = async (role) => {
+    await click(v, `tc-${role}.agent`);
+    assert.ok(byId(v, `tc-${role}.agent-claude`));
+    assert.equal(byId(v, `tc-${role}.agent-codex`), undefined);
+  };
+  await checkOptions("coordinator");
+  await click(v, "tc-page-projects");
+  await click(v, "tc-agents-alpha");
+  assert.equal(text(byId(v, "tc-coordinator.agent")), "Codex (not installed)");
+  await checkOptions("coordinator");
+  await click(v, "tc-page-running");
+  await click(v, "tc-resume-1-a");
+  assert.equal(text(byId(v, "tc-resume.agent")), "Codex (not installed)");
+  assert.equal(byId(v, "tc-resume-go-1-a").a.on_click, undefined);
+  await checkOptions("resume");
+  assert.equal(G.runs.some(([name]) => name === "tab.new"), false);
+});
+
+test("Usage shows Codex limits with or without its CLI", async () => {
+  const resets_at = Math.floor(Date.now() / 1000) + 3600;
+  const report = { at: now, rate_limits: {
+    plan_type: "plus",
+    primary: { used_percent: 20, window_minutes: 300, resets_at },
+    secondary: { used_percent: 45, window_minutes: 10080, resets_at },
+  } };
+  for (const installed of [true, false]) {
+    const v = installed ? await withCodex() : await boot();
+    const dir = `${G.home}/apphome/mods/task-center`;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(`${dir}/codex-usage.sh`, `echo '${JSON.stringify(report)}'\n`);
+    v.width = 340;
+    await click(v, "tc-page-usage");
+    assert.equal(text(byId(v, "tc-codex-0")), "Plus|5h|20%|Wk|45%");
+    assert.deepEqual(G.writes, []);
+  }
+});
+
 test("redirects and dashboard button only on dashboard", async () => {
   const v = await boot({ layout: { id: "r", children: [{ id: "task-center" }] }, props: { overlay: "o1" } });
   assert.deepEqual(G.runs, [["layout.show", { id: "task-center" }], ["closeOverlay", "o1"]]);
