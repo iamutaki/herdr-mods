@@ -2,6 +2,9 @@
 // them, and manage the projects in the coordinator folder: projects.yaml, plus
 // projects.local.yaml for private ones, which Git must ignore.
 // Each task is one JSON file in <coordinator folder>/tasks/.
+//
+// In a layout, props {"part": "button"} draw a sidebar button that opens the
+// window and counts the tasks that need approval.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
@@ -17,11 +20,17 @@ const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${
 
 export default class TaskCenter extends View {
   init(_props, cx) {
-    this.page = "new";
     this.error = null;
+    this.tasks = [];
+    this.isButton = props()?.part === "button";
+    if (this.isButton) {
+      this.watchFolderChoice(cx);
+      cx.timer.every(3000, (cx) => this.watchFolderChoice(cx));
+      return;
+    }
+    this.page = "new";
     this.registry = null;
     this.installed = [];
-    this.tasks = [];
     this.models = {}; // agent -> string[], or "loading"
     this.roles = {};
     this.project = null;
@@ -33,6 +42,21 @@ export default class TaskCenter extends View {
     this.filter.on("change", (_e, cx) => cx.notify());
     this.filter.on("submit", (_e, cx) => this.pickTyped(cx));
     this.attempt(cx, () => this.load(cx));
+  }
+
+  // The button follows the folder chosen in the window.
+  watchFolderChoice(cx) {
+    const folder = shared(FOLDER) ?? null;
+    if (folder === this.folder) return;
+    this.folder = folder;
+    this.watching?.cancel();
+    this.tasks = [];
+    if (!folder) return;
+    cx.spawn(async (cx) => {
+      await this.loadTasks();
+      cx.notify();
+      this.follow(cx);
+    });
   }
 
   // Runs async work and shows what went wrong.
@@ -420,6 +444,21 @@ export default class TaskCenter extends View {
     ];
   }
 
+  buttonView(t, placed) {
+    const n = placed.filter((p) => p.page === "approval").length;
+    const narrow = this.width && this.width < 160;
+    return h_flex().id("tc-button-root").size_full().px(narrow ? 4 : 8).items_center()
+      .on_size_change((size, cx) => { this.width = size.width; cx.notify(); })
+      .child(h_flex().id("tc-button").w_full().h(28).px(narrow ? 0 : 8).gap(9).items_center().rounded(7).text_size(12.5)
+        .when(Boolean(narrow), (el) => el.justify_center())
+        .text_color(narrow && n ? t.blocked : t.muted).cursor_pointer().tooltip("Task Center")
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click(() => run("mod.open", { name: "task-center" }))
+        .child(icon("tasks").size(15).flex_none())
+        .when(!narrow, (el) => el.child(div().flex_1().min_w(0).truncate().child("Task Center")))
+        .when(!narrow && n > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.blocked).child(String(n)))));
+  }
+
   sidebar(t, placed) {
     const count = (page) => placed.filter((p) => p.page === page).length;
     return v_flex().w(176).flex_none().h_full().p(10).gap(2).bg(t.surface).border_r_1().border_color(t.border)
@@ -443,6 +482,7 @@ export default class TaskCenter extends View {
       const terminal = this.terminal(task);
       return { task, live: terminal?.state === "live", ...placeTask(task, terminal) };
     });
+    if (this.isButton) return this.buttonView(t, placed);
     const body = this.page === "projects" ? this.projectsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
     return h_flex().id("task-center").size_full().bg(t.popover).text_color(t.foreground)
       .child(this.sidebar(t, placed))

@@ -12,6 +12,21 @@ A **coordinator** agent receives your task. It starts **developer** and **review
 2. Create a coordinator folder: copy [`example/`](example/), including `.gitignore`, and put your own projects in `projects.yaml`.
 3. In Herdr, press `Cmd+Shift+P`, open **Task Center**, and choose that folder under **Projects**.
 
+## Sidebar button
+
+A button in the sidebar opens Task Center and counts the tasks that need approval. Herdr's own layouts are read-only, so duplicate yours first:
+
+```sh
+herdr-app do layout.clone '{"name":"main","as":"my-layout"}'
+```
+
+Then add this to `~/.config/herdr-app/layouts/my-layout.json`, in the `sidebar` children, before `sidebar-footer`:
+
+```json
+{ "id": "task-center-button", "type": "block", "size": { "px": 36 },
+  "content": { "mod": "task-center", "props": { "part": "button" } } }
+```
+
 ## Private projects
 
 **Add Private Project…** saves to `projects.local.yaml`, which is merged over `projects.yaml` when read. Your agents know the project, but Git does not publish it. If the folder is a Git repository, Task Center refuses to write private projects or tasks until `projects.local.yaml` and `tasks/` are in `.gitignore`.

@@ -11,6 +11,8 @@ A small floating window, styled like a settings app, for starting coding tasks a
 - **Needs Approval, Running, Completed:** a card with one row per task: title, project and note, a colored status dot, and buttons. Completed tasks show when they finished, newest first.
 - **Projects:** a card of projects with path and worker limit, private ones marked "Private"; Add Project and Add Private Project; the coordinator folder.
 
+- **Sidebar button** (optional, props `{"part": "button"}`): a 28 px row with an icon, "Task Center", and the number of tasks that need approval. In a sidebar narrower than 160 px only the icon shows, in the blocked color when something waits.
+
 ## How it behaves
 
 - A field opens its options under its row, with a check mark on the current one. The model field has a search box and accepts any one-word model.
@@ -22,7 +24,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 
 ## Built from
 
-- One mod, `task-center`: `main.js` (view), `core.js` (logic without UI, tested by `core.test.js`), two icons.
+- One mod, `task-center`: `main.js` (view), `core.js` (logic without UI, tested by `core.test.js`), three icons.
 - `herdr` functions: `terminals`, `run` (`tab.new`, `agent.focus`), `exec`, `readTextFile`, `writeTextFile`, `watchFolder`, `pickFolder`, `shared`.
 - Programs: `sh`, `mkdir`, `git`, and the agent CLIs to list models.
 - Data: `projects.yaml`, `projects.local.yaml`, and `tasks/` in the chosen folder.
