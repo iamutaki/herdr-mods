@@ -92,6 +92,72 @@ export function addProject(text, { name, path, multi }) {
   return next;
 }
 
+export const ROLE_KEYS = ["coordinator", "developer", "tester", "reviewer"];
+
+// The roles and fallbacks a project starts with: its own `defaults`, then the general ones.
+export function projectDefaults(registry, name) {
+  const roles = {};
+  const fallbacks = {};
+  const choice = (d, where) => {
+    if (!AGENTS[d?.agent]) throw new Error(`projects.yaml: ${where}.agent is not valid`);
+    return { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
+  };
+  for (const role of ROLE_KEYS) {
+    const general = registry.defaults?.[role];
+    const own = registry.projects?.[name]?.defaults?.[role];
+    const where = `${own ? `${name}.` : ""}defaults.${role}`;
+    // Another agent has other models and efforts, so its entry stands alone.
+    roles[role] = choice(own?.agent ? own : { ...general, ...own }, where);
+    const fallback = own?.fallback ?? general?.fallback;
+    if (fallback) fallbacks[role] = choice(fallback, `${where}.fallback`);
+  }
+  return { roles, fallbacks };
+}
+
+export const sameRoles = (a, b) => ROLE_KEYS.every((r) => ["agent", "model", "effort"].every((k) => a[r]?.[k] === b[r]?.[k]));
+
+// Writes a project's `defaults`, leaving the rest of the file as it is.
+export function saveDefaults(text, name, roles) {
+  const before = parseYamlMaps(text).projects?.[name];
+  if (!before) throw new Error(`Project "${name}" is not in this file`);
+  const lines = text.trimEnd().split("\n");
+  const indent = (l) => l.length - l.trimStart().length;
+  // The line after a block: the next one that is not deeper, without trailing blanks and comments.
+  const blockEnd = (start) => {
+    let end = start + 1;
+    for (let i = start + 1; i < lines.length; i++) {
+      if (!lines[i].trim() || lines[i].trim().startsWith("#")) continue;
+      if (indent(lines[i]) <= indent(lines[start])) break;
+      end = i + 1;
+    }
+    return end;
+  };
+  const root = lines.findIndex((l) => l.startsWith("projects:"));
+  const childIndent = indent(lines.slice(root + 1).find((l) => l.trim() && !l.trim().startsWith("#")));
+  const at = lines.findIndex((l, i) => i > root && indent(l) === childIndent && l.trimStart().startsWith(`${name}:`));
+  const pad = " ".repeat(indent(lines.slice(at + 1).find((l) => l.trim() && !l.trim().startsWith("#"))));
+  const old = lines.findIndex((l, i) => i > at && i < blockEnd(at) && l.startsWith(`${pad}defaults:`));
+  if (old >= 0) lines.splice(old, blockEnd(old) - old);
+  const entry = [`${pad}defaults:`];
+  const put = (depth, choice) => {
+    for (const k of ["agent", "model", "effort"]) if (choice[k]) entry.push(`${pad}${"  ".repeat(depth)}${k}: "${choice[k]}"`);
+  };
+  for (const role of ROLE_KEYS) {
+    entry.push(`${pad}  ${role}:`);
+    put(2, roles[role]);
+    const fallback = before.defaults?.[role]?.fallback;
+    if (fallback) {
+      entry.push(`${pad}    fallback:`);
+      put(3, fallback);
+    }
+  }
+  lines.splice(blockEnd(at), 0, ...entry);
+  const next = `${lines.join("\n")}\n`;
+  const after = parseYamlMaps(next);
+  if (after.projects?.[name]?.path !== before.path || !sameRoles(projectDefaults({ projects: after.projects }, name).roles, roles)) throw new Error("These defaults can't be written to the project file");
+  return next;
+}
+
 export const projectName = (folder) => folder.split("/").filter(Boolean).at(-1)?.toLowerCase().replace(/[^\w.-]+/g, "-") ?? "";
 
 export const taskTitle = (task) => {
@@ -137,6 +203,7 @@ export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for
 export function placeTask(task, terminal) {
   const live = terminal?.state === "live";
   if (task.state === "done") return { page: "done", label: "Completed" };
+  if (live && terminal.status === "error") return { page: "approval", label: "Agent error" };
   if (live && terminal.status === "blocked") return { page: "approval", label: "Waiting for you" };
   // The agent works again after an answer, whether or not it updated the file.
   if (task.state === "approval" && !(live && terminal.status === "working")) return { page: "approval", label: "Needs approval", canReply: live };
@@ -144,16 +211,33 @@ export function placeTask(task, terminal) {
   return { page: "running", label: terminal.status === "working" ? "Working" : "Idle" };
 }
 
-export function message({ task, project, isPrivate, developer, tester, reviewer, workers, file }) {
+export const checkpointFile = (file) => file.replace(/\.json$/, ".md");
+
+// The coordinator's first message. `resumed`: it takes over from another agent.
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, resumed = false }) {
+  const checkpoint = checkpointFile(file);
+  const perWorker = checkpoint.replace(/\.md$/, ".<worker>.md");
+  const role = (label, choice, fallback) => [
+    `${label} command: ${workerCommand(choice)}`,
+    ...(fallback ? [`${label} fallback: ${workerCommand(fallback)}`] : []),
+  ];
   return [
+    ...(resumed ? [
+      "You take over a task that another agent did not finish.",
+      `First read the checkpoint file and any worker checkpoints (${perWorker}). They can be out of date or missing: compare them with git status, the diff, and the tests. Continue in the same worktrees, and do not repeat finished work.`,
+      "Approvals given to the previous agent do not carry over. Ask again before a push or pull request.",
+      "",
+    ] : []),
     `Project: ${project}`,
     ...(isPrivate ? ["This project is private: it is defined in projects.local.yaml. Never put its name, path, or details in another repository, issue, or pull request."] : []),
-    `Developer command: ${workerCommand(developer)}`,
-    `Tester command: ${workerCommand(tester)}`,
-    `Reviewer command: ${workerCommand(reviewer)}`,
+    ...role("Developer", developer, fallbacks.developer),
+    ...role("Tester", tester, fallbacks.tester),
+    ...role("Reviewer", reviewer, fallbacks.reviewer),
     `Max parallel workers: ${workers}`,
     `Task file: ${file}`,
     'Keep the task file current. Change only "state", "note", "options", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, or "done" when the task is finished. "note" says in one or two sentences what you need or what the result is. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
+    `Checkpoint file: ${checkpoint}`,
+    `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, start a new one from its checkpoint. Ask the user before you switch it to a fallback command.`,
     "",
     "Task:",
     task.trim(),

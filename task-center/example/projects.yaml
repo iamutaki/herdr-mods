@@ -5,6 +5,9 @@ defaults:
     agent: claude
     model: opus
     effort: high
+    # Offered when this agent can't go on. Works for every role.
+    # fallback:
+    #   agent: opencode
   developer:
     agent: claude
     model: sonnet

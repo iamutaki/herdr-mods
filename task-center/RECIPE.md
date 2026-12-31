@@ -2,19 +2,19 @@
 
 A small floating window, styled like a settings app, for starting coding tasks and seeing which ones need you. A sidebar on the left lists the pages; rounded cards with hairline-split rows fill the right.
 
-![Task Center](preview.png)
+![New Task](screenshots/new-task.png)
 
 ## What you see
 
 - A 720 × 500 window. The 176 px sidebar has a red 12 px close dot, then New Task, Needs Approval, Running, Completed, and Projects. Needs Approval and Running show a count when it is not zero. The selected page has the accent color.
 - **New Task:** a text field; a card with Project and Max workers; a card with Coordinator, Developer, Tester, and Reviewer, each with agent, model, and effort; a Start button.
-- **Needs Approval:** one card per task with the whole request, then Mark Done, Open, Reply…, and Approve.
-- **Running, Completed:** a card with one row per task: title, project and note, a colored status dot, and buttons. Completed tasks show when they finished, newest first.
+- **Needs Approval, Running:** one card per task with its whole note, then the actions that apply: Mark Done, Open, Resume…, Reply…, and Approve.
+- **Completed:** a card with one row per task: title, project and note, and a colored status dot. Completed tasks show when they finished, newest first.
 - **Projects:** a card of projects with path and worker limit, private ones marked "Private"; Add Project; the coordinator folder. After a folder is picked, a card asks for the repository type (single, or with submodules) and visibility (private by default).
 
 - **Sidebar button** (optional, props `{"part": "button"}`): a 28 px row with an icon, "Task Center", and the number of tasks that need approval. In a sidebar narrower than 160 px only the icon shows, in the blocked color when something waits.
 
-- **Docked panel** (optional, props `{"part": "panel"}`, node id `task-center`): the same app in the layout. Under 560 px the sidebar becomes a row of icon tiles, and each role's choices go under its label. The sidebar button then shows and hides the panel, and opening the window shows the panel instead.
+- **Docked panel** (optional, props `{"part": "panel"}`, node id `task-center`): the same app in the layout. Under 640 px each role's choices go under its label. The task text grows with the page; drag its lower edge to resize it, or double-click the edge for the automatic height. Keep padding off the scroll area itself, or every page scrolls by that much. The sidebar button then shows and hides the panel, and opening the window shows the panel instead.
 
 ## How it behaves
 
@@ -24,6 +24,9 @@ A small floating window, styled like a settings app, for starting coding tasks a
 - Placement: file state `done` is Completed. A blocked terminal, or state `approval` unless the agent is working, is Needs Approval. The rest is Running: Working, Idle, or Stopped when the terminal is gone.
 - When the task file has `options`, the card lists them; select one, then Send Choice.
 - Approve sends the agent a message quoting the request that was shown; Reply sends typed text. Both use `hc send` and set the file state to `running`. When the agent shows a prompt of its own, only Open is offered.
+- Needs Approval has a badge that pulses, and Running a spinner that turns only while an agent works. Both also show in the sidebar button. Use the native `loop` and `spin`, never a timer.
+- Choosing a project fills in its `defaults`, then the general ones. When the choices differ, Save as Project Default writes them to the file that defines the project.
+- Resume… is offered unless the agent is working. It asks for agent, model, and effort, ends the old terminal, and starts a new coordinator told to read the checkpoint `tasks/<id>.md`. It refuses while the old agent runs in a terminal Task Center did not start.
 - Open shows the task's terminal and closes the window. Mark Done appears on tasks that need approval or have stopped.
 - Dragging the sidebar moves the window. The red dot closes it.
 
@@ -39,6 +42,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 - `tab.new` does not return its terminal. The mod finds the new one by its `where` label.
 - The YAML reader supports nested maps of plain values only, no lists.
 - Only `opencode mini` accepts a model interactively. Cursor puts the effort in the model name.
+- In a layout row, the boundary between two fixed-width neighbors resizes the left one. Group the terminals and the Files panel in their own row, so the boundary next to Task Center resizes Task Center.
 - Presses in the page area must not reach the window, or text selection drags it.
 - Private files are written only when `git check-ignore` confirms them, or the folder is not a repository.
 

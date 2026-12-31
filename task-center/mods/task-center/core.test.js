@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AGENTS, addProject, approval, argv, byFinished, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectName, taskTitle, timeLabel, validModel, workerCommand } from "./core.js";
+import { AGENTS, addProject, approval, argv, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, placeTask, projectDefaults, projectName, sameRoles, saveDefaults, taskTitle, timeLabel, validModel, workerCommand } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -107,6 +107,7 @@ test("places tasks by file state and live terminal", () => {
   assert.equal(at("approval").page, "approval");
   assert.ok(at("approval", "idle").canReply);
   assert.ok(!at("approval").canReply);
+  assert.deepEqual(at("running", "error"), { page: "approval", label: "Agent error" });
   // A permission prompt in the terminal must be answered there.
   assert.ok(!at("approval", "blocked").canReply);
   assert.equal(at("approval", "working").page, "running");
@@ -127,5 +128,44 @@ test("writes the coordinator's first message", () => {
   assert.match(m, /^Project: shop\nDeveloper command: claude --model sonnet --effort medium "<brief>"\nTester command: claude --model haiku --effort medium "<brief>"\nReviewer command: claude --model opus --effort medium "<brief>"\nMax parallel workers: 2\nTask file: \/t\/1\.json\n/);
   assert.ok(!m.includes("private"));
   assert.match(message({ task: "x", project: "s", isPrivate: true, developer: c, tester: c, reviewer: c, workers: 1, file: "/f" }), /This project is private/);
+  assert.ok(m.includes("Checkpoint file: /t/1.md\n") && m.includes("/t/1.<worker>.md"));
+  assert.ok(!m.includes("take over") && !m.includes("fallback:"));
+  const again = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, fallbacks: { tester: { agent: "opencode" } }, workers: 1, file: "/t/1.json", resumed: true });
+  assert.match(again, /^You take over a task/);
+  assert.match(again, /do not carry over/);
+  assert.match(again, /\nTester fallback: opencode mini --prompt "<brief>"\n/);
+  assert.equal(checkpointFile("/a.json/1.json"), "/a.json/1.md");
   assert.ok(m.endsWith("\n\nTask:\nFix it\nnow"));
+});
+
+test("a project's own defaults come before the general ones", () => {
+  const y = `${example}    defaults:\n      developer:\n        agent: opencode\n      tester:\n        effort: high\n`;
+  const { roles } = projectDefaults(parseYamlMaps(y), "mobile-app");
+  // Another agent does not inherit the general model.
+  assert.deepEqual(roles.developer, { agent: "opencode", model: "", effort: "" });
+  assert.deepEqual(roles.tester, { agent: "claude", model: "sonnet", effort: "high" });
+  assert.deepEqual(roles.coordinator, projectDefaults(parseYamlMaps(y), "website").roles.coordinator);
+  assert.throws(() => projectDefaults(parseYamlMaps(y.replaceAll("opencode", "nope")), "mobile-app"), /mobile-app\.defaults\.developer\.agent/);
+});
+
+test("saves project defaults and keeps the rest of the file", () => {
+  const { roles } = projectDefaults(parseYamlMaps(example), "website");
+  const mine = { ...roles, developer: { agent: "opencode", model: "a/b:free", effort: "" }, resume: { agent: "claude" } };
+  for (const name of ["website", "mobile-app"]) {
+    const once = saveDefaults(example, name, mine);
+    const y = parseYamlMaps(once);
+    assert.ok(sameRoles(projectDefaults(y, name).roles, mine));
+    const other = name === "website" ? "mobile-app" : "website";
+    assert.deepEqual(y.projects[other], parseYamlMaps(example).projects[other]);
+    assert.deepEqual(y.defaults, parseYamlMaps(example).defaults);
+    // Saving again replaces the block; every original line stays.
+    assert.equal(saveDefaults(once, name, mine), once);
+    for (const line of example.split("\n")) assert.ok(once.includes(line));
+    assert.ok(sameRoles(projectDefaults(parseYamlMaps(saveDefaults(once, name, roles)), name).roles, roles));
+  }
+  const kept = `projects:\n  a:\n    defaults:\n      tester:\n        agent: claude\n        fallback:\n          agent: hermes\n    path: /a # note\n\n# end\nother:\n  k: v\n`;
+  const saved = parseYamlMaps(saveDefaults(kept, "a", roles));
+  assert.equal(saved.projects.a.defaults.tester.fallback.agent, "hermes");
+  assert.equal(saved.other.k, "v");
+  assert.throws(() => saveDefaults(example, "missing", roles), /not in this file/);
 });

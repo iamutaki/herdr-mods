@@ -2,15 +2,60 @@
 
 Mods for the [Herdr](https://herdr.dev) desktop app.
 
-| Mod | What it does |
-|---|---|
-| [Task Center](task-center/) | Start coding tasks with the agent, model, and effort you choose, follow them, and manage your projects |
+## Task Center
 
-## Install
+Give a coding task to a team of AI agents, answer their questions, and follow the work, all inside Herdr.
 
-Ask your coding agent:
+![New Task: choose a project and an agent, model, and effort for each role](task-center/screenshots/new-task.png)
+
+### Why use it
+
+- **You choose who does what.** Pick the agent, model, and effort for the coordinator, developer, tester, and reviewer.
+- **Each project remembers its agents.** Choose the project, describe the work, and start.
+- **You see when you are needed.** Questions and approvals from all tasks are on one page.
+- **Work can continue after an agent stops.** Resume from the last checkpoint, with the same agent or another one.
+- **Private projects stay out of Git.** Your agents know them, but they are saved in a file that Git ignores.
+- **It uses what you have.** Claude Code, Cursor, Gemini, Hermes, and OpenCode, with your own accounts.
+
+### Install
+
+You need the Herdr desktop app and at least one of those agents.
+
+**With your coding agent:** send it this message.
 
 > Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/iamutaki/herdr-mods/tree/main/task-center
+
+**By hand:**
+
+```sh
+git clone https://github.com/iamutaki/herdr-mods.git
+cp -R herdr-mods/task-center/mods/task-center ~/.config/herdr-app/mods/
+cp -R herdr-mods/task-center/example ~/coordinator
+```
+
+`~/coordinator` is your coordinator folder: it holds the rules for your agents, your project list, and your tasks. Then press `Cmd+Shift+P` in Herdr, open **Task Center**, and choose that folder under **Projects**.
+
+To keep Task Center at the right of the main window, see [Dock it in the main window](task-center/README.md#dock-it-in-the-main-window).
+
+### Use
+
+**1. Add your projects.** Open **Projects → Add Project…** and choose a folder. New projects are private unless you change that. Remove the two example projects from `projects.yaml`.
+
+![Projects: public projects and a private one with a lock](task-center/screenshots/projects.png)
+
+**2. Start a task.** In **New Task**, describe the work, choose the project and the agents, and press **Start**. The coordinator opens in a new tab and starts the other agents.
+
+**3. Answer.** In **Needs Approval**, press **Approve**, pick an option and press **Send Choice**, or write a **Reply…**. **Open** shows the agent's terminal.
+
+![Needs Approval: one task to approve and one with options](task-center/screenshots/needs-approval.png)
+
+**4. Continue stopped work.** Press **Resume…** and choose an agent. It reads the checkpoint and checks it against the code before it goes on.
+
+![Resume: continue a stopped task with another agent](task-center/screenshots/resume.png)
+
+Finished tasks and their results stay under **Completed**.
+
+More: [settings, private projects, and limits](task-center/README.md).
 
 ## License
 
