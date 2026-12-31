@@ -8,7 +8,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 
 - A 720 × 500 window. The 176 px sidebar has a red 12 px close dot, then Dashboard, Usage, New Task, Needs Approval, Running, Completed, and Projects. Needs Approval and Running show a count when it is not zero. The selected page has the accent color.
 - **New Task:** a text field; a card with Project and Max workers; a card with Coordinator, Developer, Tester, and Reviewer, each with agent, model, and effort; a Start button.
-- **Needs Approval, Running:** one card per task with its whole note, then the actions that apply: Mark Done, Resume…, Reply…, and Approve. A chevron at the end of the title opens its terminal; it is dimmed while that terminal is already in front of the docked panel.
+- **Needs Approval, Running:** one card per task with its whole note, then the actions that apply: Mark Done, Resume…, Reply…, and Approve. A chevron at the end of the title opens its terminal; it is dimmed while that terminal is already in front of the docked panel. Below 640 px the project goes under the title, which may take two lines.
 - **Completed:** a card with one row per task: title, project and note, and a colored status dot. Completed tasks show when they finished, newest first.
 - **Projects:** a card of projects with path and worker limit, private ones marked "Private"; Add Project; the coordinator folder. After a folder is picked, a card asks for the repository type (single, or with submodules) and visibility (private by default).
 

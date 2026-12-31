@@ -386,7 +386,7 @@ export default class TaskCenter extends View {
         .child(div().text_size(10.5).text_color(today ? t.foreground : t.muted).child(this.narrow() ? WEEKDAYS[new Date(day).getDay()][0] : today ? "Today" : WEEKDAYS[new Date(day).getDay()]));
     };
     return v_flex().flex_none().gap(5)
-      .child(h_flex().px(4).text_size(11.5).text_color(t.muted).child(div().flex_1().child("Completed, last 7 days")).child(String(total)))
+      .child(h_flex().px(4).gap(8).text_size(11.5).text_color(t.muted).child(div().flex_1().min_w(0).truncate().child(this.narrow() ? "Completed, 7 days" : "Completed, last 7 days")).child(String(total)))
       .child(this.card(t, [h_flex().id("tc-done-chart").px(10).pt(8).pb(7).cursor_pointer().on_click((_e, cx) => this.show("done", cx)).children(days.map(column))]));
   }
 
@@ -1006,12 +1006,17 @@ export default class TaskCenter extends View {
       .child(label);
   }
 
+  // One line, or up to two in a narrow panel.
+  title(text) {
+    return div().text_size(13).when(!this.compact(), (el) => el.truncate()).when(this.compact(), (el) => el.line_height("17px").max_h(34).overflow_hidden()).child(text);
+  }
+
   // A two-line row with something at its right end.
   item(t, glyph, title, sub, right, picture = null) {
     return h_flex().flex_none().px(12).py(8).gap(10).items_center()
       .children(glyph ? [glyph.size(15).flex_none().text_color(t.muted)] : picture ? [picture] : [])
       .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().truncate().text_size(13).child(title))
+        .child(this.title(title))
         .child(div().truncate().text_size(11.5).text_color(t.muted).child(sub)))
       .children(right);
   }
@@ -1058,8 +1063,10 @@ export default class TaskCenter extends View {
       .child(PAGES.find(([p]) => p === this.page)[2]().size(26)).child(EMPTY[this.page])];
     if (this.page !== "done") return list.map((p) => this.taskCard(t, p));
     return [this.card(t, list.map(({ task, label, live }) => {
-      return this.item(t, null, task.title, [task.project, task.note || label].filter(Boolean).join(" · "), [
-        h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(timeLabel(task.finished) || label),
+      const when = timeLabel(task.finished) || label;
+      const compact = this.compact();
+      return this.item(t, null, task.title, [compact && when, task.project, task.note || (compact ? "" : label)].filter(Boolean).join(" · "), [
+        ...(compact ? [] : [h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(when)]),
         ...(live ? [this.openButton(t, task)] : []),
       ]);
     }))];
@@ -1105,8 +1112,11 @@ export default class TaskCenter extends View {
       v_flex().px(12).py(10).gap(4)
         .child(h_flex().gap(8).items_center()
           .child(this.statusMark(t, placed))
-          .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title))
-          .child(div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed)))
+          // Too narrow for one line: the project goes under the title.
+          .children(this.compact()
+            ? [v_flex().flex_1().min_w(0).child(this.title(task.title).font_medium())
+              .child(div().truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed)))]
+            : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
           .children(live ? [this.openButton(t, task).mr(-6)] : []))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
         .when(waiting && !live && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))

@@ -261,3 +261,13 @@ test("the sidebar button follows the tasks", async () => {
   await idle();
   assert.match(count(), /Task Center\|1$/);
 });
+
+test("task cards keep the title readable when narrow", async () => {
+  const long = { title: "Fix the empty cart error", project: "a-very-long-project-name" };
+  const v = await boot({ tasks: { "2-a": task("approval", 1, long), "1-b": task("done", 1, { ...long, finished: now }) } });
+  const beside = (width, page) => { v.page = page; v.width = width; return walk(byId(v, "tc-body")).some((n) => n.kind === "h" && n.kids.some((k) => text(k) === long.title) && n.kids.some((k) => text(k).startsWith(long.project))); };
+  for (const width of [340, 500]) assert.equal(beside(width, "approval"), false);
+  assert.equal(beside(720, "approval"), true);
+  v.width = 340; v.page = "done";
+  assert.match(body(v), /Fix the empty cart error\|\d+ \w+ \d+, [\d:]+ · a-very-long/);
+});
