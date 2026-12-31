@@ -44,7 +44,7 @@ Without the panel, the button opens Task Center as a window.
 
 ## Default agents for a project
 
-Choose a project in **New Task** and its agents, models, and efforts are filled in. To change them for good, pick others and press **Save as Project Default**. They are saved with the project, in `projects.yaml` or, for a private project, `projects.local.yaml`:
+Choose a project in **New Task** and its agents, models, and efforts are filled in. To set them for a project, press **Agents…** next to it under **Projects**, or pick others in **New Task** and press **Save as Project Default**. They are saved with the project, in `projects.yaml` or, for a private project, `projects.local.yaml`:
 
 ```yaml
 projects:
@@ -76,7 +76,7 @@ Another agent can mean other costs and another company reading your code, so Tas
 
 **Codex** needs no setup. Its 5-hour and weekly limits are read from the session files of the last 8 days in `~/.codex`: only those numbers, not your conversations. If you use several accounts, each has its own line, last used first. Codex saves the plan but not the account name, so two accounts on the same plan look alike; point at a line to see when it was last used.
 
-**OpenCode** and **Hermes** don't report limits here, so Usage shows their sessions and tokens of the last 7 days, from `opencode stats` and `hermes insights`.
+Every other installed agent is listed too, with its use of the last 7 days on this computer, because these report no limits: **OpenCode** and **Hermes** with sessions and tokens, from `opencode stats` and `hermes insights`, and **Cursor** and **Gemini** with the number of sessions, counted from their session files without reading them.
 
 ## Sync between computers
 

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readCodex, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
+import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
 const line = (at, five, resets, week = 3) => JSON.stringify({ at, rate_limits: { five_hour: { used_percentage: five, resets_at: resets }, seven_day: { used_percentage: week, resets_at: 900000 } } });
 
@@ -39,6 +39,12 @@ test("changes only the status line in Claude Code's settings", () => {
   assert.equal(usageState(setUsage(null, true, "/x/task-center/claude-usage.sh")), "on");
   const other = '{"statusLine":{"type":"command","command":"mine"}}';
   assert.equal(usageState(other), "other");
+  const ours = JSON.parse(on).statusLine.command;
+  for (const command of [`${ours} | tee /tmp/x`, `mine; ${ours}`, `sh '/mine.sh' '/x/task-center/claude-usage.sh'`, "bash /x/task-center/claude-usage.sh", undefined]) {
+    const own = JSON.stringify({ statusLine: { type: "command", command } });
+    assert.equal(usageState(own), "other");
+    assert.throws(() => setUsage(own, false, ""), /another status line/);
+  }
   for (const v of [true, false]) assert.throws(() => setUsage(other, v, "/x"), /another status line/);
   assert.throws(() => setUsage("{ broken", true, "/x"), /can't be read/);
 });
@@ -95,6 +101,7 @@ test("reads the recent use of OpenCode and Hermes", () => {
   assert.equal(readOpenCode("nope"), null);
   assert.deepEqual(readHermes("  Sessions:          3             Messages:        20\n  Total tokens:      249,924\n"), { sessions: 3, tokens: 249924 });
   assert.equal(readHermes("No sessions found"), null);
+  assert.deepEqual(["  12\n", "0", "", "x"].map(readCount), [{ sessions: 12 }, { sessions: 0 }, null, null]);
   assert.deepEqual([999, 1000, 249924, 999499, 999500, 12345678].map(short), ["999", "1K", "250K", "999K", "1.0M", "12.3M"]);
 });
 

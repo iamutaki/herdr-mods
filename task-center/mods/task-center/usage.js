@@ -2,7 +2,8 @@
 // codex-usage.sh), and the recent use of agents that report no limits.
 
 const WINDOWS = [["five_hour", "5-hour"], ["seven_day", "Weekly"]];
-const SCRIPT = "task-center/claude-usage.sh";
+// Exactly what setUsage writes. A command that does more is the person's own.
+const OURS = /^sh '(?:[^']|'\\'')*\/task-center\/claude-usage\.sh'$/;
 
 const parseReports = (text) => text.split("\n").flatMap((line) => {
   try {
@@ -75,6 +76,9 @@ export function readHermes(text) {
   return Number.isFinite(sessions) && Number.isFinite(tokens) ? { sessions, tokens } : null;
 }
 
+// A bare number of sessions, for agents that don't tell their tokens.
+export const readCount = (text) => (/^\s*\d+\s*$/.test(text) ? { sessions: Number(text) } : null);
+
 export const short = (n) => (n >= 999500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
 
 export function timeUntil(ms) {
@@ -97,7 +101,7 @@ const settingsOf = (text) => {
 // "on", "off", or "other" when Claude Code already has another status line.
 export function usageState(text) {
   const line = settingsOf(text).statusLine;
-  return !line ? "off" : line.command?.includes(SCRIPT) ? "on" : "other";
+  return !line ? "off" : OURS.test(line.command) ? "on" : "other";
 }
 
 // Claude Code's settings with the status line added or removed.

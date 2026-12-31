@@ -256,20 +256,29 @@ export function timeLabel(iso) {
 }
 
 // Quotes what the person saw, so the approval covers that and nothing else.
-export const approval = (task) => `Approved: "${task.note || task.title}". This covers only what is quoted.`;
+// The task is named too: several can wait in one terminal, even with the same note.
+const named = (task) => `Task: "${task.title}" (${task.id}).`;
+export const approval = (task) => `Approved: "${task.note || task.title}". This covers only what is quoted. ${named(task)}`;
 
-export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for: "${task.note}"` : ""}. This covers only what is quoted.`;
+export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for: "${task.note}"` : ""}. This covers only what is quoted. ${named(task)}`;
+
+export const replied = (task, text) => `${named(task)} Reply${task.note ? ` to "${task.note}"` : ""}: ${text}`;
+
+// What a task asks. An answer belongs to one question and to no later one.
+export const question = ({ state, note, options }) => JSON.stringify([state, note ?? "", (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim())]);
 
 // Where a task belongs, from its file and its terminal (undefined when gone).
 // `elsewhere`: the name of the other computer the task runs on.
-export function placeTask(task, terminal, elsewhere) {
+// `together`: other unfinished tasks run in the same terminal.
+export function placeTask(task, terminal, elsewhere, together = false) {
   const live = terminal?.state === "live";
   if (task.state === "done") return { page: "done", label: "Completed" };
   if (elsewhere) return { page: task.state === "approval" ? "approval" : "running", label: `On ${elsewhere}` };
   if (live && terminal.status === "error") return { page: "approval", label: "Agent error" };
   if (live && terminal.status === "blocked") return { page: "approval", label: "Waiting for you" };
   // The agent works again after an answer, whether or not it updated the file.
-  if (task.state === "approval" && !(live && terminal.status === "working")) return { page: "approval", label: "Needs approval", canReply: live };
+  // With several tasks in one terminal it may work on another one, so this one still waits.
+  if (task.state === "approval" && (together || !(live && terminal.status === "working"))) return { page: "approval", label: "Needs approval", canReply: live };
   if (!live) return { page: "running", label: "Stopped", stopped: true };
   return { page: "running", label: terminal.status === "working" ? "Working" : "Idle" };
 }
