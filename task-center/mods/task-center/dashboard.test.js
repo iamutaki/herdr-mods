@@ -3083,6 +3083,22 @@ test("the Dashboard graph holds one pulsing dot on the line to what waits for th
   }
 });
 
+test("the Dashboard graph pulses only for live agents awaiting approval", async () => {
+  const v = await boot({
+    terminals: [working("t3", { status: "idle" })],
+    listed: [{ address: "t1", state: "finished" }],
+    tasks: {
+      "1-a": task("approval", 1, { terminal: "t1" }),
+      "2-b": task("approval", 2, { terminal: "t2" }),
+      "3-c": task("approval", 3, { terminal: "t3" }),
+    },
+  });
+  assert.match(text(byId(v, "tc-graph-agent-1-a")), /Stopped/);
+  assert.match(text(byId(v, "tc-graph-agent-2-b")), /Unknown/);
+  assert.match(text(byId(v, "tc-graph-agent-3-c")), /Needs approval/);
+  assert.deepEqual(dotIds(v), ["agent-3-c"]);
+});
+
 test("the Dashboard graph keeps lines still for idle, stopped, and remote agents and for projects, and no dot moves a node", async () => {
   const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" })], tasks: {
     "1-a": task("running", 1, { terminal: "t1" }),

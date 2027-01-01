@@ -536,7 +536,7 @@ export default class TaskCenter extends View {
       return node.id;
     };
     const root = add("root", { id: "tc-graph-root", glyph: chrome("layers").size(13).flex_none().text_color(t.muted), name: "Coordinator", tip: this.folder ? tilde(this.folder) : undefined });
-    for (const { tasks, lead, agent, elsewhere, projects, workers } of agents) {
+    for (const { tasks, lead, agent, projects, workers } of agents) {
       const from = add("agent", {
         id: `tc-graph-agent-${tasks[0].task.id}`,
         glyph: this.graphIcon(agent),
@@ -544,7 +544,7 @@ export default class TaskCenter extends View {
         tip: tasks.map((p) => p.task.title).join(", "),
         who: AGENTS[agent]?.label,
         state: lead,
-        flow: elsewhere ? undefined : flowOf(lead),
+        flow: lead.live ? flowOf(lead) : undefined,
         onClick: (_e, cx) => this.show(lead.page, cx),
       });
       links.push([root, from]);
