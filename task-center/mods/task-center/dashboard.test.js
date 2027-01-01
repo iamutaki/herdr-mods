@@ -2404,12 +2404,17 @@ const graphIds = (v) => ids(v, "tc-graph-").map((id) => id.slice("tc-graph-".len
 const graphNodes = (v) => walk(v.render()).filter((n) => n.a?.id?.startsWith("tc-graph-"));
 const centre = (n) => [n.a.left + n.a.w / 2, n.a.top + n.a.h / 2];
 const places = (v) => Object.fromEntries(graphNodes(v).map((n) => [n.a.id.slice(9), [n.a.left, n.a.top]]));
-// The painted lines, each as the two nodes whose centres it joins.
+// The painted lines, each as the two nodes it starts and ends at.
 const graphLines = (v) => {
-  const at = graphNodes(v).map((n) => [n.a.id.slice(9), ...centre(n)]);
-  const end = ([, x, y]) => at.find((n) => Math.abs(n[1] - x) < 0.01 && Math.abs(n[2] - y) < 0.01)[0];
-  return walk(v.render()).filter((n) => n.kind === "path").flatMap(({ arg }) => arg.path.points.flatMap((p, i, all) => (i % 2 ? [[end(all[i - 1]), end(p)].sort().join(" ")] : []))).sort();
+  const end = ([x, y]) => graphNodes(v).find((n) => x > n.a.left - 0.01 && x < n.a.left + n.a.w + 0.01 && y > n.a.top - 0.01 && y < n.a.top + n.a.h + 0.01).a.id.slice(9);
+  return strokes(v).map((points) => [end(points[0]), end(points.at(-1))].sort().join(" ")).sort();
 };
+// Each painted line's corners, a rounded one as its control point.
+const strokes = (v) => walk(v.render()).filter((n) => n.kind === "path").flatMap(({ arg }) => arg.path.points.reduce((all, [op, ...at]) => {
+  if (op === "move_to") all.push([at]);
+  else all.at(-1).push(...(op === "curve_to" ? [at.slice(2), at.slice(0, 2)] : [at]));
+  return all;
+}, []));
 
 test("the Dashboard graph links the coordinator, agents, projects, and workers, and follows terminals()", async () => {
   for (const width of [720, 560, 450]) {
@@ -2432,6 +2437,13 @@ test("the Dashboard graph links the coordinator, agents, projects, and workers, 
     G.terminals.splice(1);
     assert.deepEqual(ids(v, "tc-graph-worker-"), []);
   }
+});
+
+test("the Dashboard graph draws three kinds of line, the Coordinator's the widest, with rounded corners", async () => {
+  const v = await shared();
+  const paths = walk(v.render()).filter((n) => n.kind === "path").map(({ arg }) => arg);
+  assert.deepEqual(paths.map(({ path, color }) => [path.width, color, Boolean(path.dash)]), [[1, "muted", true], [1.25, "accent", false], [2, "muted", false]]);
+  assert.ok(paths.every(({ path }) => path.points.some(([op]) => op === "curve_to")));
 });
 
 test("the Dashboard graph's agents open their task's page; other nodes do nothing", async () => {
@@ -2759,35 +2771,45 @@ test("a tasks folder that can't be read for a load or Save Again keeps the recor
 const dots = (v) => walk(v.render()).filter((n) => n.a?.id?.startsWith("tc-flow-"));
 const dotIds = (v) => dots(v).map((n) => n.a.id.slice("tc-flow-".length)).sort();
 
-test("the Dashboard graph shows messages both ways on the lines of a working agent and worker", async () => {
-  const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
-  assert.deepEqual(dotIds(v), ["agent-1-a-down", "agent-1-a-up", "worker-t2-down", "worker-t2-up"]);
-  for (const zoom of [1, 1.25]) {
+// Whether a point lies on one of the painted lines.
+const onLine = (v, [x, y]) => strokes(v).some((points) => points.slice(1).some(([bx, by], i) => {
+  const [ax, ay] = points[i];
+  const share = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1)));
+  return Math.hypot(ax + (bx - ax) * share - x, ay + (by - ay) * share - y) < 0.01;
+}));
+const covered = (v, [x, y]) => graphNodes(v).some((n) => x > n.a.left && x < n.a.left + n.a.w && y > n.a.top && y < n.a.top + n.a.h);
+
+test("the Dashboard graph shows messages both ways on the visible part of a working line", async () => {
+  const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" }), working("t3", { parent: "t1" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
+  assert.deepEqual(dotIds(v), ["agent-1-a", "worker-t2", "worker-t3"].flatMap((id) => [`${id}-down`, `${id}-up`]));
+  for (const [width, zoom] of [[720, 1], [720, 1.25], [450, 1]]) {
+    v.width = width;
     G.zoom = zoom;
-    const end = (id) => centre(byId(v, `tc-graph-${id}`));
-    for (const [node, parent] of [["agent-1-a", "root"], ["worker-t2", "agent-1-a"]]) {
-      for (const [name, from, to] of [["down", parent, node], ["up", node, parent]]) {
+    for (const node of ["agent-1-a", "worker-t2", "worker-t3"]) {
+      const ends = ["down", "up"].map((name) => {
         const dot = byId(v, `tc-flow-${node}-${name}`);
         assert.equal(dot.a.bg, "working");
         const [[x, left], [y, top]] = dot.loops;
-        assert.deepEqual([x, y], ["left", "top"]);
-        const near = (value, centred) => assert.ok(Math.abs(value - (centred - 2.5) * zoom) < 0.01, `${node} ${name} at ${zoom}`);
-        near(left.from, end(from)[0]); near(left.to, end(to)[0]); near(top.from, end(from)[1]); near(top.to, end(to)[1]);
-        assert.deepEqual([left.period, left.easing], [top.period, "linear"]);
-      }
+        assert.deepEqual([x, y, left.period, left.easing], ["left", "top", top.period, "linear"]);
+        const points = [[left.from, top.from], [left.to, top.to]].map((p) => p.map((value) => value / zoom + 2.5));
+        for (const point of points) assert.ok(onLine(v, point) && !covered(v, point), `${node} ${name} at ${width} ${zoom}`);
+        return points;
+      });
+      // The two dots swing between the same ends, opposite ways.
+      assert.deepEqual(ends[0], [...ends[1]].reverse());
     }
   }
 });
 
 test("the Dashboard graph holds one pulsing dot on the line to what waits for the person", async () => {
-  const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1", status: "blocked" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
-  assert.deepEqual(dotIds(v), ["agent-1-a", "worker-t2"]);
+  const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" }), working("t3", { parent: "t1", status: "blocked" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
+  assert.deepEqual(dotIds(v), ["agent-1-a", "worker-t2-down", "worker-t2-up", "worker-t3"]);
   for (const width of [720, 560, 450]) {
     v.width = width;
-    for (const dot of dots(v)) {
-      assert.deepEqual([dot.a.bg, dot.loops.map(([name]) => name)], ["blocked", ["opacity"]]);
-      const [x, y] = [dot.a.left + 2.5, dot.a.top + 2.5];
-      for (const n of graphNodes(v)) assert.ok(x < n.a.left || x > n.a.left + n.a.w || y < n.a.top || y > n.a.top + n.a.h, `${dot.a.id} under ${n.a.id} at ${width}`);
+    for (const dot of dots(v).filter((n) => n.a.bg === "blocked")) {
+      assert.deepEqual(dot.loops.map(([name]) => name), ["opacity"]);
+      const at = [dot.a.left + 2.5, dot.a.top + 2.5];
+      assert.ok(onLine(v, at) && !covered(v, at), `${dot.a.id} at ${width}`);
     }
   }
 });

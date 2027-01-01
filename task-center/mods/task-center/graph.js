@@ -49,235 +49,232 @@ function worker(terminal) {
   };
 }
 
-const NODE_WIDTH = 172; // enough for "Worker waiting for you"
-const ROOT_WIDTH = 116; // "Coordinator"; narrow enough for a node on each side at 504 px
 const NODE_HEIGHT = 38;
-const ROW = NODE_HEIGHT + 30; // leaves the lines between two rows to be seen
-const GAP = 8; // the least room between two nodes of a row
-const HIDDEN = 1000; // a line under a node it does not end at
-const FOREIGN = 3000; // the same, under a node of another project
-const ASTRAY = 5000; // a node across the Coordinator from the rest of its project
-const CROSSING = 80; // two lines that cross; lengths are in pixels
-// The app stops a render that takes more than some tens of milliseconds, and its
-// engine is many times slower than Node. Up to this many nodes a place is
-// searched by cost; a larger graph is filled in plainly, whose time hardly grows.
-const SEARCHED = 26;
+const NODE_WIDTH = 172; // enough for "Worker waiting for you"
+const TWO_COLUMNS = 408; // from this width on, two nodes side by side stay readable
+const NARROWEST = 168; // what lanes may leave of a node
+const ROOT_WIDTH = 116; // "Coordinator"
+const GUTTER = 24; // between the columns, with the Coordinator's trunk in the middle
+const INDENT = 16; // of a worker under its agent
+const ELBOW = 6; // from the agent's side to the line down to its workers
+const STUB = 10; // from a node's side to the first lane
+const LANE = 7; // between two lanes, where there is room
+const WORKER_GAP = 6;
+const GAP = 10; // between the projects and agents of a group
+const GROUP_GAP = 18;
+const ROOT_GAP = 16;
+const JOIN = 10; // room above the nodes for a lane that crosses to the other column
+
+const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 let last; // { key, result }: every render asks, and few renders change the graph
 
-// Where each node goes. `nodes`: [{ id, kind }], kind being "root" (one),
-// "agent", "worker", or "project". `links`: pairs of ids. Nothing else counts,
-// and no input order, so that a status change moves nothing.
-// Returns { nodeHeight, height, at: Map of id to its top left and width { x, y, w } }.
+// Where each node and line goes. `nodes`: [{ id, kind }], kind being "root"
+// (one), "agent", "worker", or "project". `links`: pairs of ids, from the root to
+// an agent, and from an agent to a project or worker. Nothing else counts, and no
+// input order, so that a status change moves nothing.
+// Returns { nodeHeight, height, at, lines }: `at` maps an id to its top left and
+// width { x, y, w }; `lines` maps JSON.stringify([from, to]), for each link both
+// ways, to { points }, the corners of the line. A line that carries messages also
+// has `run`, the stretch a message travels, and `held`, where one that waits sits.
 export function layout(nodes, links, width) {
-  const byOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-  const sorted = [...nodes].sort((a, b) => byOrder(a.id, b.id));
-  const pairs = links.map(([a, b]) => (a < b ? [a, b] : [b, a])).sort((a, b) => byOrder(JSON.stringify(a), JSON.stringify(b)));
+  const sorted = [...nodes].sort((a, b) => order(a.id, b.id));
+  const pairs = [...links].sort((a, b) => order(JSON.stringify(a), JSON.stringify(b)));
   const key = JSON.stringify([width, sorted.map((n) => [n.id, n.kind]), pairs]);
   if (last?.key !== key) last = { key, result: arrange(sorted, pairs, width) };
   return last.result;
 }
 
-// Rows like bricks, every other one shifted by half a step, with the Coordinator
-// in the middle of the middle row. Row 0 is its row, negative rows are above.
+// One or two columns of nodes around the Coordinator, and lines at right angles:
+// the Coordinator's trunk beside the inner side of each column, an elbow from an
+// agent to its workers, and a lane on the outer side from a project to its agents.
+// No line has to be searched for: each runs where no node is.
 function arrange(nodes, links, width) {
-  const nodeWidth = Math.min(NODE_WIDTH, width);
-  const byId = new Map(nodes.map((n) => [n.id, { id: n.id, kind: n.kind, w: n.kind === "root" ? Math.min(ROOT_WIDTH, width) : nodeWidth, next: [], segments: [], side: 0 }]));
-  const segments = links.map(([a, b]) => ({ a: byId.get(a), b: byId.get(b) }));
-  for (const segment of segments) {
-    const { a, b } = segment;
-    a.next.push(b);
-    b.next.push(a);
-    a.segments.push(segment);
-    b.segments.push(segment);
+  const byId = new Map(nodes.map((n) => [n.id, { id: n.id, kind: n.kind, projects: [], agents: [], workers: [] }]));
+  for (const [a, b] of links) {
+    const from = byId.get(a), to = byId.get(b);
+    if (to.kind === "project") {
+      from.projects.push(to);
+      to.agents.push(from);
+    } else if (to.kind === "worker") from.workers.push(to);
   }
   const all = [...byId.values()];
   const root = all.find((n) => n.kind === "root");
-  // The projects a node has to do with: its own, else those of its agent.
-  const projectsOf = (n) => (n.kind === "project" ? [n] : n.next.filter((m) => m.kind === "project"));
-  for (const n of all) {
-    const own = projectsOf(n);
-    n.projects = new Set(own.length || n === root ? own : n.next.filter((m) => m !== root).flatMap(projectsOf));
+  const cols = width >= TWO_COLUMNS ? 2 : 1;
+  const places = distribute(groupsOf(all), cols);
+
+  // Heights first: the lanes depend on them, and the widths on the lanes.
+  const tall = (half) => Math.max(0, ...places.filter((p) => p.half === half).map((p) => p.height));
+  const columnsOf = (project) => new Set([project, ...project.agents].map((n) => n.col));
+  for (const place of places) for (const { unit } of place.units) for (const n of [unit, ...unit.workers]) n.col = place.col;
+  const projects = all.filter((n) => n.kind === "project");
+  const join = projects.some((p) => columnsOf(p).size > 1) ? JOIN : 0;
+  root.y = join + (tall(-1) ? tall(-1) + ROOT_GAP : 0);
+  for (const { half, units } of places) {
+    let edge = half < 0 ? root.y - ROOT_GAP : root.y + NODE_HEIGHT + ROOT_GAP;
+    for (const { unit, gap } of units) {
+      const top = half < 0 ? edge - gap - heightOf(unit) : edge + gap;
+      unit.y = top;
+      unit.workers.forEach((w, i) => (w.y = top + (i + 1) * (NODE_HEIGHT + WORKER_GAP)));
+      edge = half < 0 ? top : top + heightOf(unit);
+    }
+  }
+  const height = tall(1) ? root.y + NODE_HEIGHT + ROOT_GAP + tall(1) : root.y + NODE_HEIGHT;
+  for (const n of all) n.cy = n.y + NODE_HEIGHT / 2;
+
+  const ports = portsOf(all);
+  const lanes = lanesOf(projects, ports, cols, columnsOf);
+  const most = (width - (cols > 1 ? GUTTER : 0) - cols * NARROWEST) / 2;
+  const margin = Math.max(16, Math.min(most, STUB + (lanes.count - 1) * LANE + 4));
+  const pitch = lanes.count > 1 ? Math.min(LANE, (margin - STUB - 2) / (lanes.count - 1)) : 0;
+  const wide = cols > 1 ? Math.min(NODE_WIDTH, (width - GUTTER - 2 * margin) / 2) : Math.min(NODE_WIDTH, width - 2 * margin);
+  // `out` points from a column to its outer side, where the lanes are.
+  const columns = cols > 1
+    ? [{ x: width / 2 - GUTTER / 2 - wide, out: -1 }, { x: width / 2 + GUTTER / 2, out: 1 }]
+    : [{ x: (width - wide) / 2, out: -1 }];
+  const side = (n, out) => (out < 0 ? n.x : n.x + n.w);
+  root.w = Math.min(ROOT_WIDTH, width);
+  root.x = (width - root.w) / 2;
+  for (const { col, units } of places) for (const { unit } of units) {
+    const { x, out } = columns[col];
+    for (const n of [unit, ...unit.workers]) {
+      n.w = n.kind === "worker" ? wide - INDENT : wide;
+      n.x = n.kind === "worker" && out < 0 ? x + INDENT : x;
+    }
   }
 
-  // What is linked without the Coordinator shares something: one group.
+  const lines = new Map();
+  const add = (a, b, points, run, held) => {
+    lines.set(JSON.stringify([a.id, b.id]), { points, run, held });
+    lines.set(JSON.stringify([b.id, a.id]), { points: [...points].reverse(), run: run && [run[1], run[0]], held });
+  };
+  for (const [a, b] of links.map((link) => link.map((id) => byId.get(id)))) {
+    const { out } = columns[(a === root ? b : a).col];
+    if (a === root) {
+      const inner = side(b, -out);
+      const trunk = inner - (out * GUTTER) / 2;
+      // Out of the Coordinator's top or bottom, or, beside a single column, its side.
+      const start = cols > 1
+        ? [[trunk, b.y < root.y ? root.y : root.y + NODE_HEIGHT]]
+        : [[side(root, -out), root.cy], [trunk, root.cy]];
+      add(a, b, [...start, [trunk, b.cy], [inner, b.cy]], [start.at(-1), [trunk, b.cy]], [(trunk + inner) / 2, b.cy]);
+    } else if (b.kind === "worker") {
+      const x = side(a, out) - out * ELBOW;
+      const end = side(b, out);
+      add(a, b, [[x, a.y + NODE_HEIGHT], [x, b.cy], [end, b.cy]], [[x, a.y + NODE_HEIGHT], [x, b.cy]], [(x + end) / 2, b.cy]);
+    } else {
+      const lane = (col) => side({ x: columns[col].x, w: wide }, columns[col].out) + columns[col].out * (STUB + lanes.at.get(b)[col] * pitch);
+      const port = ports.get(a).get(b);
+      // A project in the other column: along the top, above every node.
+      const over = b.col === a.col ? [] : [[lane(a.col), JOIN / 2], [lane(b.col), JOIN / 2]];
+      add(a, b, [[side(a, columns[a.col].out), port], [lane(a.col), port], ...over, [lane(b.col), b.cy], [side(b, columns[b.col].out), b.cy]]);
+    }
+  }
+  return { nodeHeight: NODE_HEIGHT, height, at: new Map(all.map((n) => [n.id, { x: n.x, y: n.y, w: n.w }])), lines };
+}
+
+// An agent with its workers, or a project's node.
+const heightOf = (unit) => NODE_HEIGHT + unit.workers.length * (NODE_HEIGHT + WORKER_GAP);
+
+// What is linked through projects shares something: one group, as the units from
+// top to bottom. A project is before or after its own agents, and an agent with
+// several projects between them, so that their lanes do not meet.
+function groupsOf(all) {
+  const seen = new Set();
   const groups = [];
-  const seen = new Set([root]);
-  for (const first of all) {
-    if (seen.has(first)) continue;
-    const group = [first];
-    seen.add(first);
-    for (const n of group) for (const m of n.next) if (!seen.has(m)) {
-      seen.add(m);
-      group.push(m);
-    }
-    groups.push(group);
-  }
-  const cols = Math.max(1, Math.floor((width - nodeWidth) / (nodeWidth + GAP) + 0.5));
-  // Groups go above or below, the larger first, each to the side with fewer
-  // nodes. Where that leaves one side more than a row longer, one group of that
-  // side goes around the Coordinator instead: on both sides inside the others,
-  // and what the shorter side still lacks beyond its groups. One group alone does
-  // the same.
-  groups.sort((a, b) => b.length - a.length);
-  const sides = [[], []];
-  const count = (side) => sides[side].reduce((n, group) => n + group.length, 0);
-  for (const group of groups) sides[count(1) < count(0) ? 1 : 0].push(group);
-  const longer = count(1) > count(0) ? 1 : 0;
-  const around = Math.abs(count(0) - count(1)) > cols ? sides[longer].pop() : undefined;
-  // Agents first, for the places next to the Coordinator, then outwards.
-  const outwards = (group) => ["agent", "project", "worker"].flatMap((kind) => group.filter((n) => n.kind === kind).sort((a, b) => (a.id < b.id ? -1 : 1)));
-  const queues = sides.map((side) => side.flatMap(outwards));
-  const inner = around ? outwards(around) : [];
-  const shorter = count(1) < count(0) ? 1 : 0;
-  queues[shorter].push(...inner.splice(Math.max(0, inner.length - Math.abs(count(0) - count(1)))));
-  queues.forEach((queue, i) => queue.forEach((n) => (n.side = i ? 1 : -1)));
-
-  const step = (width - nodeWidth) / (cols - 0.5);
-  // Beside the Coordinator, where a whole node fits: one to its left, one to its right.
-  const beside = (width - root.w) / 2 - GAP;
-  const aside = beside >= nodeWidth ? Math.max(0, beside - nodeWidth - 32) : null;
-  place(root, inner, queues, {
-    cols,
-    x: (col, row) => (row ? (col + (row & 1) / 2) * step : col ? width - nodeWidth - aside : aside),
-    colsOf: (row) => (row ? cols : aside === null ? 0 : 2),
-    width,
-  }, all.length <= SEARCHED);
-
-  const top = Math.min(...all.map((n) => n.row));
-  const at = new Map(all.map((n) => [n.id, { x: n.cx - n.w / 2, y: (n.row - top) * ROW, w: n.w }]));
-  return { nodeHeight: NODE_HEIGHT, height: (Math.max(...all.map((n) => n.row)) - top) * ROW + NODE_HEIGHT, at };
-}
-
-// Gives each node a free place of the grid: the Coordinator first, then the
-// `inner` nodes, then from the two queues, the one for above and the one for below. A row is added on one side
-// only when that side has no more rows than the other. Where `search` is set, each
-// node takes the place that costs least; a place is given up as soon as it costs
-// as much as the best so far. Else it takes the free place nearest the middle row.
-function place(root, inner, queues, grid, search) {
-  const board = { placed: [], shown: [] };
-  const taken = new Set();
-  let above = 0, below = 0;
-  const key = (col, row) => row * (grid.cols + 2) + col;
-  const put = (n, { col, row }) => {
-    n.col = col;
-    n.row = row;
-    n.cx = n === root ? grid.width / 2 : grid.x(col, row) + n.w / 2;
-    n.cy = row * ROW + NODE_HEIGHT / 2;
+  const take = (list, unit) => {
+    seen.add(unit);
+    list.push(unit);
   };
-  const take = (n) => {
-    taken.add(key(n.col, n.row));
-    above = Math.max(above, -n.row);
-    below = Math.max(below, n.row);
-    if (!search) return;
-    n.placed = true;
-    board.placed.push(n);
-    for (const segment of n.segments) if (segment.a.placed && segment.b.placed) board.shown.push(segment);
+  const visit = (list, project, first) => {
+    if (first) take(list, project);
+    else seen.add(project);
+    for (const agent of [...project.agents].sort((a, b) => a.projects.length - b.projects.length)) {
+      if (seen.has(agent)) continue;
+      take(list, agent);
+      for (const other of agent.projects) if (!seen.has(other)) visit(list, other, false);
+    }
+    if (!first) list.push(project);
   };
-  // The free places of the rows that may be used.
-  const free = () => {
-    const low = above <= below ? -above - 1 : -above, high = below <= above ? below + 1 : below;
-    const slots = [];
-    for (let row = low; row <= high; row++) for (let col = 0; col < grid.colsOf(row); col++) if (!taken.has(key(col, row))) slots.push({ col, row });
-    return slots;
+  const shared = (p) => p.agents.filter((a) => a.projects.length > 1).length;
+  // Start at an end of a chain of projects.
+  for (const project of all.filter((n) => n.kind === "project").sort((a, b) => shared(a) - shared(b))) {
+    if (seen.has(project)) continue;
+    const list = [];
+    visit(list, project, true);
+    groups.push(list);
+  }
+  for (const agent of all) if (agent.kind === "agent" && !agent.projects.length) groups.push([agent]);
+  return groups;
+}
+
+// Shares the groups among the places around the Coordinator, each time to the
+// lowest one, so that the Coordinator stays in the middle. Each place lists its
+// units from the Coordinator outwards. One project with more than twice the
+// agents of all the others together is split over the places.
+function distribute(groups, cols) {
+  const places = (cols > 1 ? [[0, -1], [1, 1], [1, -1], [0, 1]] : [[0, -1], [0, 1]]).map(([col, half]) => ({ col, half, units: [], height: 0, group: null }));
+  const lowest = (some) => some.reduce((best, p) => (p.height < best.height ? p : best));
+  const put = (place, unit, group) => {
+    const gap = !place.units.length ? 0 : place.group === group ? GAP : GROUP_GAP;
+    place.units.push({ unit, gap });
+    place.group = group;
+    place.height += gap + heightOf(unit);
   };
-
-  put(root, { col: -1, row: 0 });
-  take(root);
-  const next = [0, 0];
-  let both = 0; // taken from `inner`
-  // The innermost row with a free place on each side, for the plain fill.
-  const open = [{ row: 1, col: 0 }, { row: 1, col: 0 }];
-  let middle = 0; // places used beside the Coordinator
-  while (both < inner.length || next[0] < queues[0].length || next[1] < queues[1].length) {
-    let side = above <= below ? 0 : 1;
-    if (next[side] >= queues[side].length) side = 1 - side;
-    const n = both < inner.length ? inner[both++] : queues[side][next[side]++];
-    if (!search) {
-      if (middle < grid.colsOf(0)) put(n, { col: middle++, row: 0 });
-      else {
-        const end = open[above <= below ? 0 : 1];
-        put(n, { col: end.col, row: end === open[0] ? -end.row : end.row });
-        if (++end.col === grid.cols) [end.col, end.row] = [0, end.row + 1];
-      }
-      take(n);
-      continue;
-    }
-    // Within two rows of a node it is linked to, if there is room.
-    const all = free();
-    const near = all.filter(({ row }) => n.next.some((m) => m.placed && Math.abs(m.row - row) <= 2));
-    n.placed = true;
-    board.placed.push(n);
-    for (const segment of n.segments) if (segment.a.placed && segment.b.placed) board.shown.push(segment);
-    let best, least = Infinity;
-    for (const slot of near.length ? near : all) {
-      put(n, slot);
-      const c = costOf(n, board, least);
-      if (c < least) [best, least] = [slot, c];
-    }
-    put(n, best);
-    taken.add(key(n.col, n.row));
-    above = Math.max(above, -n.row);
-    below = Math.max(below, n.row);
+  const agents = (group) => group.filter((n) => n.kind === "agent").length;
+  const total = (group) => group.reduce((sum, unit) => sum + heightOf(unit) + GAP, 0);
+  const sorted = [...groups].sort((a, b) => total(b) - total(a));
+  const most = [...groups].sort((a, b) => agents(b) - agents(a))[0];
+  const others = groups.reduce((sum, group) => sum + (group === most ? 0 : agents(group)), 0);
+  const split = most && agents(most) > Math.max(1, 2 * others) && most.filter((n) => n.kind === "project").length === 1 ? most : null;
+  for (const group of sorted) {
+    if (group === split) continue;
+    const place = lowest(places);
+    // From the Coordinator outwards, so that the project's node is the farthest.
+    for (const unit of [...group].reverse()) put(place, unit, group);
   }
-  if (!search) return;
-  // A node whose line runs under another moves, once, to a better place inside
-  // the rows there are, unless it leaves a row empty.
-  for (const n of board.placed) {
-    if (n === root || !n.segments.some(({ a, b }) => board.placed.some((m) => penalty({ a, b }, m)))) continue;
-    const from = { col: n.col, row: n.row };
-    if (n.row && !board.placed.some((m) => m !== n && m.row === n.row)) continue;
-    let best = from, least = costOf(n, board, Infinity);
-    for (let row = -above; row <= below; row++) for (let col = 0; col < grid.colsOf(row); col++) {
-      if (taken.has(key(col, row))) continue;
-      put(n, { col, row });
-      const c = costOf(n, board, least);
-      if (c < least) [best, least] = [{ col, row }, c];
+  if (split) {
+    for (const unit of split) if (unit.kind === "agent") put(lowest(places), unit, split);
+    // The project's node at the far end of a place above.
+    put(lowest(places.filter((p) => p.half < 0)), split.find((n) => n.kind === "project"), split);
+  }
+  return places;
+}
+
+// Where each project's line meets each of its agents: the middle of its side, or,
+// with several projects, one under another, so that a lane going up or down does
+// not cross the others.
+function portsOf(all) {
+  const ports = new Map();
+  for (const agent of all.filter((n) => n.kind === "agent")) {
+    const up = agent.projects.filter((p) => p.y < agent.y).sort((a, b) => b.y - a.y);
+    const down = agent.projects.filter((p) => p.y >= agent.y).sort((a, b) => b.y - a.y);
+    const inOrder = [...up, ...down];
+    const step = Math.min(14, 28 / Math.max(1, inOrder.length - 1));
+    ports.set(agent, new Map(inOrder.map((p, i) => [p, agent.cy + (i - (inOrder.length - 1) / 2) * step])));
+  }
+  return ports;
+}
+
+// A lane for each project in each column it is in: the same one for two projects
+// only where they do not overlap, and outside any that it encloses.
+function lanesOf(projects, ports, cols, columnsOf) {
+  const at = new Map(projects.map((p) => [p, []]));
+  let count = 1;
+  for (let col = 0; col < cols; col++) {
+    const spans = [];
+    for (const project of projects) {
+      const ys = project.agents.filter((a) => a.col === col).map((a) => ports.get(a).get(project));
+      if (project.col === col) ys.push(project.cy);
+      if (columnsOf(project).size > 1) ys.push(JOIN / 2);
+      if (ys.length) spans.push({ project, low: Math.min(...ys), high: Math.max(...ys) });
     }
-    taken.delete(key(from.col, from.row));
-    put(n, best);
-    taken.add(key(n.col, n.row));
+    spans.sort((a, b) => a.high - a.low - (b.high - b.low) || a.low - b.low);
+    for (const [i, span] of spans.entries()) {
+      span.lane = spans.slice(0, i).reduce((lane, o) => (span.low <= o.high + 4 && span.high >= o.low - 4 ? Math.max(lane, o.lane + 1) : lane), 0);
+      at.get(span.project)[col] = span.lane;
+      count = Math.max(count, span.lane + 1);
+    }
   }
-}
-
-// What node `m` costs where it is: its lines, the other lines that pass under it,
-// and the side of the Coordinator it is on. Stops counting at `bound`.
-function costOf(m, { placed, shown }, bound) {
-  let total = m.side * m.row < 0 ? ASTRAY : 0;
-  const own = [];
-  for (const s of shown) if (s.a === m || s.b === m) {
-    own.push(s);
-    total += Math.hypot(s.a.cx - s.b.cx, s.a.cy - s.b.cy);
-  } else total += penalty(s, m);
-  for (const s of own) {
-    if (total >= bound) break;
-    for (const n of placed) total += penalty(s, n);
-    for (const other of shown) if (cross(s, other)) total += CROSSING;
-  }
-  return total;
-}
-
-function penalty({ a, b }, n) {
-  if (n === a || n === b || !passesUnder(a, b, n)) return 0;
-  for (const p of n.projects) if (a.projects.has(p) || b.projects.has(p)) return HIDDEN;
-  return FOREIGN;
-}
-
-// Whether the straight line from a's centre to b's runs under node n.
-export function passesUnder(a, b, n) {
-  const wide = n.w / 2 + 2, high = NODE_HEIGHT / 2 + 2;
-  // Most nodes are nowhere near the line.
-  if ((a.cx < n.cx - wide && b.cx < n.cx - wide) || (a.cx > n.cx + wide && b.cx > n.cx + wide)) return false;
-  if ((a.cy < n.cy - high && b.cy < n.cy - high) || (a.cy > n.cy + high && b.cy > n.cy + high)) return false;
-  // Else it does unless the whole rectangle is on one side of the line.
-  const dx = b.cx - a.cx, dy = b.cy - a.cy;
-  return Math.abs(dx * (n.cy - a.cy) - dy * (n.cx - a.cx)) < Math.abs(dx) * high + Math.abs(dy) * wide;
-}
-
-function cross({ a, b }, { a: c, b: d }) {
-  if (a === c || a === d || b === c || b === d) return false;
-  // Lines apart in height cannot cross.
-  if (Math.max(a.cy, b.cy) < Math.min(c.cy, d.cy) || Math.max(c.cy, d.cy) < Math.min(a.cy, b.cy)) return false;
-  const side = (p, q, r) => (q.cx - p.cx) * (r.cy - p.cy) - (q.cy - p.cy) * (r.cx - p.cx);
-  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+  return { at, count };
 }

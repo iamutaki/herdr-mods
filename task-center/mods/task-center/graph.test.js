@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { placeTask } from "./core.js";
-import { graph, layout, passesUnder } from "./graph.js";
+import { graph, layout } from "./graph.js";
 
 const ME = "me";
 const elsewhere = (task) => (task.machine && task.machine.id !== ME ? task.machine.name || "another computer" : undefined);
@@ -91,84 +91,128 @@ function linked(shape) {
 }
 // Each node's box, by id.
 const boxes = ({ at, nodeHeight }) => new Map([...at].map(([id, { x, y, w }]) => [id, { id, x, y, w, h: nodeHeight, cx: x + w / 2, cy: y + nodeHeight / 2 }]));
-// Whole boxes, none over another, and the Coordinator in the middle.
-function sound({ nodes, links }, width) {
-  const result = layout(nodes, links, width);
+// Each link's line as segments, with whose it is: lines of one source may share a
+// path, the Coordinator's its trunk, a project's its lane, an agent's its elbow.
+function segments({ nodes, links }, { lines }) {
+  const kind = new Map(nodes.map((n) => [n.id, n.kind]));
+  return links.flatMap(([a, b]) => {
+    const source = kind.get(b) === "project" ? b : a;
+    const { points } = lines.get(JSON.stringify([a, b]));
+    return points.slice(1).map(([x, y], i) => ({ a, b, source, x1: Math.min(x, points[i][0]), x2: Math.max(x, points[i][0]), y1: Math.min(y, points[i][1]), y2: Math.max(y, points[i][1]) }));
+  });
+}
+const EPS = 0.01;
+// Whole boxes, none over another, the Coordinator in the middle, and lines at
+// right angles that pass under no node and never run on top of another's.
+// `plain`: no two lines of different sources cross or touch either.
+function sound(g, width, plain = false) {
+  const result = layout(g.nodes, g.links, width);
   const all = [...boxes(result).values()];
-  const what = `${nodes.length} nodes at ${width}`;
-  assert.equal(all.length, nodes.length, what);
+  const what = `${g.nodes.length} nodes at ${width}`;
+  assert.equal(all.length, g.nodes.length, what);
   for (const [i, a] of all.entries()) {
-    assert.ok(a.x >= -0.01 && a.x + a.w <= width + 0.01 && a.y >= 0 && a.y + a.h <= result.height, `${what}: ${a.id} outside`);
-    for (const b of all.slice(i + 1)) assert.ok(a.x + a.w <= b.x + 0.01 || b.x + b.w <= a.x + 0.01 || a.y + a.h <= b.y || b.y + b.h <= a.y, `${what}: ${a.id} over ${b.id}`);
+    assert.ok(a.x >= -EPS && a.x + a.w <= width + EPS && a.y >= -EPS && a.y + a.h <= result.height + EPS, `${what}: ${a.id} outside`);
+    for (const b of all.slice(i + 1)) assert.ok(a.x + a.w <= b.x + EPS || b.x + b.w <= a.x + EPS || a.y + a.h <= b.y + EPS || b.y + b.h <= a.y + EPS, `${what}: ${a.id} over ${b.id}`);
   }
   const root = boxes(result).get("tc-graph-root");
-  assert.ok(Math.abs(root.cx - width / 2) < 0.01, `${what}: off center`);
-  const rows = (keep) => new Set(all.filter(keep).map((n) => n.cy)).size;
-  assert.ok(Math.abs(rows((n) => n.cy < root.cy) - rows((n) => n.cy > root.cy)) <= 1, `${what}: not in the middle row`);
+  assert.ok(Math.abs(root.cx - width / 2) < EPS, `${what}: off center`);
+  const lines = segments(g, result);
+  for (const s of lines) {
+    const line = `${what}: line ${s.a} ${s.b}`;
+    assert.ok(s.x2 - s.x1 < EPS || s.y2 - s.y1 < EPS, `${line} slants`);
+    assert.ok(s.x1 >= -EPS && s.x2 <= width + EPS && s.y1 >= -EPS && s.y2 <= result.height + EPS, `${line} outside`);
+    for (const n of all) assert.ok(!(s.x2 > n.x + EPS && s.x1 < n.x + n.w - EPS && s.y2 > n.y + EPS && s.y1 < n.y + n.h - EPS), `${line} under ${n.id}`);
+  }
+  for (const [i, s] of lines.entries()) for (const o of lines.slice(i + 1)) {
+    if (s.source === o.source) continue;
+    const x = Math.min(s.x2, o.x2) - Math.max(s.x1, o.x1), y = Math.min(s.y2, o.y2) - Math.max(s.y1, o.y1);
+    const both = `${what}: ${s.a} ${s.b} and ${o.a} ${o.b}`;
+    const level = (line) => line.y2 - line.y1 < EPS;
+    if (level(s) === level(o)) assert.ok(!(level(s) ? x > EPS && y > -1 : y > EPS && x > -1), `${both} on top of each other`);
+    if (plain) assert.ok(x < -EPS || y < -EPS, `${both} cross`);
+  }
   return result;
 }
 
-test("layout: no overlap, inside the width, and centred, for many graphs and widths", () => {
+const NAMES = ["web", "app", "api", "docs", "cli", "site"];
+const WIDTHS = [240, 250, 340, 360, 407, 408, 420, 504, 512, 700, 900];
+const generator = () => {
   let seed = 7;
-  const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
-  const names = ["web", "app", "api", "docs"];
+  return (n) => (seed = (seed * 48271) % 2147483647) % n;
+};
+
+test("layout: any graph at any width has whole nodes and lines beside them", () => {
+  const random = generator();
   for (let run = 0; run < 150; run++) {
-    const shape = Array.from({ length: random(run % 10 ? 9 : 40) }, () => [names.filter((_n, i) => random(8) < (i ? 1 : 4)), random(4)]);
-    for (const width of [240, 250, 340, 360, 420, 504, 512, 700, 900]) sound(linked(shape), width);
+    const shape = Array.from({ length: random(run % 10 ? 9 : 40) }, () => [NAMES.slice(0, 4).filter((_n, i) => random(8) < (i ? 1 : 4)), random(4)]);
+    for (const width of WIDTHS) sound(linked(shape), width);
   }
+});
+
+test("layout: with one project each, no two lines cross", () => {
+  const random = generator();
+  for (let run = 0; run < 150; run++) {
+    const some = NAMES.slice(0, 1 + random(6));
+    const shape = Array.from({ length: 1 + random(run % 10 ? 9 : 40) }, () => [random(6) ? [some[random(some.length)]] : [], random(4)]);
+    for (const width of WIDTHS) sound(linked(shape), width, true);
+  }
+});
+
+// The scenes `two` and `multi` of the pictures.
+const TWO = [[["web"], 2], [["web"], 2], [["app"], 1]];
+const MULTI = [[["web", "app"], 2], [["web"], 1]];
+
+test("layout: no lines cross for a few agents on two projects, or an agent with two", () => {
+  for (const shape of [TWO, MULTI, [...MULTI, [["app"], 1]]]) for (const width of WIDTHS) sound(linked(shape), width, true);
 });
 
 test("layout: only ids, links, and width count, in any order", () => {
   const { nodes, links } = linked([[["web"], 2], [["web", "app"], 1], [["api"], 0]]);
   const first = layout(nodes, links, 504);
-  assert.equal(layout([...nodes].reverse(), links.map(([a, b]) => [b, a]).reverse(), 504), first); // kept
+  assert.equal(layout([...nodes].reverse(), [...links].reverse(), 504), first); // kept
   layout(nodes, links, 300);
-  assert.deepEqual(layout([...nodes].reverse(), links.map(([a, b]) => [b, a]).reverse(), 504), first);
+  assert.deepEqual(layout([...nodes].reverse(), [...links].reverse(), 504), first);
 });
 
-test("layout: nodes lie around the Coordinator, on both sides of it", () => {
-  for (const width of [250, 504, 900]) {
-    const at = boxes(layout(...Object.values(linked([[["web"], 1], [["web"], 1], [["web"], 1]])), width));
+const columns = (result) => new Set([...boxes(result)].filter(([id]) => id.startsWith("a")).map(([, n]) => n.cx)).size;
+
+test("layout: two columns from 408 px on, else one", () => {
+  const g = linked(TWO);
+  assert.equal(columns(sound(g, 407)), 1);
+  assert.equal(columns(sound(g, 408)), 2);
+});
+
+test("layout: a project's agents stay together beside their project, their workers under them", () => {
+  const g = linked([[["web"], 2], [["app"], 1], [["web"], 1]]);
+  const down = (width) => [...boxes(sound(g, width, true)).values()].sort((a, b) => (width > 408 ? Math.sign(a.cx - b.cx) * (Math.abs(a.cx - b.cx) > 100) : 0) || a.y - b.y).map((n) => n.id.replace("tc-graph-", ""));
+  assert.deepEqual(down(360), ["p-web", "a000", "w000", "w001", "a002", "w003", "root", "a001", "w002", "p-app"]);
+  // Two columns: web above and to the left, app below and to the right.
+  assert.deepEqual(down(504), ["p-web", "a000", "w000", "w001", "a002", "w003", "root", "a001", "w002", "p-app"]);
+});
+
+test("layout: an agent with two projects stands between them", () => {
+  const at = boxes(sound(linked(MULTI), 504, true));
+  const [web, both, app] = ["p-web", "a000", "p-app"].map((id) => at.get(id).y);
+  assert.ok(Math.min(web, app) < both && both < Math.max(web, app));
+});
+
+test("layout: one project with many agents is split around the Coordinator", () => {
+  for (const [agents, width] of [[2, 360], [5, 360], [5, 504], [20, 504], [20, 250]]) {
+    const result = sound(linked(Array(agents).fill([["web"], 1])), width, true);
+    const at = boxes(result);
     const root = at.get("tc-graph-root");
-    assert.ok([...at.values()].some((n) => n.cy < root.cy) && [...at.values()].some((n) => n.cy > root.cy), `${width}`);
+    const all = [...at.values()];
+    const above = root.y - Math.min(...all.map((n) => n.y)), below = Math.max(...all.map((n) => n.y)) - root.y;
+    assert.ok(above > 0 && below > 0 && Math.abs(above - below) <= 200, `${agents} at ${width}: ${above} ${below}`);
+    // In both columns, where there are two and agents enough.
+    assert.equal(columns(result), width > 408 ? 2 : 1);
   }
 });
 
-test("layout: projects that share nothing keep to their own side of the Coordinator", () => {
-  for (const shape of [[[["web"], 2], [["web"], 2], [["app"], 2], [["app"], 2]], [[["web"], 1], [["web"], 1], [["app"], 1], [["app"], 1], [["api"], 1]]]) {
-    const at = boxes(layout(...Object.values(linked(shape)), 504));
-    const root = at.get("tc-graph-root");
-    const side = (project) => {
-      const agents = shape.flatMap(([[p]], a) => (p === project ? [at.get(`a00${a}`)] : []));
-      return new Set([at.get(`p-${project}`), ...agents].map((n) => Math.sign(n.cy - root.cy)).filter(Boolean));
-    };
-    const [web, app] = [side("web"), side("app")];
-    assert.deepEqual([web.size, app.size, [...web][0] !== [...app][0]], [1, 1, true], JSON.stringify(shape));
-  }
-});
-
-// The lines of `result` that run under a node they do not end at.
-function hidden({ links }, result) {
-  const at = boxes(result);
-  return links.flatMap(([a, b]) => [...at.values()].filter((n) => n.id !== a && n.id !== b && passesUnder(at.get(a), at.get(b), n)).map((n) => [a, b, n.id]));
-}
-
-test("layout: at 504 px no line passes under a node of another project", () => {
-  for (const agents of [1, 2, 3]) for (const workers of [0, 1, 2]) {
-    const g = linked(Array(agents).fill([["web"], workers]));
-    // A second project, so that there is another one to pass under.
-    const both = linked([...Array(agents).fill([["web"], workers]), [["app"], 1]]);
-    const project = new Map(both.links.filter(([, b]) => b.startsWith("p-")));
-    const of = (id) => (id.startsWith("p-") ? id : project.get(id));
-    const foreign = hidden(both, layout(both.nodes, both.links, 504)).filter(([a, b, n]) => of(n) && (of(a) ?? of(b)) && of(n) !== (of(a) ?? of(b)));
-    assert.deepEqual(foreign, [], `${agents} agents, ${workers} workers`);
-    sound(g, 504);
-  }
-});
-
-test("layout: a large graph is filled in plainly and fast", () => {
+test("layout: a much larger graph is laid out fast", () => {
   const g = linked(Array.from({ length: 300 }, (_n, i) => [[`p${i % 3}`], 2]));
   const start = performance.now();
-  sound(g, 504);
-  assert.ok(performance.now() - start < 2000);
+  layout(g.nodes, g.links, 504);
+  assert.ok(performance.now() - start < 500);
+  sound(g, 504, true);
 });

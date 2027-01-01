@@ -65,8 +65,23 @@ const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LISTED = 3; // tasks per list on the dashboard
 const SIDEBAR = 176;
 const DOT = 5; // a message on a graph line
+const CORNER = 4; // the radius of a graph line's corners
 const DOT_PACE = 12; // ms per pixel, so that every dot moves at the same speed
 // What passes on the line to a node: messages both ways, or one held up.
+// A line through `points`, with its corners rounded.
+const trace = (path, points) => {
+  path.move_to(...points[0]);
+  for (let i = 1; i < points.length - 1; i++) {
+    const corner = points[i];
+    const toward = ([x, y]) => {
+      const length = Math.hypot(x - corner[0], y - corner[1]);
+      const share = length && Math.min(CORNER, length / 2) / length;
+      return [corner[0] + (x - corner[0]) * share, corner[1] + (y - corner[1]) * share];
+    };
+    path.line_to(...toward(points[i - 1])).curve_to(...toward(points[i + 1]), ...corner);
+  }
+  path.line_to(...points.at(-1));
+};
 const flowOf = ({ page, label }) => (page === "approval" ? "waiting" : label === "Working" ? "working" : undefined);
 const KEPT_DAYS = "7"; // how long a pasted image without a draft is kept
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", failed: "No tasks have failed.", done: "No completed tasks yet." };
@@ -515,25 +530,20 @@ export default class TaskCenter extends View {
   }
 
   graphView(t, nodes, links, width) {
-    const { at, height, nodeHeight } = graphLayout([...nodes].map(([id, { kind }]) => ({ id, kind })), links, width);
-    // An agent's lines to its workers are dashed, all others solid.
-    const kindOf = ([a, b]) => {
-      const kinds = [nodes.get(a).kind, nodes.get(b).kind];
-      return kinds.includes("root") ? "root" : kinds.includes("project") ? "project" : "worker";
-    };
-    const lines = (kind, color, dash) => {
+    const { at, height, nodeHeight, lines: routes } = graphLayout([...nodes].map(([id, { kind }]) => ({ id, kind })), links, width);
+    // The Coordinator's lines are the widest, a project's have its border's color,
+    // and an agent's to its workers are dashed.
+    const kindOf = ([a, b]) => (nodes.get(a).kind === "root" ? "root" : nodes.get(b).kind);
+    const lines = (kind, color, thickness, dash) => {
       const some = links.filter((link) => kindOf(link) === kind);
       if (!some.length) return [];
-      const path = PathBuilder.stroke(1.25);
+      const path = PathBuilder.stroke(thickness);
       if (dash) path.dash_array(dash);
-      for (const ends of some) {
-        const [from, to] = ends.map((id) => at.get(id));
-        path.move_to(from.x + from.w / 2, from.y + nodeHeight / 2).line_to(to.x + to.w / 2, to.y + nodeHeight / 2);
-      }
+      for (const ends of some) trace(path, routes.get(JSON.stringify(ends)).points);
       return [globalThis.window.paint_path(path.build(), color).absolute().top(0).left(0).size_full()];
     };
     return div().relative().flex_none().h(height)
-      .children([...lines("root", t.muted), ...lines("project", t.muted), ...lines("worker", t.muted, [4, 3]), ...this.graphFlow(t, nodes, links.filter((link) => kindOf(link) !== "project"), at, nodeHeight)])
+      .children([...lines("worker", t.muted, 1, [3, 3]), ...lines("project", t.accent, 1.25), ...lines("root", t.muted, 2), ...this.graphFlow(t, nodes, links.filter((link) => kindOf(link) !== "project"), routes)])
       .children([...nodes].map(([id, { kind, node }]) => this.graphNode(t, node)
         .absolute().left(at.get(id).x).top(at.get(id).y).w(at.get(id).w).h(nodeHeight)
         .when(kind === "project", (el) => el.border_color(t.accent))));
@@ -541,21 +551,15 @@ export default class TaskCenter extends View {
 
   // Dots on the lines that carry messages: the Coordinator's and an agent's to
   // its workers. Each such link ends at the node whose status it shows.
-  graphFlow(t, nodes, links, at, nodeHeight) {
+  graphFlow(t, nodes, links, routes) {
     const zoom = settings().zoom || 1;
     const dot = (id, [x, y], color) => div().id(id).absolute().left(x - DOT / 2).top(y - DOT / 2).size(DOT).rounded(DOT / 2).bg(color);
-    const hidden = ([x, y]) => [...at.values()].some((n) => x > n.x - DOT / 2 && x < n.x + n.w + DOT / 2 && y > n.y - DOT / 2 && y < n.y + nodeHeight + DOT / 2);
     return links.flatMap(([a, b]) => {
       const { flow } = nodes.get(b).node;
       if (!flow) return [];
-      const [from, to] = [a, b].map((id) => [at.get(id).x + at.get(id).w / 2, at.get(id).y + nodeHeight / 2]);
+      const { run: [from, to], held } = routes.get(JSON.stringify([a, b]));
       const id = `tc-flow-${b.slice("tc-graph-".length)}`;
-      if (flow === "waiting") {
-        // The middle, or the point nearest to it that no node covers.
-        const point = (share) => [from[0] + (to[0] - from[0]) * share, from[1] + (to[1] - from[1]) * share];
-        const share = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8].map((i) => 0.5 + i / 20).find((s) => !hidden(point(s))) ?? 0.5;
-        return [dot(id, point(share), t.blocked).loop("opacity", { from: 0.3, to: 1, period: 1400 })];
-      }
+      if (flow === "waiting") return [dot(id, held, t.blocked).loop("opacity", { from: 0.3, to: 1, period: 1400 })];
       const period = Math.max(600, Math.round(Math.hypot(to[0] - from[0], to[1] - from[1]) * DOT_PACE));
       // Unlike `left` and `top`, the values of a loop are not zoomed.
       const move = (name, start, end) => dot(`${id}-${name}`, start, t.working)
