@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, archiveMonth, archiveTasks, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued } from "./core.js";
+import { AGENTS, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -108,6 +108,36 @@ test("orders completed tasks by finish time and labels it", () => {
   assert.equal(timeLabel(new Date(2026, 0, 5, 9, 7).toISOString()), "5 Jan 2026, 09:07");
   assert.equal(timeLabel(undefined), "");
   assert.equal(timeLabel("soon"), "");
+});
+
+test("finds a blocked live terminal anywhere below a task's own", () => {
+  const t = (address, parent, status = "working", state = "live") => ({ address, parent, status, state });
+  const find = (...list) => blockedWorker("t1", [t("t1", undefined, "blocked"), ...list])?.address;
+  assert.equal(find(), undefined);
+  assert.equal(find(t("t2", "t1")), undefined);
+  assert.equal(find(t("t2", "t1", "blocked")), "t2");
+  assert.equal(find(t("t3", "t2", "blocked"), t("t2", "t1")), "t3");
+  // Another tree, a finished one, and a parent on another computer.
+  assert.equal(find(t("t8", undefined), t("t9", "t8", "blocked")), undefined);
+  assert.equal(find(t("t2", "t1", "blocked", "finished")), undefined);
+  assert.equal(find(t("box/t2", "box/t1", "blocked")), undefined);
+  // A cycle of parents ends, and never gives the task's own terminal.
+  assert.equal(blockedWorker("t1", [t("t1", "t2", "blocked"), t("t2", "t1")]), undefined);
+});
+
+test("places a task with a waiting worker", () => {
+  const at = (state, status, together) => placeTask({ state }, { state: "live", status }, undefined, together, false, "t2");
+  const waits = { page: "approval", label: "Worker waiting for you", worker: "t2" };
+  for (const status of ["working", "idle", "done", undefined]) assert.deepEqual(at("running", status), waits);
+  assert.deepEqual(at("approval", "working"), waits);
+  // The coordinator's own question, prompt, or error comes first.
+  assert.ok(at("approval", "idle").canReply);
+  assert.ok(at("approval", "working", true).canReply);
+  assert.equal(at("running", "blocked").label, "Waiting for you");
+  assert.equal(at("running", "error").label, "Agent error");
+  assert.equal(at("done", "working").page, "done");
+  assert.equal(placeTask({ state: "running" }, { state: "finished" }, undefined, false, false, "t2").label, "Stopped");
+  assert.equal(placeTask({ state: "running" }, undefined, "Studio", false, false, "t2").page, "running");
 });
 
 test("places tasks by file state and live terminal", () => {

@@ -1979,3 +1979,42 @@ test("changing the page closes the agent form, so another project in New Task ca
     assert.ok(byId(v, go), open);
   }
 });
+
+const crew = (status, extra = []) => [{ address: "t1", state: "live", status: "working", labels: {} }, { address: "t2", parent: "t1", state: "live", status, labels: {} }, ...extra];
+
+test("a waiting worker moves its task to Needs Approval until it works again", async () => {
+  const v = await boot({ terminals: crew("blocked"), tasks: { one: task("running", 1, { terminal: "t1" }) } });
+  assert.deepEqual(nums(v).slice(0, 2), [1, 0]);
+  assert.match(text(v.buttonView(new Proxy({}, { get: (_t, k) => k }), v.tasks.map((t) => v.placement(t)))), /Task Center\|1/);
+  await click(v, "tc-page-approval");
+  assert.match(body(v), /A worker shows a prompt\. Answer it in its terminal\./);
+  assert.ok(byId(v, "tc-done-one"));
+  assert.equal(byId(v, "tc-approve-one"), undefined);
+  await click(v, "tc-open-one");
+  assert.deepEqual(G.runs.find((r) => r[0] === "agent.focus"), ["agent.focus", { terminal: "t2" }]);
+  G.terminals = crew("working");
+  v.page = "dashboard";
+  assert.deepEqual(nums(v).slice(0, 2), [0, 1]);
+  v.page = "running";
+  await click(v, "tc-open-one");
+  assert.deepEqual(G.runs.findLast((r) => r[0] === "agent.focus"), ["agent.focus", { terminal: "t1" }]);
+  assert.equal(G.writes.length, 0);
+});
+
+test("a waiting worker counts only for its own unfinished task here", async () => {
+  const other = { machine: { id: "o", name: "laptop" } };
+  const v = await boot({ terminals: crew("working", [{ address: "t3", parent: "t2", state: "live", status: "blocked", labels: {} }, { address: "t4", state: "live", status: "working", labels: {} }]),
+    tasks: { mine: task("running", 1, { terminal: "t1" }), theirs: task("running", 2, { terminal: "t4" }), over: task("done", 3, { terminal: "t1", finished: now }), far: task("running", 4, { terminal: "t1", ...other }) } });
+  assert.deepEqual(nums(v).slice(0, 3), [1, 2, 1]);
+  assert.ok(byId(v, "tc-dash-mine"));
+});
+
+test("a coordinator's question keeps its actions while a worker waits", async () => {
+  const v = await boot({ terminals: crew("blocked"), tasks: { one: task("approval", 1, { terminal: "t1" }), two: task("approval", 2, { terminal: "t1", options: ["a", "b"] }) } });
+  await click(v, "tc-page-approval");
+  // Two tasks share the terminal, so both questions still wait.
+  assert.ok(byId(v, "tc-approve-one") && byId(v, "tc-reply-one") && byId(v, "tc-choose-two") && byId(v, "tc-option-two-0"));
+  assert.doesNotMatch(body(v), /A worker shows a prompt/);
+  await click(v, "tc-open-one");
+  assert.deepEqual(G.runs.findLast((r) => r[0] === "agent.focus"), ["agent.focus", { terminal: "t1" }]);
+});

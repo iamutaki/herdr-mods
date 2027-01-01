@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, addBlocks, addProject, addRemoved, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
+import { MAX_IMAGES, AGENTS, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -1177,29 +1177,31 @@ export default class TaskCenter extends View {
     else closeOverlay(props().overlay);
   }
 
-  openTerminal(task, cx) {
+  openTerminal(address, cx) {
     this.attempt(cx, async () => {
-      await run("agent.focus", { terminal: task.terminal });
+      await run("agent.focus", { terminal: address });
       // The window would cover the terminal it just showed.
       if (!this.isPanel) this.close();
     });
   }
 
-  // Opens the task's terminal. Dimmed when that terminal is already in front,
+  // Opens the task's terminal, or the worker's that waits. Dimmed when that terminal is already in front,
   // where it would seem to do nothing.
-  openButton(t, task) {
+  openButton(t, task, terminal = task.terminal) {
     const front = focused();
-    const inView = this.isPanel && [front?.shown, front?.terminal].includes(task.terminal);
+    const inView = this.isPanel && [front?.shown, front?.terminal].includes(terminal);
     return div().id(`tc-open-${task.id}`).size(24).flex_none().flex().items_center().justify_center().rounded(6)
       .accessibility_label("Open terminal").tooltip(inView ? "Its terminal is already open" : "Open terminal")
       .when(inView, (el) => el.opacity(0.35))
-      .when(!inView, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.openTerminal(task, cx)))
+      .when(!inView, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.openTerminal(terminal, cx)))
       .child(icon("chevron").size(16).text_color(t.muted));
   }
 
   placement(task) {
     const terminal = this.terminal(task);
-    return { task, live: terminal?.state === "live", ...placeTask(task, terminal, this.elsewhere(task), this.together(task), this.starting === task.file) };
+    const live = terminal?.state === "live";
+    const worker = live ? blockedWorker(task.terminal, terminals())?.address : undefined;
+    return { task, live, ...placeTask(task, terminal, this.elsewhere(task), this.together(task), this.starting === task.file, worker) };
   }
 
   canFinish({ task, page, stopped }) {
@@ -1589,7 +1591,7 @@ export default class TaskCenter extends View {
 
   // A task with everything it says, and what can be done about it.
   taskCard(t, placed) {
-    const { task, page, label, live, stopped, canReply } = placed;
+    const { task, page, label, live, stopped, canReply, worker } = placed;
     const place = () => div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed));
     const waiting = page === "approval";
     const elsewhere = this.elsewhere(task);
@@ -1617,12 +1619,12 @@ export default class TaskCenter extends View {
                 ? [place(), ...this.taskIcons(t, task)]
                 : [h_flex().gap(6).items_center().children(this.taskIcons(t, task)).child(place().flex_1())])]
             : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), ...this.taskIcons(t, task), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
-          .children(live ? [this.openButton(t, task).mr(-6)] : []))
+          .children(live ? [this.openButton(t, task, worker).mr(-6)] : []))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
         .when(label === "Unknown" && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(live ? "Open the terminal to check what the agent is doing." : "The agent may still be running. Check its terminal and workers in Herdr before recovering.")))
         .when(waiting && (elsewhere || stopped), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
         .when(waiting && live && !canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)
-          .child(`${label === "Agent error" ? "The agent reported an error. Open it." : "The agent shows a prompt. Answer it in its terminal."}${advice}`))),
+          .child(`${label === "Agent error" ? "The agent reported an error. Open it." : `${worker ? "A worker" : "The agent"} shows a prompt. Answer it in its terminal.`}${advice}`))),
       ...(choosing ? [v_flex().p(5).gap(1).children(task.options.map((option, i) =>
         h_flex().id(`tc-option-${task.id}-${i}`).px(7).py(6).gap(8).items_center().rounded(6).text_size(12.5).cursor_pointer()
           .hover((s) => s.bg(t.hover)).when(choice === option, (el) => el.bg(t.selected))

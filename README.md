@@ -47,6 +47,8 @@ To keep Task Center at the right of the main window, see [Dock it in the main wi
 
 **3. Answer.** In **Needs Approval**, press **Approve**, pick an option and press **Send Choice**, or write a **Reply…**. **Open** shows the agent's terminal.
 
+A task is also there while one of its workers shows a prompt; **Open** then shows that worker's terminal. This needs an agent that reports its status to Herdr: Gemini CLI 0.1.4 never does, and Codex reports nothing at its folder-trust prompt.
+
 ![Needs Approval: one task to approve and one with options](task-center/screenshots/needs-approval.png)
 
 **4. Continue stopped work.** Press **Resume…** and choose an agent. It reads the checkpoint and checks it against the code before it goes on.

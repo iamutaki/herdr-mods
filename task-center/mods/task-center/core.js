@@ -360,10 +360,24 @@ export const continued = (task, role, choice) => {
 // What a task asks. An answer belongs to one question and to no later one.
 export const question = ({ state, note, options, limited }) => JSON.stringify([state, note ?? "", (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim()), ...(limitedRole(limited) ? [limited] : [])]);
 
+// A live terminal started below `address`, at any depth, that waits for a person.
+// `seen` grows while it is walked, and ends a cycle of parents.
+export function blockedWorker(address, terminals) {
+  const seen = new Set([address]);
+  for (const parent of seen) {
+    for (const t of terminals) {
+      if (t.parent !== parent || seen.has(t.address)) continue;
+      if (t.state === "live" && t.status === "blocked") return t;
+      seen.add(t.address);
+    }
+  }
+}
+
 // Where a task belongs, from its file and its terminal (undefined when unverified).
 // `elsewhere`: the name of the other computer the task runs on.
 // `together`: other unfinished tasks run in the same terminal.
-export function placeTask(task, terminal, elsewhere, together = false, starting = false) {
+// `worker`: the terminal of a worker that shows a prompt.
+export function placeTask(task, terminal, elsewhere, together = false, starting = false, worker = undefined) {
   const live = terminal?.state === "live";
   const page = task.state === "approval" ? "approval" : "running";
   if (task.state === "done") return { page: "done", label: "Completed" };
@@ -378,6 +392,7 @@ export function placeTask(task, terminal, elsewhere, together = false, starting 
   // The agent works again after an answer, whether or not it updated the file.
   // With several tasks in one terminal it may work on another one, so this one still waits.
   if (task.state === "approval" && (together || terminal.status !== "working")) return { page, label: "Needs approval", canReply: true };
+  if (worker) return { page: "approval", label: "Worker waiting for you", worker };
   if (terminal.status === "working") return { page: "running", label: "Working" };
   return { page, label: ["idle", "done"].includes(terminal.status) ? "Idle" : "Unknown" };
 }
