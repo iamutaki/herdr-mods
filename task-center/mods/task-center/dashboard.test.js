@@ -441,6 +441,26 @@ test("Choose Agent shows the role's account and names it in what it sends", asyn
   }
 });
 
+test("Usage reads the default home and each account, and one that fails hides no other", async () => {
+  const v = await withAccounts();
+  const resets_at = Math.floor(Date.now() / 1000) + 3600;
+  const dir = `${G.home}/apphome/mods/task-center`;
+  mkdirSync(dir, { recursive: true });
+  // The same plan and window everywhere: only the home tells them apart.
+  const report = (used) => `echo '${JSON.stringify({ at: now, rate_limits: { plan_type: "plus", primary: { used_percent: used, window_minutes: 300, resets_at } } })}'`;
+  writeFileSync(`${dir}/codex-usage.sh`, `case "$CODEX_HOME" in\n*/.codex-work) ${report(30)} ;;\n*Spare) ${report(40)} ;;\n*) ${report(20)} ;;\nesac\n`);
+  v.width = 340;
+  await click(v, "tc-page-usage");
+  assert.deepEqual([0, 1, 2].map((i) => text(byId(v, `tc-codex-${i}`))), ["Plus|5h|20%", "Plus|5h|30%", "Plus|5h|40%"]);
+  assert.match(body(v), /Codex\|Plus\|5h\|20%\|work\|Plus\|5h\|30%\|spare\|Plus\|5h\|40%/);
+  G.execRejects = (bin, args) => bin === "env" && args[0].endsWith("/.codex-work");
+  await click(v, "tc-page-usage");
+  delete G.execRejects;
+  assert.match(body(v), /20%\|spare\|Plus\|5h\|40%/);
+  assert.doesNotMatch(body(v), /work/);
+  assert.deepEqual(G.writes, []);
+});
+
 test("redirects and dashboard button only on dashboard", async () => {
   const v = await boot({ layout: { id: "r", children: [{ id: "task-center" }] }, props: { overlay: "o1" } });
   assert.deepEqual(G.runs, [["layout.show", { id: "task-center" }], ["closeOverlay", "o1"]]);

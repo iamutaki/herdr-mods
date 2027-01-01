@@ -174,7 +174,8 @@ export default class TaskCenter extends View {
     });
     cx.timer.every(30000, () => { if (window()?.visible) usage(); });
     usage();
-    this.codex = []; // Codex accounts, last used first
+    this.codex = []; // what the default Codex home reports: one entry per account, last used first
+    this.namedCodex = []; // the same for each named account, with its name
     this.recent = {}; // agent -> { sessions, tokens }, or null when it can't be read
     // Slower to read, so less often.
     cx.timer.every(300000, (cx) => { if (window()?.visible) this.loadOthers(cx); });
@@ -406,9 +407,20 @@ export default class TaskCenter extends View {
 
   loadOthers(cx) {
     if (checking()) return;
+    const script = `${appHome()}/mods/task-center/codex-usage.sh`;
+    const read = async (bin, args) => readCodex((await exec(bin, args).catch(() => null))?.stdout ?? "", Date.now());
     cx.spawn(async (cx) => {
-      const r = await exec("sh", [`${appHome()}/mods/task-center/codex-usage.sh`]).catch(() => null);
-      this.codex = readCodex(r?.stdout ?? "", Date.now());
+      this.codex = await read("sh", [script]);
+      cx.notify();
+    });
+    cx.spawn(async (cx) => {
+      // Read here: this can run before the projects are loaded. A wrong entry is reported there.
+      let accounts = {};
+      try {
+        accounts = codexAccounts((await readTextFile(`${shared(FOLDER)}/projects.local.yaml`)) ?? "", home());
+      } catch {}
+      const named = Object.entries(accounts).map(async ([name, folder]) => (await read("env", [`CODEX_HOME=${folder}`, "sh", script])).map((a) => ({ ...a, name })));
+      this.namedCodex = (await Promise.all(named)).flat();
       cx.notify();
     });
     if (this.page !== "usage") return;
@@ -466,6 +478,9 @@ export default class TaskCenter extends View {
         .child(div().flex_1().h(4).rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(this.usageColor(t, l.used) ?? t.accent).w(`${l.used}%`)))
         .child(h_flex().w(32).flex_none().justify_end().text_color(this.usageColor(t, l.used) ?? t.foreground).child(`${Math.floor(l.used)}%`))
         .children(this.compact() ? [] : [h_flex().w(44).flex_none().justify_end().text_size(11.5).text_color(t.muted).child(l.resets ? timeUntil(l.resets - Date.now()) : "–")])));
+    // A named account gets its name on a line of its own, which has room for it.
+    const codex = [...this.codex, ...this.namedCodex].map((a, i) => (!a.name ? account(a, i)
+      : v_flex().flex_none().child(div().px(12).pt(6).truncate().text_size(12.5).child(a.name)).child(account(a, i))));
     const recent = Object.keys(RECENT).filter((agent) => this.installed.includes(agent));
     const recentText = (r) => (r === undefined ? "Loading…" : !r ? "No data" : !r.sessions ? "No recent use"
       : `${r.sessions} ${r.sessions === 1 ? "session" : "sessions"}${r.tokens === undefined ? "" : ` · ${short(r.tokens)} tokens`}`);
@@ -476,7 +491,7 @@ export default class TaskCenter extends View {
       ...limits.map(limit(usage?.at)),
       ...(about ? [div().px(12).py(7).text_size(11.5).line_height("16px").text_color(t.muted).child(about)] : []),
     ])]),
-    ...(this.codex.length ? [this.card(t, [head(this.agentIcon("codex"), "Codex"), ...this.codex.map(account)])] : []),
+    ...(codex.length ? [this.card(t, [head(this.agentIcon("codex"), "Codex"), ...codex])] : []),
     ...(recent.length ? [this.card(t, [
       ...recent.map((agent) => head(this.agentIcon(agent), AGENTS[agent].label, recentText(this.recent[agent]))),
       div().px(12).py(7).text_size(11.5).text_color(t.muted).child(`Last ${RECENT_DAYS} days on this computer. These agents report no limits.`),
