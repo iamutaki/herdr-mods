@@ -1438,6 +1438,44 @@ test("Resume checks for shared use after checkpoint preparation without waiting 
   assert.deepEqual([taskRuns(), G.writes], [[], []]);
 });
 
+test("Resume protects a shared terminal when the other note becomes non-text while the form is open", async () => {
+  const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
+  const other = task("done", 2, { terminal: "t1" });
+  const v = await boot({ tasks: { one, other }, terminals: [root("t1", "alpha: running task 1", "idle")] });
+  G.termFor = ({ name }) => root("t2", name);
+  v.page = "running";
+  await click(v, "tc-resume-one");
+  writeFileSync(`${v.tasksDir()}/other.json`, JSON.stringify({ ...other, state: "approval", note: null }));
+  await click(v, "tc-resume-go-one");
+  assert.deepEqual([calls(), launches().length, G.writes.length], [[], 0, 0]);
+  assert.match(v.error, /task or its terminal changed/);
+  assert.equal(byId(v, "tc-resume-one"), undefined);
+});
+
+test("a non-text note protects only unfinished local use and offers no task actions", async () => {
+  const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
+  for (const [extra, blocks] of [
+    [{}, true], [{ machine: { id: "here" } }, true],
+    [{ state: "done" }, false], [{ state: "failed" }, false], [{ machine: { id: "away" } }, false],
+  ]) {
+    const other = task("approval", 2, { terminal: "t1", note: { text: "Approve?" }, ...extra });
+    const v = await boot({ tasks: { one, other }, terminals: [root("t1", "alpha: running task 1", "idle")] });
+    G.shared["task-center.machine"] = { id: "here" };
+    v.page = "approval";
+    assert.match(body(v), /This task file can't be read/);
+    assert.deepEqual(ids(v, "tc-").filter((id) => id.endsWith("-other")), []);
+    v.page = "running";
+    assert.equal(Boolean(byId(v, "tc-resume-one")), !blocks, JSON.stringify(extra));
+    assert.deepEqual([taskRuns(), G.writes], [[], []]);
+    if (!blocks) {
+      G.termFor = ({ name }) => root("t2", name);
+      await click(v, "tc-resume-one");
+      await click(v, "tc-resume-go-one");
+      assert.deepEqual([v.error, calls(), launches().length], [null, [["kill", "t1"]], 1]);
+    }
+  }
+});
+
 test("Recovery cancels without rewriting the task if a root appears during checkpoint preparation", async () => {
   const one = task("approval", 1, { note: "Keep this question", options: ["Yes", "No"] });
   const v = await boot({ tasks: { one } });

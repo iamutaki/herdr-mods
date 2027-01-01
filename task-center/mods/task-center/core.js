@@ -298,17 +298,26 @@ const limitedRole = (role) => (ROLE_KEYS.slice(1).includes(role) ? role : undefi
 
 export function parseTask(file, text) {
   const id = file.split("/").at(-1).replace(/\.json$/, "");
+  const unreadable = () => ({ id, file, title: id, project: "", state: "approval", note: "This task file can't be read", options: [], broken: true });
   try {
     const t = JSON.parse(text);
     if (typeof t.title !== "string") throw new Error();
-    // Dropping a malformed note could make it look like a question with no note.
-    if (t.note !== undefined && typeof t.note !== "string") throw new Error();
+    if (t.note !== undefined && typeof t.note !== "string") {
+      // Protect a shared terminal without giving the unreadable card a terminal to act on.
+      const task = unreadable();
+      if (typeof t.terminal === "string") {
+        task.terminalUse = { terminal: t.terminal };
+        if (typeof t.state === "string") task.terminalUse.state = t.state;
+        if (typeof t.machine?.id === "string") task.terminalUse.machine = { id: t.machine.id };
+      }
+      return task;
+    }
     if (t.project !== undefined && typeof t.project !== "string") t.project = "";
     const options = Array.isArray(t.options) ? t.options.filter((o) => typeof o === "string" && o.trim()) : [];
     if (!limitedRole(t.limited)) delete t.limited;
     return { ...t, options, id, file };
   } catch {
-    return { id, file, title: id, project: "", state: "approval", note: "This task file can't be read", options: [], broken: true };
+    return unreadable();
   }
 }
 

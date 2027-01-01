@@ -1107,7 +1107,11 @@ export default class TaskCenter extends View {
   }
 
   together(task) {
-    return this.tasks.some((other) => other.id !== task.id && !["done", "failed"].includes(other.state) && task.terminal && other.terminal === task.terminal && !this.elsewhere(other));
+    if (!task.terminal) return false;
+    return this.tasks.some((other) => {
+      const use = other.broken && !other.terminal ? other.terminalUse : other;
+      return other.id !== task.id && use?.terminal === task.terminal && !["done", "failed"].includes(use.state) && !this.elsewhere(use);
+    });
   }
 
   // Never replace a working agent, a shared terminal or a person's own shell.

@@ -108,8 +108,21 @@ test("a non-text note is unreadable and cannot match a question with no note", (
     assert.equal(parsed.broken, true);
     assert.equal(typeof parsed.note, "string");
     assert.equal(parsed.terminal, undefined);
+    assert.deepEqual(parsed.terminalUse, { terminal: "t", state: "approval" });
     assert.notEqual(question(raw), question(task));
     assert.notEqual(question(raw), question(parsed));
+  }
+});
+
+test("a non-text note keeps only text terminal and machine IDs for shared use", () => {
+  const read = (terminal, machine) => parseTasks(`\x1e/t/1.json\n${JSON.stringify({ title: "A", note: null, terminal, machine })}`)[0];
+  for (const bad of [null, false, 7, ["t"], { toString: "invalid" }]) {
+    assert.equal(read(bad, { id: "away" }).terminalUse, undefined);
+    assert.deepEqual(read("t", bad).terminalUse, { terminal: "t" });
+    assert.deepEqual(read("t", { id: bad }).terminalUse, { terminal: "t" });
+    const parsed = read("t", { id: "away", name: bad });
+    assert.equal(parsed.machine, undefined);
+    assert.deepEqual(parsed.terminalUse, { terminal: "t", machine: { id: "away" } });
   }
 });
 
