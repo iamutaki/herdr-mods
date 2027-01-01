@@ -7,6 +7,7 @@ Give a coding task to a team of AI agents, answer their questions, and follow th
 ## Why use it
 
 - **You choose who does what.** Pick the agent, model, and effort for the coordinator, developer, tester, and reviewer.
+- **You can use several Codex accounts.** Name them once, then [choose one for each role](task-center/README.md#codex-accounts).
 - **Each project remembers its agents.** Choose the project, describe the work, and start.
 - **You see when you are needed.** The dashboard lists tasks that wait for you first, then running ones.
 - **You see who does what.** A graph on the dashboard links the coordinator, the agent of each running or waiting task, its project, and its workers, with their status and the flow between them.
@@ -64,7 +65,7 @@ A task is also there while one of its workers shows a prompt; **Open** then show
 
 Finished tasks and their results stay under **Completed**. A task the agents could not finish is listed under **Failed** with the reason, and you can resume it.
 
-More: [settings, private projects, and limits](task-center/README.md).
+More: [settings, private projects, Codex accounts, and limits](task-center/README.md).
 
 ## License
 

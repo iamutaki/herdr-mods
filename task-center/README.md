@@ -101,6 +101,33 @@ projects:
 
 Roles a project does not set use the general `defaults`.
 
+## Codex accounts
+
+To use more than one Codex account, give each one its own folder, which Codex calls `CODEX_HOME`, and sign in there once:
+
+```sh
+mkdir -p ~/.codex-work
+CODEX_HOME=~/.codex-work codex login
+```
+
+Then name the accounts in `projects.local.yaml` in your coordinator folder:
+
+```yaml
+codex_accounts:
+  work: ~/.codex-work
+```
+
+A name has letters, digits, `.`, `_`, and `-`, and does not start with `-`. A folder is an absolute path or starts with `~/`. The list is read only from `projects.local.yaml`, which is not synced, so each computer has its own. Task Center reads it when it opens, and again when you open **Projects**.
+
+Wherever you choose Codex for a role, an **Account** field then takes the place of the effort: in **New**, a project's agents, **Workers** and its fallbacks, **Resume…**, **Choose Agent…**, and **All roles**. **Default account** starts Codex as before. A named one starts it with `env CODEX_HOME=<folder>`. Changing the agent clears the account. Task Center never opens the Codex sign-in.
+
+Task files and saved defaults hold only the name. If a name is not set up on this computer, or its folder is missing, Task Center says so and starts nothing; it never uses another account instead. This also covers the accounts of the workers and of their fallbacks. To continue a task from another computer, set up the same names here.
+
+Known limits:
+
+- A new `CODEX_HOME` also has its own Codex settings, MCP servers, and folder trust. Codex asks again whether to trust a folder, and reports nothing to Herdr at that prompt, so the task looks like it is running until you open it.
+- An account name saved in a project's defaults, or in **Workers**, is written to that project's file or to `projects.yaml`, which can be public.
+
 ## When an agent stops early
 
 Agents run out of context or usage, or crash. The coordinator is asked to keep a checkpoint in the task's folder, `tasks/<id>/checkpoint.md` (`tasks/<id>.md` for older tasks), so another agent can continue.
@@ -126,7 +153,7 @@ When the coordinator cannot finish a task, and no answer from you would let it g
 - Only Claude subscriptions report limits, not API keys.
 - If you already have another status line, Task Center leaves it alone and can't show the limits.
 
-**Codex** needs no setup. Its 5-hour and weekly limits are read from the session files of the last 8 days in `~/.codex`: only those numbers, not your conversations. If you use several accounts, each has its own line, last used first. Codex saves the plan but not the account name, so two accounts on the same plan look alike; point at a line to see when it was last used.
+**Codex** needs no setup. Its 5-hour and weekly limits are read from the session files of the last 8 days in `~/.codex`: only those numbers, not your conversations. If you sign in to several accounts there, each has its own line, last used first. Codex saves the plan but not the account name, so two of them on the same plan look alike; point at a line to see when it was last used. Each [named account](#codex-accounts) is read from its own folder too, and shows its name, once it has been used in the last 8 days.
 
 Every other installed agent is listed too, with its use of the last 7 days on this computer, because these report no limits: **OpenCode** and **Hermes** with sessions and tokens, from `opencode stats` and `hermes insights`, and **Cursor** and **Gemini** with the number of sessions, counted from their session files without reading them.
 
