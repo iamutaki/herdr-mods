@@ -284,7 +284,7 @@ test("each role starts with its own account, and the task keeps only the name", 
   await click(v, "tc-dash-new");
   await pickCodex(v, "all");
   await chooseAccount(v, "all", "work");
-  assert.equal(text(byId(v, "tc-all.account")), "work account");
+  assert.equal(text(byId(v, "tc-all.account")), "work");
   await chooseAccount(v, "developer", "spare");
   await chooseAccount(v, "reviewer", "");
   assert.equal(text(byId(v, "tc-all.account")), "Mixed accounts");
@@ -338,14 +338,14 @@ test("project and Workers defaults keep accounts after a reload, and projects.ya
   assert.equal(v.error, null);
   assert.deepEqual(Object.keys(v.accounts), ["work", "spare"]);
   await click(v, "tc-page-workers");
-  assert.equal(text(byId(v, "tc-developer.account")), "spare account");
-  assert.equal(text(byId(v, "tc-fallback-tester.account")), "work account");
+  assert.equal(text(byId(v, "tc-developer.account")), "spare");
+  assert.equal(text(byId(v, "tc-fallback-tester.account")), "work");
   await click(v, "tc-developer.account");
   assert.deepEqual(ids(v, "tc-developer.account-"), ["tc-developer.account-", "tc-developer.account-work", "tc-developer.account-spare"]);
   await click(v, "tc-page-new");
   await click(v, "tc-project");
   await click(v, "tc-project-beta");
-  assert.equal(text(byId(v, "tc-coordinator.account")), "work account");
+  assert.equal(text(byId(v, "tc-coordinator.account")), "work");
   assert.equal(byId(v, "tc-default"), undefined);
 });
 
@@ -385,7 +385,7 @@ test("Resume keeps the saved accounts, and stops nothing when one can't be used"
   };
   let v = await resumable(codexRoles("work", "spare"));
   await open(v);
-  assert.equal(text(byId(v, "tc-resume.account")), "work account");
+  assert.equal(text(byId(v, "tc-resume.account")), "work");
   await click(v, "tc-resume-go-1-a");
   assert.equal(v.error, null);
   assert.deepEqual(tabs()[0].argv, ["env", `CODEX_HOME=${G.home}/.codex-work`, "codex", "--no-daemon"]);
@@ -397,7 +397,7 @@ test("Resume keeps the saved accounts, and stops nothing when one can't be used"
     v = await resumable(roles);
     const before = JSON.stringify(taskRecords());
     await open(v);
-    if (roles.coordinator.account === "elsewhere") assert.equal(text(byId(v, "tc-resume.account")), "elsewhere account (not set up)");
+    if (roles.coordinator.account === "elsewhere") assert.equal(text(byId(v, "tc-resume.account")), "Not set up: elsewhere");
     await click(v, "tc-resume-go-1-a");
     assert.match(v.error, said);
     assert.deepEqual([tabs(), G.runs.filter(([n, a]) => n === "hc" && a[0] === "kill"), JSON.stringify(taskRecords())], [[], [], before]);
@@ -423,7 +423,7 @@ test("Choose Agent shows the role's account and names it in what it sends", asyn
     return v;
   };
   let v = await limited("work");
-  assert.equal(text(byId(v, "tc-resume.account")), "work account");
+  assert.equal(text(byId(v, "tc-resume.account")), "work");
   await click(v, "tc-continue-2-a");
   assert.equal(v.error, null);
   assert.match(sent()[0], /Continue with Codex, default model, account work\./);
@@ -556,6 +556,45 @@ test("the account error offers only what can be done for that role", async () =>
   await click(r, "tc-resume-1-a");
   await click(r, "tc-resume-go-1-a");
   assert.match(r.error, /^Developer: .*projects\.local\.yaml\.$/);
+});
+
+test("an account that is not set up is marked first and in the warning color", async () => {
+  const v = await withAccounts({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles: codexRoles("a-rather-long-name", "") }) } });
+  await click(v, "tc-page-running");
+  await click(v, "tc-resume-1-a");
+  const field = byId(v, "tc-resume.account");
+  assert.deepEqual([text(field), field.a.text_color], ["Not set up: a-rather-long-name", "blocked"]);
+  await chooseAccount(v, "resume", "work");
+  assert.deepEqual([text(byId(v, "tc-resume.account")), byId(v, "tc-resume.account").a.text_color], ["work", "foreground"]);
+});
+
+test("the account column leaves the model its room, and a narrower page puts fields under the label", async () => {
+  const v = await withAccounts();
+  await click(v, "tc-dash-new");
+  await pickCodex(v, "developer");
+  const widths = () => ["agent", "model", "account"].map((part) => byId(v, `tc-developer.${part}`).a.w);
+  v.width = 720;
+  assert.deepEqual(widths(), [122, 118, 122]);
+  v.width = 680;
+  assert.deepEqual(widths(), [undefined, undefined, undefined]);
+  assert.equal(byId(v, "tc-developer.model").a.flex_grow, 4);
+});
+
+test("Resume and New name the other accounts a start uses, and the card names each role's", async () => {
+  const roles = codexRoles("work", "spare");
+  const v = await withAccounts({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } }, CODEX_ACCOUNTS + FALLBACK);
+  await click(v, "tc-page-running");
+  assert.match(byId(v, "tc-agents-of-1-a").a.tooltip, /^Codex: Coordinator \(account work\), Developer \(account spare\), Tester, Reviewer$/);
+  await click(v, "tc-resume-1-a");
+  assert.match(body(v), /Other Codex accounts: Developer spare, Reviewer fallback work\./);
+  await click(v, "tc-page-new");
+  assert.match(body(v), /Codex accounts of fallbacks: Reviewer work\./);
+  const none = await withAccounts({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles: codexRoles("work", "") }) } });
+  await click(none, "tc-page-running");
+  await click(none, "tc-resume-1-a");
+  assert.doesNotMatch(body(none), /Other Codex accounts/);
+  await click(none, "tc-page-new");
+  assert.doesNotMatch(body(none), /accounts of fallbacks/);
 });
 
 test("Usage reads the default home and each account, and one that fails hides no other", async () => {

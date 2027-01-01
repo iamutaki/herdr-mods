@@ -572,9 +572,10 @@ export function taskAgents(task, app) {
     ? task.roles : { ...task.roles, coordinator: { agent: own } };
   const found = [];
   for (const role of ROLE_KEYS) {
-    const { agent, model } = roles?.[role] ?? {};
+    const { agent, model, account } = roles?.[role] ?? {};
     if (!Object.hasOwn(AGENTS, agent ?? "")) continue;
-    const text = `${role[0].toUpperCase()}${role.slice(1)}${model ? ` (${model})` : ""}`;
+    const detail = [model, agent === "codex" && typeof account === "string" && account ? `account ${account}` : ""].filter(Boolean).join(", ");
+    const text = `${role[0].toUpperCase()}${role.slice(1)}${detail ? ` (${detail})` : ""}`;
     const same = found.find((f) => f.agent === agent);
     if (same) same.roles.push(text);
     else found.push({ agent, roles: [text] });

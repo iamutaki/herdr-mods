@@ -1215,6 +1215,11 @@ export default class TaskCenter extends View {
     return { accounts, fallbacks, isPrivate };
   }
 
+  // "Developer work, Tester spare": the named Codex accounts among [who, choice].
+  accountNames(choices) {
+    return choices.filter(([, c]) => c?.agent === "codex" && c.account).map(([who, c]) => `${who} ${c.account}`).join(", ");
+  }
+
   start(cx) {
     if (!this.ready() || this.starting) return;
     this.starting = true;
@@ -1613,8 +1618,10 @@ export default class TaskCenter extends View {
   accountField(t, key, choices, value) {
     if (!this.hasAccounts(choices)) return null;
     const known = !value || Object.hasOwn(this.accounts, value);
-    const text = value === null ? "Mixed accounts" : !value ? "Default account" : `${value} account${known ? "" : " (not set up)"}`;
-    return this.field(t, `${key}.account`, text).tooltip(`Codex account: ${value === null ? "Mixed" : value || "Default"}${known ? "" : ". Not set up on this computer."}`);
+    // The warning comes first, so that a long name can't push it out of sight.
+    const text = value === null ? "Mixed accounts" : !value ? "Default account" : known ? value : `Not set up: ${value}`;
+    return this.field(t, `${key}.account`, text).when(!known, (el) => el.text_color(t.blocked))
+      .tooltip(`Codex account: ${value === null ? "Mixed" : value || "Default"}${known ? "" : ". Not set up on this computer."}`);
   }
 
   // The agents a role field is about: one agent, or those of all the roles.
@@ -1869,9 +1876,10 @@ export default class TaskCenter extends View {
     const third = account && !efforts ? account : fields[2];
     const extra = account && efforts ? account : null;
     const line = (el) => h_flex().pl(28).pr(5).gap(2).child(el.flex_1().justify_between());
-    if (!this.compact()) {
-      // The account's name needs more room than an effort.
-      const widths = this.anyAccounts() ? [122, 104, 122] : [130, 136, 82];
+    // With an Account column, the fields beside their label need a wider page.
+    const accounts = this.anyAccounts();
+    if (!this.compact() && !(accounts && this.width && this.width < 700)) {
+      const widths = accounts ? [122, 118, 122] : [130, 136, 82];
       return this.row(t, key, label, [agent, model, third].map((el, i) => el.w(widths[i])), glyph,
         extra ? [h_flex().pr(5).pb(5).justify_end().child(extra.w(122))] : []);
     }
@@ -1938,6 +1946,8 @@ export default class TaskCenter extends View {
   }
 
   newPage(t) {
+    const fallbacks = this.project ? projectDefaults(this.registry, this.project).fallbacks : {};
+    const backups = this.accountNames(ROLES.slice(1).map(([key, label]) => [label, fallbacks[key]]));
     return [
       this.card(t, [v_flex()
         .on_drop((e, cx) => this.attempt(cx, async () => this.addImages(e.paths)))
@@ -1950,6 +1960,7 @@ export default class TaskCenter extends View {
         this.row(t, "workers", "Max workers", [this.field(t, "workers", String(this.workers))], chrome("layers")),
       ]),
       this.card(t, this.roleRows(t)),
+      ...(backups ? [div().flex_none().px(4).text_size(11.5).text_color(t.muted).child(`Codex accounts of fallbacks: ${backups}.`)] : []),
       h_flex().flex_none().gap(8).justify_end()
         .children(this.project && !sameRoles(this.roles, projectDefaults(this.registry, this.project).roles) ? [this.button(t, "tc-default", "Save as Project Default", (_e, cx) => this.saveProjectDefaults(this.project, cx))] : [])
         .child(this.button(t, "tc-start", "Start", (_e, cx) => this.start(cx), { primary: true, enabled: this.ready() && !this.starting })),
@@ -2014,11 +2025,17 @@ export default class TaskCenter extends View {
     const accounts = this.accountField(t, "resume", [this.roles.resume], account ?? "");
     const below = accounts && this.compact();
     const inRow = accounts ? [fields[0], fields[1], ...(below ? [] : [accounts])] : fields;
-    const grow = accounts ? [4, 3, 4] : [5, 4, 3];
+    const grow = accounts ? [4, 4, 4] : [5, 4, 3];
+    // The form shows the coordinator only; the others can have accounts too.
+    const defaults = role ? null : projectDefaults(this.registry, task.project);
+    const others = role ? "" : this.accountNames(ROLES.slice(1).flatMap(([key, label]) => [
+      [label, { ...defaults.roles, ...task.roles }[key]], [`${label} fallback`, defaults.fallbacks[key]],
+    ]));
     return v_flex().py(7).gap(6)
       .child(h_flex().px(5).gap(2).children(inRow.map((el, i) => el.flex_grow(grow[i]).flex_basis(0).justify_between())))
       .children(below ? [h_flex().px(5).child(accounts.flex_1().justify_between())] : [])
       .children(this.panel(t, "resume"))
+      .children(others ? [div().px(12).text_size(11.5).text_color(t.muted).child(`Other Codex accounts: ${others}.`)] : [])
       .child(div().px(12).text_size(11.5).text_color(t.muted).child(role
         ? `The ${role} continues from its checkpoint with this choice, and keeps it for the rest of the task.`
         : recover

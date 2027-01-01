@@ -781,6 +781,11 @@ test("an agent that is not one of the agents' names gives no command", () => {
   assert.throws(() => accountFolder(null), /Unknown agent/);
 });
 
+test("the agents of a task name each role's account beside its model", () => {
+  const roles = { coordinator: codex("work", { model: "m" }), developer: codex("spare"), tester: codex(["x"]), reviewer: { agent: "claude", account: "work" } };
+  assert.deepEqual(taskAgents({ roles }).map((a) => a.roles), [["Coordinator (m, account work)", "Developer (account spare)", "Tester"], ["Reviewer"]]);
+});
+
 test("worker commands, fallbacks and the switch message each name their account", () => {
   const c = codex();
   const m = message({ task: "x", project: "s", developer: codex("work"), tester: codex("spaced"), reviewer: c, fallbacks: { reviewer: codex("work") }, workers: 1, file: "/t/1.json", accounts: ACCOUNTS });
