@@ -2600,3 +2600,20 @@ test("the record of a sent answer outlasts a task file that can't be read for no
   await v.loadTasks();
   assert.deepEqual(G.shared["task-center.unsaved"], {});
 });
+
+test("saving again stays on offer once the agent works, for each task that failed to save", async () => {
+  const terminals = [...idleTerminal(), { ...idleTerminal()[0], address: "t2" }];
+  const v = await boot({ terminals, tasks: { "2-a": waiting("First?"), "3-b": { ...waiting("First?"), terminal: "t2" } } });
+  await click(v, "tc-page-approval");
+  G.writeFails = true;
+  await click(v, "tc-approve-2-a");
+  await click(v, "tc-approve-3-b");
+  G.writeFails = false;
+  for (const terminal of G.terminals) terminal.status = "working";
+  await click(v, "tc-page-running");
+  noAnswerOffered(v);
+  await click(v, "tc-save-2-a");
+  assert.ok(byId(v, "tc-save-3-b"));
+  await click(v, "tc-save-3-b");
+  assert.deepEqual([v.error, sent().length, saved().state, G.shared["task-center.unsaved"]], [null, 2, "running", {}]);
+});
