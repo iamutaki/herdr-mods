@@ -1147,7 +1147,8 @@ export default class TaskCenter extends View {
     if (!due.length) return;
     const pending = { until: now + 30000 };
     for (const id of due) this.history.set(id, pending);
-    let rows = [];
+    // `null` until the lookup answered: a failed or invalid one is not evidence of an exit.
+    let rows = null;
     try {
       const r = await hc(["ls", "--all"]);
       const list = !r.code && (r.terminals ?? JSON.parse(r.stdout).terminals);
@@ -1155,9 +1156,10 @@ export default class TaskCenter extends View {
     } catch {} // A failed lookup is not evidence of an exit.
     for (const id of due) {
       if (this.history.get(id) !== pending) continue;
-      const matches = rows.filter((t) => t?.address === id);
+      const matches = (rows ?? []).filter((t) => t?.address === id);
       const finished = matches.length === 1 && matches[0].state === "finished";
-      this.history.set(id, { finished, present: matches.length > 0, until: finished ? Infinity : pending.until });
+      // An answer that lists no such terminal is evidence it is gone.
+      this.history.set(id, { finished, present: matches.length > 0, gone: rows !== null && !matches.length, until: finished ? Infinity : pending.until });
     }
     return true;
   }
@@ -1168,6 +1170,11 @@ export default class TaskCenter extends View {
     const found = terminals().filter((t) => t.address === task.terminal);
     if (found.length) return found.length === 1 ? found[0] : undefined;
     if (this.history.get(task.terminal)?.finished) return { state: "finished" };
+  }
+
+  // Herdr has no such terminal, live or finished: its agent cannot come back.
+  gone(task) {
+    return !this.terminal(task) && this.history.get(task.terminal)?.gone === true;
   }
 
   sameTask(task, current) {
@@ -1903,11 +1910,11 @@ export default class TaskCenter extends View {
     const terminal = this.terminal(task);
     const live = terminal?.state === "live";
     const worker = live ? blockedWorker(task.terminal, terminals())?.address : undefined;
-    return { task, live, ...placeTask(task, terminal, this.elsewhere(task), this.together(task), this.starting === task.file, worker) };
+    return { task, live, ...placeTask(task, terminal, this.elsewhere(task), this.together(task), this.starting === task.file, worker, this.gone(task)) };
   }
 
-  canFinish({ task, page, stopped, idle }) {
-    return !this.starting && !task.broken && !this.elsewhere(task) && (page === "approval" || page === "failed" || Boolean(stopped) || Boolean(idle));
+  canFinish({ task, page, stopped, idle, gone }) {
+    return !this.starting && !task.broken && !this.elsewhere(task) && (page === "approval" || page === "failed" || Boolean(stopped) || Boolean(idle) || Boolean(gone));
   }
 
   markDone(task, cx) {
@@ -2475,7 +2482,11 @@ export default class TaskCenter extends View {
             : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), ...this.taskIcons(t, task), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
           .children(live ? [this.openButton(t, task, worker).mr(-6)] : []))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
-        .when(label === "Unknown" && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(live ? "Open the terminal to check what the agent is doing." : "The agent may still be running. Check its terminal and workers in Herdr before recovering.")))
+        .when(label === "Unknown" && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(placed.gone
+          // The agent is confirmed gone: what is left of its terminal can be ended.
+          ? (live ? "Its agent is gone; only the shell it left is running. Mark it done, or stop the shell."
+            : "Its terminal is gone from Herdr. Mark it done, or Recover… to start it again.")
+          : live ? "Open the terminal to check what the agent is doing." : "The agent may still be running. Check its terminal and workers in Herdr before recovering.")))
         .when(waiting && (elsewhere || stopped), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
         .when(Boolean(unsaved), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child("Your answer was sent, but the task file could not be saved. Saving again does not send it.")))
         .when(waiting && live && !placed.canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)

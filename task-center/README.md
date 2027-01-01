@@ -151,7 +151,7 @@ Known limits:
 
 Agents run out of context or usage, or crash. The coordinator is asked to keep a checkpoint in the task's folder, `tasks/<id>/checkpoint.md` (`tasks/<id>.md` for older tasks), so another agent can continue.
 
-**Starting** means Task Center is looking for the new tab. **Stopped** means Herdr confirmed the terminal finished. If you see **Unknown**, check the terminal and its workers in Herdr. For an unlinked task, use **Recover…** only after confirming they have stopped. Recovery starts a new coordinator without closing any terminals.
+**Starting** means Task Center is looking for the new tab. **Stopped** means Herdr confirmed the terminal finished. If you see **Unknown**, check the terminal and its workers in Herdr. **Mark Done** is offered once the shell the agent left is all that still runs in its terminal, or Herdr no longer lists the terminal at all. For an unlinked task, use **Recover…** only after confirming they have stopped. Recovery starts a new coordinator without closing any terminals.
 
 To continue a stopped task, choose **Resume…**, then an agent, model, and effort. **Use Fallback** fills in the `fallback` of the coordinator role from `projects.yaml`. If Resume is available for a live coordinator, it stops that coordinator and its workers first. Work done after the last checkpoint can be lost, except what is saved in the worktree.
 

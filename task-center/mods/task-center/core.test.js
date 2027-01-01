@@ -229,6 +229,23 @@ test("a live idle or done terminal marks a running task idle", () => {
   assert.deepEqual(at("failed", "idle"), { page: "failed", label: "Failed" });
 });
 
+test("a shell left behind, or a terminal Herdr no longer lists, is gone", () => {
+  const shell = { state: "live", program: { key: "shell", shell: true, agent: false } };
+  // Only a shell in the foreground says the agent's process is gone; a null
+  // status alone does not, because a starting or a quiet agent shows null too.
+  assert.deepEqual(placeTask({ state: "running" }, shell), { page: "running", label: "Unknown", gone: true });
+  assert.deepEqual(placeTask({ state: "running" }, { state: "live", program: { key: "claude", shell: false, agent: true } }), { page: "running", label: "Unknown" });
+  // A status the agent itself reported still decides where the task belongs.
+  assert.deepEqual(placeTask({ state: "running" }, { ...shell, status: "working" }), { page: "running", label: "Working" });
+  assert.deepEqual(placeTask({ state: "running" }, { ...shell, status: "idle" }), { page: "running", label: "Idle", idle: true });
+  // `gone`: Herdr confirmed the terminal is gone, live or finished.
+  assert.deepEqual(placeTask({ state: "running" }, undefined, undefined, false, false, undefined, true), { page: "running", label: "Unknown", gone: true });
+  assert.deepEqual(placeTask({ state: "running" }, undefined, undefined, false, false, undefined, false), { page: "running", label: "Unknown" });
+  // A start still waits for its tab, and Herdr's own finished state still wins.
+  assert.deepEqual(placeTask({ state: "running" }, undefined, null, false, true, undefined, true), { page: "running", label: "Starting" });
+  assert.deepEqual(placeTask({ state: "running" }, { state: "finished" }, undefined, false, false, undefined, true), { page: "running", label: "Stopped", stopped: true });
+});
+
 test("a failed task stays failed whatever its terminal does", () => {
   const terminals = [undefined, { state: "finished" }, { state: "other" }, ...["working", "idle", "done", "blocked", "error"].map((status) => ({ state: "live", status }))];
   for (const terminal of terminals) {

@@ -2001,7 +2001,7 @@ test("history batches missing local addresses, including an exit without a task 
 });
 
 test("missing, failed, ambiguous or live history never counts as an exit", async () => {
-  for (const hc of [() => { throw new Error("offline"); }, () => ({ stdout: "invalid" }), () => ({ terminals: [] }),
+  for (const hc of [() => { throw new Error("offline"); }, () => ({ stdout: "invalid" }),
     () => ({ terminals: [...exited(), ...exited()] }), () => ({ terminals: [{ address: "t1", state: "live" }] })]) {
     const v = await boot({ hc, tasks: { one: task("running", 1, { terminal: "t1" }) } });
     v.page = "running";
@@ -2009,6 +2009,45 @@ test("missing, failed, ambiguous or live history never counts as an exit", async
     assert.doesNotMatch(body(v), /Stopped|Resume…/);
     assert.deepEqual(calls(), [["ls", "--all"]]);
   }
+});
+
+test("a running task whose terminal is gone from Herdr can be marked done", async () => {
+  const v = await boot({ tasks: { one: task("running", 1, { terminal: "t1" }) }, hc: () => ({ terminals: [] }) });
+  v.page = "running";
+  assert.match(body(v), /Unknown/);
+  assert.match(body(v), /Its terminal is gone from Herdr\. Mark it done, or Recover… to start it again\./);
+  assert.ok(byId(v, "tc-done-one"));
+  assert.ok(byId(v, "tc-recover-one"));
+  assert.equal(byId(v, "tc-stop-one"), undefined);
+  v.page = "dashboard";
+  assert.deepEqual(nums(v), [0, 1, 0, 2]);
+  v.page = "running";
+  await click(v, "tc-done-one");
+  const saved = JSON.parse(readFileSync(v.tasks[0].file));
+  assert.equal(saved.state, "done");
+  assert.ok(saved.finished);
+  v.page = "dashboard";
+  assert.deepEqual(nums(v), [0, 0, 1, 2]);
+});
+
+test("a running task whose agent is gone, with its shell left, can be marked done and stopped", async () => {
+  const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
+  const shell = { ...root("t1", "alpha: running task 1", null), program: { key: "shell", shell: true, agent: false } };
+  const v = await boot({ tasks: { one }, terminals: [shell] });
+  v.page = "running";
+  assert.match(body(v), /Unknown/);
+  assert.match(body(v), /Its agent is gone; only the shell it left is running\. Mark it done, or stop the shell\./);
+  assert.ok(byId(v, "tc-done-one"));
+  assert.ok(byId(v, "tc-stop-one"));
+  assert.equal(byId(v, "tc-resume-one"), undefined);
+  assert.equal(byId(v, "tc-recover-one"), undefined);
+  await click(v, "tc-done-one");
+  assert.equal(JSON.parse(readFileSync(v.tasks[0].file)).state, "done");
+  // An agent that does not report could be starting or still working: no Mark Done.
+  const quiet = await boot({ tasks: { one }, terminals: [{ ...shell, program: { key: "claude", shell: false, agent: true } }] });
+  quiet.page = "running";
+  assert.equal(byId(quiet, "tc-done-one"), undefined);
+  assert.match(body(quiet), /Open the terminal to check what the agent is doing\./);
 });
 
 test("unlinked recovery requires confirmation and consumes it once", async () => {
@@ -2283,7 +2322,8 @@ test("a live idle running task can be marked done", async () => {
   assert.equal(body(stopped).includes(hint), false);
   const unknown = await boot({ tasks: { one } });
   unknown.page = "running";
-  assert.equal(byId(unknown, "tc-done-one"), undefined);
+  // The default history stub lists no terminals, so Herdr confirmed the exit.
+  assert.ok(byId(unknown, "tc-done-one"));
   assert.equal(body(unknown).includes(hint), false);
   const v = await boot({ tasks: { one }, terminals: [root("t1", "alpha: running task 1", "idle")] });
   v.page = "running";

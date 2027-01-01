@@ -569,7 +569,9 @@ export const statusLabel = (status) => ({ working: "Working", idle: "Idle", done
 // `elsewhere`: the name of the other computer the task runs on.
 // `together`: other unfinished tasks run in the same terminal.
 // `worker`: the terminal of a worker that shows a prompt.
-export function placeTask(task, terminal, elsewhere, together = false, starting = false, worker = undefined) {
+// `gone`: the terminal is confirmed without its agent (a shell is left in the
+// foreground, or Herdr no longer lists the terminal).
+export function placeTask(task, terminal, elsewhere, together = false, starting = false, worker = undefined, gone = false) {
   const live = terminal?.state === "live";
   const page = task.state === "approval" ? "approval" : "running";
   if (task.state === "done") return { page: "done", label: "Completed" };
@@ -579,7 +581,7 @@ export function placeTask(task, terminal, elsewhere, together = false, starting 
   if (!live) {
     if (starting) return { page, label: "Starting" };
     if (terminal?.state === "finished") return { page, label: "Stopped", stopped: true };
-    return { page, label: "Unknown" };
+    return gone ? { page, label: "Unknown", gone: true } : { page, label: "Unknown" };
   }
   const label = statusLabel(terminal.status);
   if (terminal.status === "error" || terminal.status === "blocked") return { page: "approval", label };
@@ -588,7 +590,8 @@ export function placeTask(task, terminal, elsewhere, together = false, starting 
   if (task.state === "approval" && (together || terminal.status !== "working")) return { page, label: "Needs approval", canReply: true };
   if (worker) return { page: "approval", label: "Worker waiting for you", worker };
   if (terminal.status === "working") return { page: "running", label };
-  return ["idle", "done"].includes(terminal.status) ? { page, label, idle: true } : { page, label };
+  // A shell in the foreground means the agent's process is gone, and the shell it left is all that runs.
+  return ["idle", "done"].includes(terminal.status) ? { page, label, idle: true } : { page, label, ...(terminal.program?.shell ? { gone: true } : {}) };
 }
 
 // What a new task can have: images and other files together, and each one's size.
