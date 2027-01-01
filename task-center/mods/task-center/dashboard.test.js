@@ -925,10 +925,20 @@ test("Workers keeps the New draft separate and cancels primary and fallback edit
     assert.equal(byId(v, `tc-fallback-${role}.model`).a.on_click, undefined);
     assert.equal(byId(v, `tc-fallback-${role}.effort`).a.on_click, undefined);
   }
-  assert.equal(byId(v, "tc-fallback-developer.agent").a.w, 130);
-  v.width = 340;
+  for (const key of ["all", "developer", "fallback-developer"]) {
+    v.width = 720;
+    const field = (part) => byId(v, `tc-${key}.${part}`).a;
+    assert.deepEqual([field("agent").w, field("model").w, field("effort").w], [130, 136, 82]);
+    v.width = 480;
+    assert.equal(field("agent").w, 130);
+    assert.equal(field("model").flex_1, true);
+    assert.equal(field("effort").w, 90);
+    v.width = 340;
+    const stack = walk(v.render()).find((el) => el.kind === "v" && el.kids[0]?.a?.id === `tc-${key}.agent`);
+    assert.deepEqual(stack.kids.map((el) => el.a.id), ["agent", "model", "effort"].map((part) => `tc-${key}.${part}`));
+    assert.ok(stack.kids.every((el) => el.a.w_full));
+  }
   assert.match(body(v), /agent, model, and effort.*All roles/);
-  for (const key of ["developer", "fallback-developer"]) assert.equal(byId(v, `tc-${key}.agent`).a.flex_grow, 5);
   await pickCodex(v, "fallback-developer", "backup");
   await click(v, "tc-all.model");
   await click(v, "tc-all.model-opus");
@@ -942,6 +952,60 @@ test("Workers keeps the New draft separate and cancels primary and fallback edit
   assert.equal(text(byId(v, "tc-developer.model")), "draft-model");
   assert.equal(text(byId(v, "tc-coordinator.agent")), "Claude Code");
   assert.deepEqual(G.writes, []);
+});
+
+test("Workers and New initialize when a project is named null", async () => {
+  const v = await boot({ names: ["null"] });
+  assert.equal(v.project, "null");
+  await click(v, "tc-page-new");
+  assert.equal(text(byId(v, "tc-coordinator.agent")), "Claude Code");
+  await click(v, "tc-page-workers");
+  await click(v, "tc-reviewer.model");
+  await click(v, "tc-reviewer.model-sonnet");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  assert.equal(v.roles.reviewer.model, "sonnet");
+});
+
+test("Workers blocks a newly incompatible inherited project effort but permits unrelated edits", async () => {
+  const v = await boot();
+  const file = `${G.home}/coord/projects.yaml`;
+  const source = yaml(["alpha", "beta"]).replace("developer:\n    agent: claude", "developer:\n    agent: hermes")
+    + "    defaults:\n      developer:\n        effort: ultra\n      tester:\n        agent: codex\n        effort: high\n";
+  writeFileSync(file, source);
+  await withBins(v, ["hermes"]);
+  await click(v, "tc-page-workers");
+  await click(v, "tc-developer.agent");
+  await click(v, "tc-developer.agent-claude");
+  await click(v, "tc-workers-save");
+  assert.match(body(v), /Developer.*beta.*effort.*Claude Code.*clear/);
+  assert.deepEqual(G.writes, []);
+  assert.equal(readFileSync(file, "utf8"), source);
+  await click(v, "tc-developer.agent");
+  await click(v, "tc-developer.agent-hermes");
+  await click(v, "tc-reviewer.model");
+  await click(v, "tc-reviewer.model-sonnet");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  assert.deepEqual(G.writes, [file]);
+});
+
+test("Workers checks local effort overrides for both the primary and fallback agent", async () => {
+  for (const fallback of [false, true]) {
+    const v = await boot();
+    const source = fallback ? "agent: claude\n    fallback:\n      agent: hermes" : "agent: hermes";
+    writeFileSync(`${G.home}/coord/projects.yaml`, yaml(["alpha"]).replace("agent: claude", source));
+    const override = fallback ? "fallback:\n      effort: ultra" : "effort: ultra";
+    writeFileSync(`${G.home}/coord/projects.local.yaml`, `defaults:\n  coordinator:\n    ${override}\n`);
+    await withBins(v, ["hermes"]);
+    await click(v, "tc-page-workers");
+    const key = fallback ? "fallback-coordinator" : "coordinator";
+    await click(v, `tc-${key}.agent`);
+    await click(v, `tc-${key}.agent-claude`);
+    await click(v, "tc-workers-save");
+    assert.match(v.error, fallback ? /Coordinator fallback in local defaults/ : /Coordinator in local defaults/);
+    assert.deepEqual(G.writes, []);
+  }
 });
 
 test("Workers refreshes inherited roles, keeping project overrides, local values and custom New choices separate", async () => {

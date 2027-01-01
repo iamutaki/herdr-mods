@@ -236,12 +236,16 @@ export default class TaskCenter extends View {
     return text;
   }
 
-  async readRegistry(text) {
+  async readRegistry(text, previousText) {
     const local = parseYamlMaps((await readTextFile(`${this.folder}/projects.local.yaml`)) ?? "");
     const registry = mergeMaps(parseYamlMaps(text), local);
     registry.projects ??= {};
+    const previous = previousText === undefined ? null : mergeMaps(parseYamlMaps(previousText), local);
     // Reports a wrong agent now, not when the project is chosen.
-    for (const name of [null, ...Object.keys(registry.projects)]) projectDefaults(registry, name);
+    for (const name of [null, ...Object.keys(registry.projects)]) {
+      const next = projectDefaults(registry, name);
+      if (previous) this.checkWorkerEfforts(name, projectDefaults(previous, name), next);
+    }
     // Synced from another computer, without a folder here yet. A project
     // removed here stays out, even when sync brings its entry back.
     const removed = new Set(Object.keys(local.removed ?? {}));
@@ -260,7 +264,7 @@ export default class TaskCenter extends View {
     this.privates = this.localProjects.filter((n) => local.projects[n].path);
     this.registry = registry;
     this.unplaced = unplaced;
-    if (!registry.projects[this.project]) {
+    if (this.project === null || !registry.projects[this.project]) {
       const first = Object.keys(registry.projects)[0] ?? null;
       if (first !== this.project || !this.roles.coordinator) this.setProject(first);
     }
@@ -747,6 +751,22 @@ export default class TaskCenter extends View {
     this.workerDraft = { text, original: projectDefaults(source, null), ...projectDefaults(source, null) };
   }
 
+  // An override can keep its effort while inheriting a different agent.
+  checkWorkerEfforts(name, before, after) {
+    for (const [role, label] of ROLES) {
+      for (const group of ["roles", "fallbacks"]) {
+        const old = before[group][role];
+        const choice = after[group][role];
+        if (!choice?.effort || (old?.agent === choice.agent && old.effort === choice.effort)) continue;
+        const agent = AGENTS[choice.agent];
+        if (agent.efforts?.includes(choice.effort)) continue;
+        const where = name === null ? "local defaults" : `project "${name}"`;
+        const field = group === "roles" ? label : `${label} fallback`;
+        throw new Error(`${field} in ${where} would use an effort unsupported by ${agent.label}. Change the agent or clear the effort override before saving.`);
+      }
+    }
+  }
+
   saveWorkers(cx) {
     if (this.savingWorkers) return;
     const { text, roles, fallbacks } = this.workerDraft;
@@ -758,7 +778,7 @@ export default class TaskCenter extends View {
         if (await this.sharedProjects() !== text) throw new Error("projects.yaml changed. Cancel to reload it before saving.");
         const next = saveWorkerDefaults(text, roles, fallbacks);
         // A local fallback may rely on an agent about to be removed.
-        const prepared = await this.readRegistry(next);
+        const prepared = await this.readRegistry(next, text);
         const before = projectDefaults(this.registry, this.project).roles;
         await writeTextFile(`${this.folder}/projects.yaml`, next, text);
         this.editWorkers(next);
@@ -1685,12 +1705,7 @@ export default class TaskCenter extends View {
       this.field(t, "all.model", shown("model")),
       this.field(t, "all.effort", efforts ? shown("effort") : "–", efforts),
     ];
-    if (!this.compact()) return this.row(t, "all", "All roles", fields.map((el, i) => el.w([130, 136, 82][i])), chrome("layers"));
-    // Too narrow for one line: the choices go under the label.
-    return v_flex().flex_none().pb(5)
-      .child(h_flex().h(30).pl(12).gap(9).items_center().text_size(13).child(chrome("layers").size(14).flex_none().text_color(t.muted)).child("All roles"))
-      .child(h_flex().pl(28).pr(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
-      .children(this.panel(t, "all"));
+    return this.roleFields(t, "all", "All roles", chrome("layers"), fields);
   }
 
   // The shared control above the four role rows.
@@ -1707,10 +1722,26 @@ export default class TaskCenter extends View {
       this.field(t, `${key}.model`, agent ? model || "Default" : "–", Boolean(agent)),
       this.field(t, `${key}.effort`, efforts ? effort || "Default" : "–", Boolean(efforts)),
     ];
-    if (!this.compact()) return this.row(t, key, label, fields.map((el, i) => el.w([130, 136, 82][i])), glyph());
-    // Too narrow for one line: the choices go under the label.
+    return this.roleFields(t, key, label, glyph(), fields);
+  }
+
+  roleFields(t, key, label, glyph, fields) {
+    if (!this.compact()) return this.row(t, key, label, fields.map((el, i) => el.w([130, 136, 82][i])), glyph);
+    const title = h_flex().h(30).pl(12).gap(9).items_center().text_size(13).child(glyph.size(14).flex_none().text_color(t.muted)).child(label);
+    if (this.page === "workers") {
+      const [agent, model, effort] = fields;
+      const row = v_flex().flex_none().pb(5);
+      if (this.narrow()) {
+        return row.child(title)
+          .child(v_flex().px(4).children(fields.map((el) => el.w_full().justify_between())))
+          .children(this.panel(t, key));
+      }
+      return row.child(h_flex().pr(5).items_center().justify_between().child(title).child(agent.w(130)))
+        .child(h_flex().pl(28).pr(5).gap(2).child(model.flex_1().justify_between()).child(effort.w(90)))
+        .children(this.panel(t, key));
+    }
     return v_flex().flex_none().pb(5)
-      .child(h_flex().h(30).pl(12).gap(9).items_center().text_size(13).child(glyph().size(14).flex_none().text_color(t.muted)).child(label))
+      .child(title)
       .child(h_flex().pl(28).pr(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
       .children(this.panel(t, key));
   }
