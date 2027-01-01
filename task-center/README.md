@@ -108,25 +108,35 @@ projects:
 
 Roles a project does not set use the general `defaults`.
 
-## Codex accounts
+## Agent accounts
 
-To use more than one Codex account, give each one its own folder, which Codex calls `CODEX_HOME`, and sign in there once:
+To use more than one account of Codex, Claude Code, or Cursor, give each one its own folder and sign in there once. Each agent has its own variable for that folder:
 
 ```sh
 mkdir -p ~/.codex-work
 CODEX_HOME=~/.codex-work codex login
+
+mkdir -p ~/.claude-work
+CLAUDE_CONFIG_DIR=~/.claude-work claude login
+
+mkdir -p ~/.cursor-work
+GROK_HOME=~/.cursor-work cursor-agent login
 ```
 
-Then name the accounts in `projects.local.yaml` in your coordinator folder:
+Then name the accounts in `projects.local.yaml` in your coordinator folder, one list per agent:
 
 ```yaml
 codex_accounts:
   work: ~/.codex-work
+claude_accounts:
+  side: ~/.claude-work
+cursor_accounts:
+  other: ~/.cursor-work
 ```
 
-A name has letters, digits, `.`, `_`, and `-`, and does not start with `-`; `default`, in any letter case, is not a name, because it looks like **Default account**. A folder is an absolute path or starts with `~/`. The list is read only from `projects.local.yaml`, which is not synced, so each computer has its own. Task Center reads it when it opens, when you open **Projects**, and again at **Start**, **Resume…**, and **Continue** (in **Choose Agent…**), so a change to a folder or a name applies to what you start next.
+A name has letters, digits, `.`, `_`, and `-`, and does not start with `-`; `default`, in any letter case, is not a name, because it looks like **Default account**. A folder is an absolute path or starts with `~/`. The lists are read only from `projects.local.yaml`, which is not synced, so each computer has its own. Task Center reads them when it opens, when you open **Projects**, and again at **Start**, **Resume…**, and **Continue** (in **Choose Agent…**), so a change to a folder or a name applies to what you start next.
 
-Wherever you choose Codex for a role, an **Account** field then takes the place of the effort: in **New**, a project's agents, **Workers** and its fallbacks, **Resume…**, **Choose Agent…**, and **All roles**. **Default account** starts Codex as before. A named one starts it with `env CODEX_HOME=<folder>`. Changing the agent clears the account. Task Center never opens the Codex sign-in.
+Wherever you choose one of these agents for a role, an **Account** field shows: in **New**, a project's agents, **Workers** and its fallbacks, **Resume…**, **Choose Agent…**, and **All roles**. For Codex and Cursor it takes the place of the effort, which they do not have; Claude Code has an effort, so its row shows both. **Default account** starts the agent as before. A named one starts it with `env CODEX_HOME=<folder>`, `env CLAUDE_CONFIG_DIR=<folder>`, or `env GROK_HOME=<folder>`. Changing the agent clears the account. Task Center never opens the agents' sign-ins.
 
 **Resume…** also names the other accounts of the workers and their fallbacks, and **New** those of the fallbacks. Task files and saved defaults hold only the name. If a name is not set up on this computer, or its folder is missing, Task Center says so and starts nothing; it never uses another account instead. This also covers the accounts of the workers and of their fallbacks. To continue a task from another computer, set up the same names here.
 
@@ -134,6 +144,8 @@ Known limits:
 
 - A new `CODEX_HOME` also has its own Codex settings, MCP servers, and folder trust. Codex asks again whether to trust a folder, and reports nothing to Herdr at that prompt, so the task looks like it is running until you open it.
 - An account name saved in a project's defaults, or in **Workers**, is written to that project's file or to `projects.yaml`, which can be public. With sync on, a private project's defaults, account names included, are sent to your private repository.
+- Accounts are per computer, and Cursor accounts need the current `cursor-agent` (which reads `GROK_HOME`); the older Cursor CLI ignores the folder, so accounts cannot tell it apart.
+- Cursor's recent use on the Usage page is counted from the default folder only.
 
 ## When an agent stops early
 
@@ -153,14 +165,15 @@ When the coordinator cannot finish a task, and no answer from you would let it g
 
 ## Plan limits
 
-**Usage** shows how much of your 5-hour and weekly limits is used, and the time until they reset. Point at a limit for the exact time and the last update. The dashboard shows them in one line, under a chart of the tasks completed in the last 7 days. Press **Turn On** once: it adds a [status line](https://code.claude.com/docs/en/statusline) to Claude Code's `settings.json`, which shows the limits in Claude Code and saves them in `~/.local/state/task-center/usage/`. **Turn Off** removes it.
+**Usage** shows how much of your 5-hour and weekly limits is used, and the time until they reset. Point at a limit for the exact time and the last update. The dashboard shows them in one line, under a chart of the tasks completed in the last 7 days. Press **Turn On** once: it adds a [status line](https://code.claude.com/docs/en/statusline) to Claude Code's `settings.json` (the default folder, and each [named account](#agent-accounts)'s folder too), which shows the limits in Claude Code and saves them in `~/.local/state/task-center/usage/`. **Turn Off** removes it from every one of those folders.
 
 - The numbers come from Claude Code itself, after each answer. Task Center does not read your sign-in and makes no requests for them. Use on other devices shows after the next answer here.
 - Changes are also kept for about three months in the same folder, `history-claude-<month>.jsonl`: only the time and the limits, on this computer. A later version can draw a chart from them.
 - Only Claude subscriptions report limits, not API keys.
 - If you already have another status line, Task Center leaves it alone and can't show the limits.
+- Each named Claude account reports into a folder of its own, `usage/claude-<name>/`, and shows its limits under its name on the Usage page. One account that has no data yet, or whose file can't be read, hides no other. Only the default account's numbers show on the dashboard, the sidebar, and Claude Code's own status line.
 
-**Codex** needs no setup. Its 5-hour and weekly limits are read from the session files of the last 8 days in `~/.codex`: only those numbers, not your conversations. If you sign in to several accounts there, each has its own line, last used first. Codex saves the plan but not the account name, so two of them on the same plan look alike; point at a line to see when it was last used. Each [named account](#codex-accounts) is read from its own folder too, and shows its name, once it has been used in the last 8 days.
+**Codex** needs no setup. Its 5-hour and weekly limits are read from the session files of the last 8 days in `~/.codex`: only those numbers, not your conversations. If you sign in to several accounts there, each has its own line, last used first. Codex saves the plan but not the account name, so two of them on the same plan look alike; point at a line to see when it was last used. Each [named account](#agent-accounts) is read from its own folder too, and shows its name, once it has been used in the last 8 days.
 
 Every other installed agent is listed too, with its use of the last 7 days on this computer, because these report no limits: **OpenCode** and **Hermes** with sessions and tokens, from `opencode stats` and `hermes insights`, and **Cursor** and **Gemini** with the number of sessions, counted from their session files without reading them.
 
