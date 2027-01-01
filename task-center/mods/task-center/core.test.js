@@ -773,6 +773,11 @@ test("a codex account that is not set up here gives no command", () => {
   assert.throws(() => message({ ...base, fallbacks: { reviewer: codex("gone") } }), /"gone" is not set up/);
 });
 
+test("an account can't be named like the Default choice", () => {
+  for (const name of ["default", "Default", "DEFAULT"]) assert.throws(() => codexAccounts(`codex_accounts:\n  ${name}: /a\n`, "/h"), new RegExp(`^Error: projects\\.local\\.yaml: codex_accounts\\.${name}: .*Default choice`), name);
+  assert.deepEqual(codexAccounts("codex_accounts:\n  default-2: /a\n", "/h"), { "default-2": "/a" });
+});
+
 test("an agent that is not one of the agents' names gives no command", () => {
   for (const agent of [["codex"], ["claude"], "constructor", "__proto__", undefined, null, 1, {}]) {
     const choice = { agent, account: "work" };

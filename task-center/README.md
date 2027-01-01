@@ -117,7 +117,7 @@ codex_accounts:
   work: ~/.codex-work
 ```
 
-A name has letters, digits, `.`, `_`, and `-`, and does not start with `-`. A folder is an absolute path or starts with `~/`. The list is read only from `projects.local.yaml`, which is not synced, so each computer has its own. Task Center reads it when it opens, when you open **Projects**, and again at **Start**, **Resume…**, and **Continue** (in **Choose Agent…**), so a change to a folder or a name applies to what you start next.
+A name has letters, digits, `.`, `_`, and `-`, and does not start with `-`; `default`, in any letter case, is not a name, because it looks like **Default account**. A folder is an absolute path or starts with `~/`. The list is read only from `projects.local.yaml`, which is not synced, so each computer has its own. Task Center reads it when it opens, when you open **Projects**, and again at **Start**, **Resume…**, and **Continue** (in **Choose Agent…**), so a change to a folder or a name applies to what you start next.
 
 Wherever you choose Codex for a role, an **Account** field then takes the place of the effort: in **New**, a project's agents, **Workers** and its fallbacks, **Resume…**, **Choose Agent…**, and **All roles**. **Default account** starts Codex as before. A named one starts it with `env CODEX_HOME=<folder>`. Changing the agent clears the account. Task Center never opens the Codex sign-in.
 

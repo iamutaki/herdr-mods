@@ -1210,14 +1210,14 @@ export default class TaskCenter extends View {
     const isPrivate = this.privates.includes(project);
     const accounts = await this.requireAccounts(ROLES.flatMap(([role, label]) => [
       [label, roles[role], choosable.includes(role) ? " Or choose another account." : ""],
-      ...(role !== "coordinator" && fallbacks[role] ? [[`${label} fallback`, fallbacks[role], " Or change this fallback in Workers or in the project's defaults."]] : []),
+      ...(role !== "coordinator" && fallbacks[role] ? [[`${label} fallback`, fallbacks[role], " Or change the fallback: a general one in Workers, a project's in its file (then open Projects)."]] : []),
     ]));
     return { accounts, fallbacks, isPrivate };
   }
 
   // "Developer work, Tester spare": the named Codex accounts among [who, choice].
   accountNames(choices) {
-    return choices.filter(([, c]) => c?.agent === "codex" && c.account).map(([who, c]) => `${who} ${c.account}`).join(", ");
+    return choices.filter(([, c]) => c?.agent === "codex" && typeof c.account === "string" && c.account).map(([who, c]) => `${who} ${c.account}`).join(", ");
   }
 
   start(cx) {
@@ -1611,17 +1611,20 @@ export default class TaskCenter extends View {
 
   // Whether the Account field shows for these choices.
   hasAccounts(choices) {
-    return choices.some((c) => c?.agent === "codex") && (Object.keys(this.accounts).length > 0 || choices.some((c) => c?.agent === "codex" && c.account));
+    return choices.some((c) => c?.agent === "codex") && (Object.keys(this.accounts).length > 0 || choices.some((c) => c?.agent === "codex" && (c.account ?? "") !== ""));
   }
 
-  // The Account field, or null when it does not show.
+  // The Account field, or null when it does not show. `value`: "" for Default,
+  // null when the roles differ. A task file can hold anything else: only text is
+  // shown, and the rest is not Default either.
   accountField(t, key, choices, value) {
     if (!this.hasAccounts(choices)) return null;
-    const known = !value || Object.hasOwn(this.accounts, value);
+    const name = typeof value === "string" ? value : "";
+    const known = value === null || value === "" || (name !== "" && Object.hasOwn(this.accounts, name));
     // The warning comes first, so that a long name can't push it out of sight.
-    const text = value === null ? "Mixed accounts" : !value ? "Default account" : known ? value : `Not set up: ${value}`;
+    const text = value === null ? "Mixed accounts" : value === "" ? "Default account" : known ? name : name ? `Not set up: ${name}` : "Not set up";
     return this.field(t, `${key}.account`, text).when(!known, (el) => el.text_color(t.blocked))
-      .tooltip(`Codex account: ${value === null ? "Mixed" : value || "Default"}${known ? "" : ". Not set up on this computer."}`);
+      .tooltip(`Codex account: ${value === null ? "Mixed" : value === "" ? "Default" : name || "not readable"}${known ? "" : ". Not set up on this computer."}`);
   }
 
   // The agents a role field is about: one agent, or those of all the roles.

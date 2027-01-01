@@ -37,6 +37,7 @@ export function codexAccounts(text, home) {
   // The parser can't keep this name, so it is looked for in the text.
   if (/^ +__proto__:/m.test(text)) throw invalid('"__proto__" can\'t be the name of a Codex account');
   return Object.fromEntries(Object.entries(listed).map(([name, folder]) => {
+    if (name.toLowerCase() === "default") throw invalid(`codex_accounts.${name}: this name looks like the Default choice; use another one`);
     if (!ACCOUNT_NAME.test(name)) throw invalid(`codex_accounts.${name}: a name has letters, digits, ".", "_" and "-", and does not start with "-"`);
     if (typeof folder !== "string" || !/^(~\/|\/)/.test(folder) || /[\x00-\x1f\x7f-\x9f]/.test(folder)) throw invalid(`codex_accounts.${name}: the folder must be an absolute path or start with "~/"`);
     return [name, folder.startsWith("~/") ? `${home}${folder.slice(1)}` : folder];
@@ -51,7 +52,7 @@ export function accountFolder(choice, accounts = {}) {
   const { agent, account } = choice ?? {};
   if (typeof agent !== "string" || !Object.hasOwn(AGENTS, agent)) throw new Error(`Unknown agent: ${typeof agent === "string" ? agent : JSON.stringify(agent)}`);
   if (agent !== "codex" || (account ?? "") === "") return "";
-  if (typeof account !== "string" || !Object.hasOwn(accounts, account)) throw new Error(`Codex account "${account}" is not set up on this computer. Add it under codex_accounts in projects.local.yaml.`);
+  if (typeof account !== "string" || !Object.hasOwn(accounts, account)) throw new Error(`Codex account ${typeof account === "string" ? `"${account}"` : JSON.stringify(account)} is not set up on this computer. Add it under codex_accounts in projects.local.yaml.`);
   return accounts[account];
 }
 

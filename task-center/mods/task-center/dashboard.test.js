@@ -551,7 +551,7 @@ test("the account error offers only what can be done for that role", async () =>
   await click(v, "tc-dash-new");
   v.task.set_value("a");
   await click(v, "tc-start");
-  assert.match(v.error, /^Reviewer fallback: .*projects\.local\.yaml\. Or change this fallback in Workers or in the project's defaults\.$/);
+  assert.match(v.error, /^Reviewer fallback: .*projects\.local\.yaml\. Or change the fallback: a general one in Workers, a project's in its file \(then open Projects\)\.$/);
   const r = await withAccounts({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles: codexRoles("work", "gone") }) } });
   await click(r, "tc-page-running");
   await click(r, "tc-resume-1-a");
@@ -596,6 +596,26 @@ test("Resume and New name the other accounts a start uses, and the card names ea
   assert.doesNotMatch(body(none), /Other Codex accounts/);
   await click(none, "tc-page-new");
   assert.doesNotMatch(body(none), /accounts of fallbacks/);
+});
+
+test("an account that is not text draws the Resume form, and Resume refuses it", async () => {
+  const live = [{ address: "t1", state: "live", status: "idle", labels: { where: "s / alpha: running task 1" } }];
+  for (const account of [{ toString: 1, valueOf: 1 }, 0, false]) {
+    for (const [role, label] of [["coordinator", "Coordinator"], ["developer", "Developer"]]) {
+      const roles = codexRoles("work", "");
+      roles[role] = { ...roles[role], account };
+      const v = await withAccounts({ terminals: structuredClone(live), tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } });
+      await click(v, "tc-page-running");
+      await click(v, "tc-resume-1-a");
+      const what = `${role} ${JSON.stringify(account)}`;
+      assert.equal(text(byId(v, "tc-resume.account")), role === "coordinator" ? "Not set up" : "work", what);
+      assert.doesNotMatch(body(v), /Other Codex accounts/, what);
+      const before = JSON.stringify(taskRecords());
+      await click(v, "tc-resume-go-1-a");
+      assert.ok(v.error.startsWith(`${label}: Codex account ${JSON.stringify(account)} is not set up`), `${what}: ${v.error}`);
+      assert.deepEqual([tabs(), kills(), JSON.stringify(taskRecords())], [[], [], before], what);
+    }
+  }
 });
 
 test("Usage reads the default home and each account, and one that fails hides no other", async () => {
