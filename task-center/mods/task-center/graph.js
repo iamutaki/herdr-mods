@@ -222,6 +222,24 @@ function place(root, inner, queues, grid, search) {
     above = Math.max(above, -n.row);
     below = Math.max(below, n.row);
   }
+  if (!search) return;
+  // A node whose line runs under another moves, once, to a better place inside
+  // the rows there are, unless it leaves a row empty.
+  for (const n of board.placed) {
+    if (n === root || !n.segments.some(({ a, b }) => board.placed.some((m) => penalty({ a, b }, m)))) continue;
+    const from = { col: n.col, row: n.row };
+    if (n.row && !board.placed.some((m) => m !== n && m.row === n.row)) continue;
+    let best = from, least = costOf(n, board, Infinity);
+    for (let row = -above; row <= below; row++) for (let col = 0; col < grid.colsOf(row); col++) {
+      if (taken.has(key(col, row))) continue;
+      put(n, { col, row });
+      const c = costOf(n, board, least);
+      if (c < least) [best, least] = [{ col, row }, c];
+    }
+    taken.delete(key(from.col, from.row));
+    put(n, best);
+    taken.add(key(n.col, n.row));
+  }
 }
 
 // What node `m` costs where it is: its lines, the other lines that pass under it,

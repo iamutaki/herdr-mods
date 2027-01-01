@@ -64,6 +64,10 @@ const RECENT = {
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LISTED = 3; // tasks per list on the dashboard
 const SIDEBAR = 176;
+const DOT = 5; // a message on a graph line
+const DOT_PACE = 12; // ms per pixel, so that every dot moves at the same speed
+// What passes on the line to a node: messages both ways, or one held up.
+const flowOf = ({ page, label }) => (page === "approval" ? "waiting" : label === "Working" ? "working" : undefined);
 const KEPT_DAYS = "7"; // how long a pasted image without a draft is kept
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", failed: "No tasks have failed.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
@@ -485,7 +489,7 @@ export default class TaskCenter extends View {
       return node.id;
     };
     const root = add("root", { id: "tc-graph-root", glyph: chrome("layers").size(13).flex_none().text_color(t.muted), name: "Coordinator", tip: this.folder ? tilde(this.folder) : undefined });
-    for (const { tasks, lead, agent, projects, workers } of agents) {
+    for (const { tasks, lead, agent, elsewhere, projects, workers } of agents) {
       const from = add("agent", {
         id: `tc-graph-agent-${tasks[0].task.id}`,
         glyph: this.graphIcon(agent),
@@ -493,13 +497,14 @@ export default class TaskCenter extends View {
         tip: tasks.map((p) => p.task.title).join(", "),
         who: AGENTS[agent]?.label,
         state: lead,
+        flow: elsewhere ? undefined : flowOf(lead),
         onClick: (_e, cx) => this.show(lead.page, cx),
       });
       links.push([root, from]);
       const on = projects.map((name) => add("project", { id: `tc-graph-project-${name}`, glyph: chrome("folder").size(13).flex_none().text_color(t.muted), name }));
       for (const project of on) links.push([from, project]);
       for (const w of workers) {
-        const id = add("worker", { id: `tc-graph-worker-${w.address}`, glyph: this.graphIcon(w.agent), name: w.name ?? AGENTS[w.agent]?.label ?? w.address, who: AGENTS[w.agent]?.label, state: w.status });
+        const id = add("worker", { id: `tc-graph-worker-${w.address}`, glyph: this.graphIcon(w.agent), name: w.name ?? AGENTS[w.agent]?.label ?? w.address, who: AGENTS[w.agent]?.label, state: w.status, flow: flowOf(w.status) });
         links.push([from, id]);
         // With several projects it is unknown which one a worker is on.
         if (on.length === 1) links.push([id, on[0]]);
@@ -532,10 +537,36 @@ export default class TaskCenter extends View {
       return [globalThis.window.paint_path(path.build(), color).absolute().top(0).left(0).size_full()];
     };
     return div().relative().flex_none().h(height)
-      .children([...lines("root", t.dim), ...lines("project", t.muted), ...lines("worker", t.muted, [4, 3])])
+      .children([...lines("root", t.dim), ...lines("project", t.muted), ...lines("worker", t.muted, [4, 3]), ...this.graphFlow(t, nodes, links.filter((link) => kindOf(link) !== "project"), at, nodeHeight)])
       .children([...nodes].map(([id, { kind, node }]) => this.graphNode(t, node)
         .absolute().left(at.get(id).x).top(at.get(id).y).w(at.get(id).w).h(nodeHeight)
         .when(kind === "project", (el) => el.border_color(t.accent))));
+  }
+
+  // Dots on the lines that carry messages: the Coordinator's and an agent's to
+  // its workers. Each such link ends at the node whose status it shows.
+  graphFlow(t, nodes, links, at, nodeHeight) {
+    const zoom = settings().zoom || 1;
+    const dot = (id, [x, y], color) => div().id(id).absolute().left(x - DOT / 2).top(y - DOT / 2).size(DOT).rounded(DOT / 2).bg(color);
+    const hidden = ([x, y]) => [...at.values()].some((n) => x > n.x - DOT / 2 && x < n.x + n.w + DOT / 2 && y > n.y - DOT / 2 && y < n.y + nodeHeight + DOT / 2);
+    return links.flatMap(([a, b]) => {
+      const { flow } = nodes.get(b).node;
+      if (!flow) return [];
+      const [from, to] = [a, b].map((id) => [at.get(id).x + at.get(id).w / 2, at.get(id).y + nodeHeight / 2]);
+      const id = `tc-flow-${b.slice("tc-graph-".length)}`;
+      if (flow === "waiting") {
+        // The middle, or the point nearest to it that no node covers.
+        const point = (share) => [from[0] + (to[0] - from[0]) * share, from[1] + (to[1] - from[1]) * share];
+        const share = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8].map((i) => 0.5 + i / 20).find((s) => !hidden(point(s))) ?? 0.5;
+        return [dot(id, point(share), t.blocked).loop("opacity", { from: 0.3, to: 1, period: 1400 })];
+      }
+      const period = Math.max(600, Math.round(Math.hypot(to[0] - from[0], to[1] - from[1]) * DOT_PACE));
+      // Unlike `left` and `top`, the values of a loop are not zoomed.
+      const move = (name, start, end) => dot(`${id}-${name}`, start, t.working)
+        .loop("left", { from: (start[0] - DOT / 2) * zoom, to: (end[0] - DOT / 2) * zoom, period, easing: "linear" })
+        .loop("top", { from: (start[1] - DOT / 2) * zoom, to: (end[1] - DOT / 2) * zoom, period, easing: "linear" });
+      return [move("down", from, to), move("up", to, from)];
+    });
   }
 
   graphIcon(agent) {

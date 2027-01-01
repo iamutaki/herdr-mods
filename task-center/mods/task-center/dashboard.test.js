@@ -2756,3 +2756,56 @@ test("a tasks folder that can't be read for a load or Save Again keeps the recor
     }
   }
 });
+
+const dots = (v) => walk(v.render()).filter((n) => n.a?.id?.startsWith("tc-flow-"));
+const dotIds = (v) => dots(v).map((n) => n.a.id.slice("tc-flow-".length)).sort();
+
+test("the Dashboard graph shows messages both ways on the lines of a working agent and worker", async () => {
+  const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
+  assert.deepEqual(dotIds(v), ["agent-1-a-down", "agent-1-a-up", "worker-t2-down", "worker-t2-up"]);
+  for (const zoom of [1, 1.25]) {
+    G.zoom = zoom;
+    const end = (id) => centre(byId(v, `tc-graph-${id}`));
+    for (const [node, parent] of [["agent-1-a", "root"], ["worker-t2", "agent-1-a"]]) {
+      for (const [name, from, to] of [["down", parent, node], ["up", node, parent]]) {
+        const dot = byId(v, `tc-flow-${node}-${name}`);
+        assert.equal(dot.a.bg, "working");
+        const [[x, left], [y, top]] = dot.loops;
+        assert.deepEqual([x, y], ["left", "top"]);
+        const near = (value, centred) => assert.ok(Math.abs(value - (centred - 2.5) * zoom) < 0.01, `${node} ${name} at ${zoom}`);
+        near(left.from, end(from)[0]); near(left.to, end(to)[0]); near(top.from, end(from)[1]); near(top.to, end(to)[1]);
+        assert.deepEqual([left.period, left.easing], [top.period, "linear"]);
+      }
+    }
+  }
+});
+
+test("the Dashboard graph holds one pulsing dot on the line to what waits for the person", async () => {
+  const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1", status: "blocked" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
+  assert.deepEqual(dotIds(v), ["agent-1-a", "worker-t2"]);
+  for (const width of [720, 560, 450]) {
+    v.width = width;
+    for (const dot of dots(v)) {
+      assert.deepEqual([dot.a.bg, dot.loops.map(([name]) => name)], ["blocked", ["opacity"]]);
+      const [x, y] = [dot.a.left + 2.5, dot.a.top + 2.5];
+      for (const n of graphNodes(v)) assert.ok(x < n.a.left || x > n.a.left + n.a.w || y < n.a.top || y > n.a.top + n.a.h, `${dot.a.id} under ${n.a.id} at ${width}`);
+    }
+  }
+});
+
+test("the Dashboard graph keeps lines still for idle, stopped, and remote agents and for projects, and no dot moves a node", async () => {
+  const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" })], tasks: {
+    "1-a": task("running", 1, { terminal: "t1" }),
+    "2-b": task("approval", 2, { terminal: "t1", machine: { id: "o", name: "laptop" } }),
+  } });
+  assert.ok(dots(v).length);
+  assert.ok(dotIds(v).every((id) => !id.startsWith("project-") && !id.startsWith("agent-2-b")));
+  const before = places(v);
+  for (const status of ["idle", "done", undefined]) {
+    for (const t of G.terminals) t.status = status;
+    assert.deepEqual(dotIds(v), [], String(status));
+    assert.deepEqual(places(v), before);
+  }
+  G.terminals.splice(0, 2, { ...working("t1"), state: "finished" });
+  assert.deepEqual(dotIds(v), []);
+});

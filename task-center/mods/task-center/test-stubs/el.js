@@ -8,6 +8,7 @@ export function el(kind, arg) {
       else if (k === "children") n.kids.push(...(args[0] ?? []));
       else if (k === "when") { if (args[0]) args[1](p); }
       else n.a[k] = args.length > 1 ? args : args[0] ?? true;
+      if (k === "loop") (n.loops ??= []).push(args); // an element can have several
       return p;
     };
   } });
