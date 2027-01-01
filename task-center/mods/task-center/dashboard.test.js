@@ -260,7 +260,7 @@ test("narrow panels: two stats per row, titles above projects, short labels", as
 test("without projects, the pages that need them lead to Settings and keep the error", async () => {
   const v = await boot();
   Object.assign(v, { registry: null, error: "projects.yaml can't be read" });
-  for (const page of ["dashboard", "new", "projects"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "settings"); assert.equal(v.error, "projects.yaml can't be read"); }
+  for (const page of ["dashboard", "new", "failed", "projects"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "settings"); assert.equal(v.error, "projects.yaml can't be read"); }
 });
 test("approving one task keeps the others of the same terminal waiting", async () => {
   const v = await boot({ terminals: [{ address: "t1", state: "live", status: "idle", labels: {} }], tasks: { "2-a": task("approval", 1, { terminal: "t1" }), "1-b": task("approval", 2, { terminal: "t1" }) } });
@@ -2341,4 +2341,22 @@ test("a task that fails while Resume is still starting offers no action until th
   assert.equal(v.starting, false);
   assert.deepEqual([record("1-a").state, record("1-a").terminal], ["failed", "t2"]);
   assert.ok(byId(v, "tc-done-1-a"));
+});
+
+test("a failed task stays on the Failed page while its worker shows a prompt", async () => {
+  const v = await boot({ terminals: crew("blocked"), tasks: { one: task("failed", 1, { terminal: "t1" }) } });
+  assert.deepEqual(nums(v).slice(0, 2), [0, 0]);
+  await click(v, "tc-page-failed");
+  assert.ok(byId(v, "tc-done-one"));
+  assert.doesNotMatch(body(v), /worker/i);
+  await click(v, "tc-open-one");
+  assert.deepEqual(shown(), [["agent.focus", { terminal: "t1" }]]);
+});
+
+test("a failed task has a red dot that does not pulse", async () => {
+  for (const terminals of [[], [{ address: "t1", state: "live", status: "idle", labels: {} }]]) {
+    const v = await boot({ terminals, tasks: { one: task("failed", 1, { terminal: "t1" }) } });
+    const dot = byId(v, "tc-dash-one").kids[0];
+    assert.deepEqual([dot.a.bg, dot.a.loop], ["blocked", undefined]);
+  }
 });

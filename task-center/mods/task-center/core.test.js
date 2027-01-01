@@ -164,7 +164,8 @@ test("a failed task stays failed whatever its terminal does", () => {
   const terminals = [undefined, { state: "finished" }, { state: "other" }, ...["working", "idle", "done", "blocked", "error"].map((status) => ({ state: "live", status }))];
   for (const terminal of terminals) {
     for (const together of [false, true]) {
-      assert.deepEqual(placeTask({ state: "failed" }, terminal, undefined, together, true), { page: "failed", label: "Failed" });
+      // A worker that shows a prompt does not move it either.
+      for (const worker of [undefined, "t2"]) assert.deepEqual(placeTask({ state: "failed" }, terminal, undefined, together, true, worker), { page: "failed", label: "Failed" });
     }
     assert.deepEqual(placeTask({ state: "failed" }, terminal, "Studio"), { page: "failed", label: "On Studio" });
   }
