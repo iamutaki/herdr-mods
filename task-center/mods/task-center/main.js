@@ -10,7 +10,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MAX_IMAGES, AGENTS, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
@@ -1179,7 +1179,8 @@ export default class TaskCenter extends View {
 
   openTerminal(address, cx) {
     this.attempt(cx, async () => {
-      await run("agent.focus", { terminal: address });
+      // agent.focus shows nothing for a terminal without a pane, as a worker often is.
+      await run(panes().some((p) => p.terminal === address) ? "agent.focus" : "terminal.peek", { terminal: address });
       // The window would cover the terminal it just showed.
       if (!this.isPanel) this.close();
     });

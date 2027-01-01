@@ -8,7 +8,7 @@ A small floating window, styled like a settings app, for starting coding tasks a
 
 - A 720 × 500 window. The 176 px sidebar has a red 12 px close dot, then Dashboard, Usage, New Task, Needs Approval, Running, Completed, Projects, and Settings. Needs Approval and Running show a count when it is not zero. The selected page has the accent color.
 - **New Task:** a text field; a card with Project and Max workers; a card with Coordinator, Developer, Tester, and Reviewer, each with agent, model, and effort; a Start button.
-- **Needs Approval, Running:** one card per task with its whole note, then the actions that apply: Mark Done, Resume…, Reply…, and Approve. A chevron at the end of the title opens its terminal; it is dimmed while that terminal is already in front of the docked panel. Before the project, and in each Completed row, small icons show the agents chosen for the task, one per agent, with their roles in the tooltip. Below 640 px the project goes under the title, which may take two lines; below 470 px the icons get their own line, here and in Completed rows.
+- **Needs Approval, Running:** one card per task with its whole note, then the actions that apply: Mark Done, Resume…, Reply…, and Approve. A chevron at the end of the title opens its terminal (a peek over the tab when no pane shows it); it is dimmed while that terminal is already in front of the docked panel. Before the project, and in each Completed row, small icons show the agents chosen for the task, one per agent, with their roles in the tooltip. Below 640 px the project goes under the title, which may take two lines; below 470 px the icons get their own line, here and in Completed rows.
 - **Completed:** a card with one row per task: title, project and note, and a colored status dot. Completed tasks show when they finished, newest first. Below it, only when `tasks/archive/` exists, one line in the accent color, Open the archive folder. There is no archive browser and no setting.
 - **Settings:** the coordinator folder (Open, Change…), the tasks folder (Open), and sync. Open never creates a folder. It opens by itself when there is no folder or it can't be read, and the pages that need one lead to it. Below 470 px a folder's buttons go under its path.
 - **Projects:** a card of projects with path and worker limit, private ones marked "Private"; and Add Project. After a folder is picked, a card asks for the repository type (single, or with submodules) and visibility (private by default).
@@ -36,13 +36,13 @@ A small floating window, styled like a settings app, for starting coding tasks a
 - Resume… is offered unless the agent is working. It asks for agent, model, and effort, ends the old terminal, and starts a new coordinator told to read the checkpoint: `tasks/<id>.md` when that file exists, otherwise `tasks/<id>/checkpoint.md`. It refuses while the old agent runs in a terminal Task Center did not start.
 - When the mod loads (window, panel, or button), `archiveTasks` in `core.js` moves tasks that are `done` with `finished` more than 30 days ago to `tasks/archive/<YYYY-MM, UTC>/`, at most once a day per coordinator folder, one copy at a time, and never during `herdr-app check`. With sync on it syncs before and after, and does nothing when the first sync fails. It moves the record last, so an interrupted move is finished later; it skips a task rather than overwrite, follow a link, or take another task's files.
 - Sync writes only the paths that match `TASK` in `core.js`, never through a link. An old path leaves the remote only when its archived copy is there or in the same commit. Text that was never synced is copied to `.before-sync` before it is replaced.
-- The chevron shows the task's terminal and closes the window. Mark Done appears on tasks that need approval or have stopped.
+- The chevron shows the task's terminal, or the waiting worker's, and closes the window. `agent.focus` shows nothing for a terminal without a pane, so that one opens with `terminal.peek`. Mark Done appears on tasks that need approval or have stopped.
 - Dragging the sidebar moves the window. The red dot closes it.
 
 ## Built from
 
 - One mod, `task-center`: `main.js` (view), `core.js` (logic without UI, tested by `core.test.js`), six icons; the rest are Herdr's own.
-- `herdr` functions: `terminals`, `run` (`tab.new`, `agent.focus`), `exec`, `hc`, `readTextFile`, `writeTextFile`, `watchFolder`, `pickFolder`, `shared`.
+- `herdr` functions: `terminals`, `panes`, `run` (`tab.new`, `agent.focus`, `terminal.peek`), `exec`, `hc`, `readTextFile`, `writeTextFile`, `watchFolder`, `pickFolder`, `shared`.
 - Programs: `sh`, `mkdir`, `git`, and the agent CLIs to list models.
 - Data: `projects.yaml`, `projects.local.yaml`, and `tasks/` in the chosen folder.
 

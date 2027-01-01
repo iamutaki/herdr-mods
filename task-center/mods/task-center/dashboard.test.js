@@ -1980,6 +1980,7 @@ test("changing the page closes the agent form, so another project in New Task ca
   }
 });
 
+const shown = () => G.runs.filter((r) => ["agent.focus", "terminal.peek"].includes(r[0]));
 const crew = (status, extra = []) => [{ address: "t1", state: "live", status: "working", labels: {} }, { address: "t2", parent: "t1", state: "live", status, labels: {} }, ...extra];
 
 test("a waiting worker moves its task to Needs Approval until it works again", async () => {
@@ -1991,14 +1992,23 @@ test("a waiting worker moves its task to Needs Approval until it works again", a
   assert.ok(byId(v, "tc-done-one"));
   assert.equal(byId(v, "tc-approve-one"), undefined);
   await click(v, "tc-open-one");
-  assert.deepEqual(G.runs.find((r) => r[0] === "agent.focus"), ["agent.focus", { terminal: "t2" }]);
+  // The worker has no pane, which agent.focus would not show.
+  assert.deepEqual(shown(), [["terminal.peek", { terminal: "t2" }]]);
   G.terminals = crew("working");
   v.page = "dashboard";
   assert.deepEqual(nums(v).slice(0, 2), [0, 1]);
   v.page = "running";
   await click(v, "tc-open-one");
-  assert.deepEqual(G.runs.findLast((r) => r[0] === "agent.focus"), ["agent.focus", { terminal: "t1" }]);
+  assert.deepEqual(shown().at(-1), ["agent.focus", { terminal: "t1" }]);
   assert.equal(G.writes.length, 0);
+});
+
+test("a waiting worker with its own pane is focused", async () => {
+  const v = await boot({ terminals: crew("blocked"), tasks: { one: task("running", 1, { terminal: "t1" }) } });
+  G.panes = [{ terminal: "t1" }, { terminal: "t2" }];
+  await click(v, "tc-page-approval");
+  await click(v, "tc-open-one");
+  assert.deepEqual(shown(), [["agent.focus", { terminal: "t2" }]]);
 });
 
 test("a waiting worker counts only for its own unfinished task here", async () => {

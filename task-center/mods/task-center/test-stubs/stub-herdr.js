@@ -18,6 +18,8 @@ export const readTextFile = async (f) => (existsSync(f) ? readFileSync(f, "utf8"
 export const writeTextFile = async (f, t) => { if (G.writeFails) throw new Error("disk full"); G.writes.push(f); writeFileSync(f, t); };
 export const run = (name, args) => { G.runs.push([name, args]); if (name === "tab.new" && G.termFor) G.terminals.push(G.termFor({ ...args, name: args.name.trim() })); };
 export const setShared = (k, v) => { G.shared[k] = v; }, shared = (k) => G.shared[k];
+// Unless a test says otherwise, only a terminal nothing started has a pane.
+export const panes = () => G.panes ?? G.terminals.filter((t) => !t.parent).map((t) => ({ terminal: t.address }));
 export const terminals = () => G.terminals, theme = () => new Proxy({}, { get: (_t, k) => k });
 // G.changed() reports a change in the watched folder.
 export const watchFolder = () => { let ok; const watch = Object.assign(new Promise((done) => { ok = done; }), { cancel() { ok(); } }); G.changed = ok; return watch; };
