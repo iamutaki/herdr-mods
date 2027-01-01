@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
+import { MAX_IMAGES, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
 import { graph } from "./graph.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
@@ -42,6 +42,7 @@ const PAGES = [
   ["failed", "Failed", () => chrome("x"), "ansi1"],
   ["done", "Completed", () => chrome("check"), "ansi2"],
   ["projects", "Projects", () => chrome("folder"), "ansi5"],
+  ["workers", "Workers", () => chrome("layers"), "ansi4"],
   ["settings", "Settings", () => chrome("settings"), "muted"],
 ];
 const DRAFT = {
@@ -120,6 +121,7 @@ export default class TaskCenter extends View {
     this.roles = {};
     this.project = null;
     this.workers = 1;
+    this.workerDraft = null; // shared defaults only, separate from the New page's choices
     this.mode = "task"; // of the new request, a key of MODES
     this.open = null; // the field whose options show, e.g. "developer.model"
     this.task = TextareaState.new({ placeholder: "What needs to be done?", rows: 4 });
@@ -228,25 +230,40 @@ export default class TaskCenter extends View {
     return `${this.folder}/tasks`;
   }
 
-  async loadRegistry() {
+  async sharedProjects() {
     const text = await readTextFile(`${this.folder}/projects.yaml`);
     if (text === null) throw new Error("This folder has no projects.yaml. Copy one from the example folder.");
+    return text;
+  }
+
+  async readRegistry(text) {
     const local = parseYamlMaps((await readTextFile(`${this.folder}/projects.local.yaml`)) ?? "");
     const registry = mergeMaps(parseYamlMaps(text), local);
     registry.projects ??= {};
     // Reports a wrong agent now, not when the project is chosen.
     for (const name of [null, ...Object.keys(registry.projects)]) projectDefaults(registry, name);
-    // A local entry without a path only adjusts a public project.
-    this.localProjects = Object.keys(local.projects ?? {});
-    this.privates = this.localProjects.filter((n) => local.projects[n].path);
-    this.registry = registry;
     // Synced from another computer, without a folder here yet. A project
     // removed here stays out, even when sync brings its entry back.
     const removed = new Set(Object.keys(local.removed ?? {}));
     const synced = this.syncOn() ? projectBlocks((await readTextFile(`${this.tasksDir()}/projects.yaml`)) ?? "") : new Map();
-    this.unplaced = new Map([...synced].filter(([name]) => !registry.projects[name] && !removed.has(name)));
-    if (!Object.keys(this.roles).length) this.roles = projectDefaults(registry, null).roles;
-    if (!registry.projects[this.project]) this.setProject(Object.keys(registry.projects)[0] ?? null);
+    const unplaced = new Map([...synced].filter(([name]) => !registry.projects[name] && !removed.has(name)));
+    return { registry, local, unplaced };
+  }
+
+  async loadRegistry() {
+    this.applyRegistry(await this.readRegistry(await this.sharedProjects()));
+  }
+
+  applyRegistry({ registry, local, unplaced }) {
+    // A local entry without a path only adjusts a public project.
+    this.localProjects = Object.keys(local.projects ?? {});
+    this.privates = this.localProjects.filter((n) => local.projects[n].path);
+    this.registry = registry;
+    this.unplaced = unplaced;
+    if (!registry.projects[this.project]) {
+      const first = Object.keys(registry.projects)[0] ?? null;
+      if (first !== this.project || !this.roles.coordinator) this.setProject(first);
+    }
   }
 
   // Moves tasks completed long ago out of the way.
@@ -724,6 +741,39 @@ export default class TaskCenter extends View {
     this.roles = projectDefaults(this.registry, name).roles;
   }
 
+  // Never seed the shared file from the registry, which includes private overrides.
+  editWorkers(text) {
+    const source = parseYamlMaps(text);
+    this.workerDraft = { text, original: projectDefaults(source, null), ...projectDefaults(source, null) };
+  }
+
+  saveWorkers(cx) {
+    if (this.savingWorkers) return;
+    const { text, roles, fallbacks } = this.workerDraft;
+    this.open = null;
+    this.savingWorkers = true;
+    cx.notify();
+    this.attempt(cx, async () => {
+      try {
+        if (await this.sharedProjects() !== text) throw new Error("projects.yaml changed. Cancel to reload it before saving.");
+        const next = saveWorkerDefaults(text, roles, fallbacks);
+        // A local fallback may rely on an agent about to be removed.
+        const prepared = await this.readRegistry(next);
+        const before = projectDefaults(this.registry, this.project).roles;
+        await writeTextFile(`${this.folder}/projects.yaml`, next, text);
+        this.editWorkers(next);
+        this.applyRegistry(prepared);
+        const after = projectDefaults(this.registry, this.project).roles;
+        // Refresh inherited choices individually, leaving a customized role intact.
+        for (const [role] of ROLES) {
+          if (["agent", "model", "effort"].every((key) => this.roles[role][key] === before[role][key])) this.roles[role] = after[role];
+        }
+      } finally {
+        this.savingWorkers = false;
+      }
+    });
+  }
+
   // Remembers the chosen agents for this project, in the file that defines it.
   saveProjectDefaults(project, cx) {
     const { roles } = this;
@@ -793,11 +843,13 @@ export default class TaskCenter extends View {
   }
 
   show(page, cx) {
+    if (this.savingWorkers) return;
+    this.workerDraft = null;
     this.stopEditing();
     // Its choice is in this.roles, which other pages replace.
     this.resuming = null;
     // Without projects these pages are empty: go where that can be fixed.
-    const lost = !this.registry && ["dashboard", "new", "approval", "running", "failed", "done", "projects"].includes(page);
+    const lost = !this.registry && ["dashboard", "new", "approval", "running", "failed", "done", "projects", "workers"].includes(page);
     if (lost) page = "settings";
     this.page = page;
     this.open = null;
@@ -805,6 +857,10 @@ export default class TaskCenter extends View {
     if (!lost) this.error = null;
     if (page === "new") this.task.focus();
     if (page === "usage") this.loadOthers(cx);
+    if (page === "workers") this.attempt(cx, async () => {
+      const text = await this.sharedProjects();
+      if (this.page === "workers") this.editWorkers(text);
+    });
     // Sync can have brought new ones.
     if (page === "projects" && this.registry) this.attempt(cx, () => this.loadRegistry());
     cx.notify();
@@ -1389,10 +1445,29 @@ export default class TaskCenter extends View {
     cx.notify();
   }
 
+  pickerRole(key) {
+    if (key.startsWith("fallback-")) return this.workerDraft.fallbacks[key.slice("fallback-".length)];
+    return (this.workerDraft?.roles ?? this.roles)[key];
+  }
+
+  // Changing agents clears the previous agent's model and effort.
+  setAgent(key, agent) {
+    if (this.pickerRole(key)?.agent === agent) return;
+    const choice = { agent, model: "", effort: "" };
+    if (key.startsWith("fallback-")) {
+      const role = key.slice("fallback-".length);
+      if (agent) this.workerDraft.fallbacks[role] = choice;
+      else delete this.workerDraft.fallbacks[role];
+    } else {
+      const roles = this.workerDraft?.roles ?? this.roles;
+      roles[key] = choice;
+    }
+  }
+
   // The agents a role field is about: one agent, or those of all the roles.
   fieldAgents(field) {
     const role = field.split(".")[0];
-    return role === "all" ? this.allAgents() : [this.roles[role].agent];
+    return role === "all" ? this.allAgents() : [this.pickerRole(role).agent];
   }
 
   // Fields whose list can be long.
@@ -1413,13 +1488,13 @@ export default class TaskCenter extends View {
 
   // The agents of the four roles, in order, without repeats.
   allAgents() {
-    return [...new Set(ROLES.map(([key]) => this.roles[key].agent))];
+    return [...new Set(ROLES.map(([key]) => this.pickerRole(key).agent))];
   }
 
   // The value the four roles share for one part, or null when they differ.
   // Effort only counts where the agent has that option.
   allShared(part) {
-    const roles = ROLES.map(([key]) => this.roles[key]).filter((r) => part !== "effort" || AGENTS[r.agent].efforts);
+    const roles = ROLES.map(([key]) => this.pickerRole(key)).filter((r) => part !== "effort" || AGENTS[r.agent].efforts);
     return roles.length && roles.every((r) => r[part] === roles[0][part]) ? roles[0][part] : null;
   }
 
@@ -1428,10 +1503,9 @@ export default class TaskCenter extends View {
   // lands only on agents that have that option.
   setAllRoles(part, value) {
     for (const [key] of ROLES) {
-      const role = this.roles[key];
-      if (part === "agent") {
-        if (role.agent !== value) this.roles[key] = { agent: value, model: "", effort: "" };
-      } else if (part === "model" || AGENTS[role.agent].efforts) role[part] = value;
+      const role = this.pickerRole(key);
+      if (part === "agent") this.setAgent(key, value);
+      else if (part === "model" || AGENTS[role.agent].efforts) role[part] = value;
     }
   }
 
@@ -1442,10 +1516,8 @@ export default class TaskCenter extends View {
     else if (role === "workers") this.workers = value;
     else if (role === "mode") this.mode = value;
     else if (role === "all") this.setAllRoles(part, value);
-    else if (part === "agent") {
-      // Models and efforts differ per agent.
-      if (this.roles[role].agent !== value) this.roles[role] = { agent: value, model: "", effort: "" };
-    } else this.roles[role][part] = value;
+    else if (part === "agent") this.setAgent(role, value);
+    else this.pickerRole(role)[part] = value;
     this.open = null;
     if (this.page === "new") this.task.focus();
     cx.notify();
@@ -1464,7 +1536,10 @@ export default class TaskCenter extends View {
     const typed = this.filter.value().trim();
     if (role === "project") return Object.keys(this.registry.projects).filter((v) => v.toLowerCase().includes(typed.toLowerCase())).map((v) => [v, v]);
     if (role === "workers") return Array.from({ length: this.limit() }, (_, i) => [i + 1, String(i + 1)]);
-    if (part === "agent") return this.installed.map((v) => [v, AGENTS[v].label]);
+    if (part === "agent") {
+      const agents = this.installed.map((v) => [v, AGENTS[v].label]);
+      return role.startsWith("fallback-") ? [["", "None"], ...agents] : agents;
+    }
     // "all" offers what the roles' agents have in common; a model is the union,
     // because it is only a typed word.
     const agents = this.fieldAgents(field);
@@ -1481,7 +1556,7 @@ export default class TaskCenter extends View {
     if (DRAFT[role]) return this.draft[role];
     if (role === "all") return this.allShared(part);
     if (role === "mode") return this.mode;
-    return role === "project" ? this.project : role === "workers" ? this.workers : this.roles[role][part];
+    return role === "project" ? this.project : role === "workers" ? this.workers : this.pickerRole(role)?.[part] ?? "";
   }
 
   // A pop-up button: the value and a small up-down chevron.
@@ -1511,7 +1586,7 @@ export default class TaskCenter extends View {
           h_flex().id(`tc-${field}-${value}`).flex_none().h(24).px(6).gap(6).items_center().rounded(5).text_size(12.5).cursor_pointer()
             .hover((s) => s.bg(t.accent).text_color(t.accent_foreground)).on_click((_e, cx) => this.choose(field, value, cx))
             .child(div().w(12).flex_none().when(value === current, (el) => el.child(icon("check").size(11))))
-            .children(field.endsWith(".agent") ? [this.agentIcon(value)] : [])
+            .children(field.endsWith(".agent") && value ? [this.agentIcon(value)] : [])
             .child(div().flex_1().min_w(0).truncate().child(label)))))
       .when(!options.length && !loading, (el) => el.child(div().px(8).py(3).text_size(11.5).text_color(t.dim).child("No matches")))
       .when(loading, (el) => el.child(div().px(8).py(3).text_size(11.5).text_color(t.dim).child("Loading models…")))];
@@ -1600,11 +1675,10 @@ export default class TaskCenter extends View {
   // Pages
 
   // One control for the agent, model, and effort of all four roles. It says
-  // "Mixed" whenever they differ, and works in both screens: New and the
-  // Agents… editor.
+  // "Mixed" whenever they differ. Fallbacks are always chosen individually.
   allRow(t) {
     const agent = this.allShared("agent");
-    const efforts = ROLES.some(([key]) => AGENTS[this.roles[key].agent].efforts);
+    const efforts = ROLES.some(([key]) => AGENTS[this.pickerRole(key).agent].efforts);
     const shown = (part) => { const value = this.allShared(part); return value === null ? "Mixed" : value || "Default"; };
     const fields = [
       this.field(t, "all.agent", agent === null ? "Mixed" : this.installed.includes(agent) ? AGENTS[agent].label : `${AGENTS[agent].label} (not installed)`, true, agent === null ? null : this.agentIcon(agent)),
@@ -1619,18 +1693,18 @@ export default class TaskCenter extends View {
       .children(this.panel(t, "all"));
   }
 
-  // The shared control above the four role rows, in New and in Agents…
+  // The shared control above the four role rows.
   roleRows(t) {
     return [this.allRow(t), ...ROLES.map((role) => this.roleRow(t, role))];
   }
 
   // Agent, model, and effort of one role.
   roleRow(t, [key, label, glyph]) {
-    const { agent, model, effort } = this.roles[key];
-    const { efforts, label: name } = AGENTS[agent];
+    const { agent, model, effort } = this.pickerRole(key) ?? {};
+    const { efforts, label: name } = AGENTS[agent] ?? {};
     const fields = [
-      this.field(t, `${key}.agent`, this.installed.includes(agent) ? name : `${name} (not installed)`, true, this.agentIcon(agent)),
-      this.field(t, `${key}.model`, model || "Default"),
+      this.field(t, `${key}.agent`, !agent ? "None" : this.installed.includes(agent) ? name : `${name} (not installed)`, true, agent ? this.agentIcon(agent) : null),
+      this.field(t, `${key}.model`, agent ? model || "Default" : "–", Boolean(agent)),
       this.field(t, `${key}.effort`, efforts ? effort || "Default" : "–", Boolean(efforts)),
     ];
     if (!this.compact()) return this.row(t, key, label, fields.map((el, i) => el.w([130, 136, 82][i])), glyph());
@@ -1639,6 +1713,24 @@ export default class TaskCenter extends View {
       .child(h_flex().h(30).pl(12).gap(9).items_center().text_size(13).child(glyph().size(14).flex_none().text_color(t.muted)).child(label))
       .child(h_flex().pl(28).pr(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
       .children(this.panel(t, key));
+  }
+
+  workersPage(t) {
+    if (!this.workerDraft) return [];
+    if (this.savingWorkers) return [div().text_size(12).text_color(t.muted).child("Saving…")];
+    const { roles, fallbacks, original } = this.workerDraft;
+    const changed = !sameRoles(roles, original.roles) || !sameRoles(fallbacks, original.fallbacks);
+    const hint = (text) => div().flex_none().text_size(12).line_height("16px").text_color(t.muted).child(text);
+    return [
+      hint("Set the agent, model, and effort in projects.yaml. Project and local settings take precedence."),
+      this.card(t, this.roleRows(t)),
+      div().flex_none().text_size(13).font_semibold().child("Fallbacks"),
+      hint("Use Fallback fills the form without switching agents. Choose None to remove a fallback."),
+      this.card(t, ROLES.map(([key, label, glyph]) => this.roleRow(t, [`fallback-${key}`, label, glyph]))),
+      h_flex().flex_none().gap(8).flex_wrap().justify_end()
+        .child(this.button(t, "tc-workers-cancel", "Cancel", (_e, cx) => this.show("workers", cx)))
+        .child(this.button(t, "tc-workers-save", "Save", (_e, cx) => this.saveWorkers(cx), { primary: true, enabled: changed })),
+    ];
   }
 
   // The images of the new task, and the button that adds one.
@@ -1994,7 +2086,7 @@ export default class TaskCenter extends View {
     const t = theme();
     const placed = this.tasks.map((task) => this.placement(task));
     if (this.isButton) return this.buttonView(t, placed);
-    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "settings" ? this.settingsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
+    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "workers" ? this.workersPage(t) : this.page === "settings" ? this.settingsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
     const compact = this.compact();
     return h_flex().id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
       .on_size_change((size, cx) => { this.width = size.width; this.height = size.height; cx.notify(); })
