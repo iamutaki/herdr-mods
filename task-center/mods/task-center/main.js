@@ -1774,7 +1774,7 @@ export default class TaskCenter extends View {
   // The height chosen by dragging, or what the rest of the New page leaves.
   taskHeight() {
     if (this.taskSize) return this.taskSize;
-    const rest = this.compact() ? 567 : 437;
+    const rest = this.compact() ? 567 : 464;
     return Math.max(130, Math.min(320, (this.height ?? 0) / (settings().zoom || 1) - rest));
   }
 

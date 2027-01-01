@@ -437,12 +437,12 @@ export const MODES = {
   ask: {
     label: "Ask",
     hint: "answer only, change no files",
-    rule: 'Mode: Ask. This is a question: answer it. Change, commit, and push nothing in any project, and start no developers. Write only the task file, the checkpoint file, and files in the task\'s own folder. Write the full answer in the checkpoint file under "Answer", summarize it in "note", and set "state" to "done" (with "finished").',
+    rule: 'Mode: Ask. This is a question: answer it. Change, commit, and push nothing in any project, and start no developers or other workers that change files (read-only help is fine). Write only the task file, the checkpoint file, and files in the task\'s own folder. Write the full answer in the checkpoint file under "Answer", summarize it in "note" and name that file there, and set "state" to "done" (with "finished"). This overrides anything above about worktrees, pushes, or pull requests.',
   },
   plan: {
     label: "Plan",
     hint: "you approve a plan first",
-    rule: 'Mode: Plan. Change no project files until the user approves your plan. Write the full plan in the checkpoint file under "Plan", set "state" to "approval", let "note" summarize the plan and name that file (an approval covers only what "note" quotes), and end your turn. If the reply asks for changes, update the plan and ask again. After approval, carry out the plan as written; ask again before changing it materially. An approval given to a previous agent does not count: when you take over, ask again.',
+    rule: 'Mode: Plan. Until the user approves your plan, change no project files, create no branches, commit and push nothing, and start no developers. Write the full plan in the checkpoint file under "Plan", set "state" to "approval", let "note" summarize the plan and name that file (an approval covers only what "note" quotes), and end your turn. If the reply asks for changes, update the plan and ask again. After approval, carry out the plan as written; ask again before changing it materially. An approval given to a previous agent does not count: when you take over, ask again.',
   },
   task: { label: "Task", hint: "carry it out" },
 };
@@ -465,7 +465,8 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     ...(resumed ? [
       "You take over a task that another agent did not finish.",
       `First read the checkpoint file and any worker checkpoints (${perWorker}). They can be out of date or missing: compare them with git status, the diff, and the tests. Continue in the same worktrees, and do not repeat finished work.`,
-      ...(elsewhere ? [`The task ran on another computer, ${elsewhere}. Its worktrees are not here: fetch the branch named in the checkpoint and make a new worktree. If the remote does not have that branch, stop and ask the user to push it there.`] : []),
+      // An Ask task, or a plan not yet approved, has no branch.
+      ...(elsewhere ? [`The task ran on another computer, ${elsewhere}. Its worktrees are not here: ${rule ? "if the checkpoint names a branch, fetch it" : "fetch the branch named in the checkpoint"} and make a new worktree. If the remote does not have that branch, stop and ask the user to push it there.`] : []),
       "Approvals given to the previous agent do not carry over. Ask again before a push or pull request.",
       "",
     ] : []),

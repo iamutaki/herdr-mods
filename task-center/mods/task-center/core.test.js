@@ -194,8 +194,8 @@ test("the message of each mode: Task is unchanged, Ask and Plan add their rule b
     for (const mode of ["task", undefined, null, "", "Ask", "__proto__", "toString", 1, ["ask"], { toString: 1, valueOf: 1 }]) assert.equal(message({ ...base, resumed, mode }), plain);
     for (const mode of ["ask", "plan"]) assert.equal(message({ ...base, resumed, mode }), plain.replace("\n\nTask:\n", `\n\n${MODES[mode].rule}\n\nTask:\n`));
   }
-  assert.match(MODES.ask.rule, /Change, commit, and push nothing .* start no developers\..*under "Answer".*"done"/);
-  assert.match(MODES.plan.rule, /Change no project files until the user approves.*under "Plan".*"state" to "approval".*previous agent does not count/);
+  assert.match(MODES.ask.rule, /Change, commit, and push nothing .* no developers or other workers that change files.*under "Answer".*name that file.*"done".*overrides anything above about worktrees, pushes, or pull requests/);
+  assert.match(MODES.plan.rule, /Until the user approves your plan, change no project files, create no branches, commit and push nothing, and start no developers\..*under "Plan".*"state" to "approval".*previous agent does not count/);
 });
 
 test("a project's own defaults come before the general ones", () => {
@@ -293,7 +293,13 @@ test("a task on another computer can only be resumed here", () => {
   assert.equal(placeTask({ state: "done" }, undefined, "Studio").page, "done");
   const c = { agent: "claude" };
   const m = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json", resumed: true, elsewhere: "Studio" });
-  assert.match(m, /another computer, Studio\. .*fetch the branch/);
+  assert.match(m, /another computer, Studio\. Its worktrees are not here: fetch the branch named in the checkpoint and make a new worktree\. If the remote/);
+  // Ask and Plan may have no branch yet; an approved plan under way has one.
+  for (const mode of ["ask", "plan"]) {
+    const other = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json", resumed: true, elsewhere: "Studio", mode });
+    assert.match(other, /not here: if the checkpoint names a branch, fetch it and make a new worktree\. If the remote does not have that branch, stop and ask the user to push it there\./);
+    assert.ok(!other.includes("fetch the branch named"));
+  }
 });
 
 test("names a task file by time and first words", () => {
