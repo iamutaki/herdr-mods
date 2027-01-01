@@ -320,6 +320,117 @@ test("changing the agent clears the account", async () => {
   assert.equal(text(byId(v, "tc-developer.account")), "Default account");
 });
 
+// Both other agents' accounts, as projects.local.yaml names them.
+const ALL_ACCOUNTS = `${CODEX_ACCOUNTS}claude_accounts:\n  home: ~/.claude-home\n  side: ~/Claude Side\ncursor_accounts:\n  one: ~/.cursor-one\n  two: ~/Cursor Two\n`;
+const withAllAccounts = async (options = {}) => {
+  const v = await withAccounts(options, ALL_ACCOUNTS);
+  for (const f of [".claude-home", "Claude Side", ".cursor-one", "Cursor Two"]) mkdirSync(`${G.home}/${f}`, { recursive: true });
+  for (const b of ["cursor-agent", "gemini"]) writeFileSync(`${G.home}/bin/${b}`, "#!/bin/sh\n", { mode: 0o755 });
+  await v.load(cx);
+  await idle();
+  return v;
+};
+const pickAgent = async (v, role, agent, label) => {
+  await click(v, `tc-${role}.agent`);
+  await click(v, `tc-${role}.agent-${agent}`);
+  assert.equal(text(byId(v, `tc-${role}.agent`)), label);
+};
+
+test("Claude Code keeps its effort beside the account, and Cursor takes the effort's place", async () => {
+  const v = await withAllAccounts();
+  await click(v, "tc-dash-new");
+  for (const width of [900, 700, 500, 340]) {
+    v.width = width + 200;
+    assert.equal(text(byId(v, "tc-coordinator.account")), "Default account", String(width));
+    assert.ok(byId(v, "tc-coordinator.effort") && byId(v, "tc-coordinator.account"), String(width));
+    await chooseAccount(v, "coordinator", "home");
+    assert.equal(text(byId(v, "tc-coordinator.account")), "home");
+    await pickAgent(v, "developer", "cursor", "Cursor");
+    assert.equal(byId(v, "tc-developer.effort"), undefined);
+    assert.equal(text(byId(v, "tc-developer.account")), "Default account");
+    await chooseAccount(v, "developer", "one");
+    assert.equal(text(byId(v, "tc-developer.account")), "one");
+    // A name of another agent is not offered: the cursor list has one and two.
+    await click(v, "tc-developer.agent");
+    await click(v, "tc-developer.agent-cursor");
+    await click(v, "tc-developer.account");
+    assert.deepEqual(ids(v, "tc-developer.account-").slice(1), ["tc-developer.account-one", "tc-developer.account-two"]);
+    await pickAgent(v, "reviewer", "gemini", "Gemini");
+    assert.equal(text(byId(v, "tc-reviewer.effort")), "–");
+    assert.ok(!byId(v, "tc-reviewer.account"));
+    // Back to Default for the next width.
+    await chooseAccount(v, "coordinator", "");
+    await chooseAccount(v, "developer", "");
+  }
+});
+
+test("each agent starts with its own account, in its own env var", async () => {
+  const v = await withAllAccounts();
+  await click(v, "tc-dash-new");
+  await chooseAccount(v, "coordinator", "home");
+  await pickAgent(v, "developer", "cursor", "Cursor");
+  await chooseAccount(v, "developer", "one");
+  await pickCodex(v, "reviewer");
+  await chooseAccount(v, "reviewer", "work");
+  v.task.set_value("Fix the title");
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  const [tab] = tabs();
+  assert.deepEqual(tab.argv, ["env", `CLAUDE_CONFIG_DIR=${G.home}/.claude-home`, "claude"]);
+  assert.ok(tab.task.includes(`Developer command: env GROK_HOME=${G.home}/.cursor-one cursor-agent "<brief>"\n`));
+  assert.ok(tab.task.includes(`Tester command: claude "<brief>"\n`));
+  assert.ok(tab.task.includes(`Reviewer command: env CODEX_HOME=${G.home}/.codex-work codex --no-daemon "<brief>"\n`));
+  const [record] = taskRecords();
+  assert.deepEqual(record.roles, {
+    coordinator: { agent: "claude", model: "", effort: "", account: "home" },
+    developer: { agent: "cursor", model: "", effort: "", account: "one" },
+    tester: { agent: "claude", model: "", effort: "" },
+    reviewer: { agent: "codex", model: "", effort: "", account: "work" },
+  });
+  assert.doesNotMatch(JSON.stringify(record), /claude-home|cursor-one|codex-work/);
+});
+
+test("Start says so when a Claude or Cursor account is missing or on another agent", async () => {
+  const v = await withAccounts({}, ALL_ACCOUNTS); // the folders are not made
+  await click(v, "tc-dash-new");
+  await chooseAccount(v, "coordinator", "home");
+  v.task.set_value("Fix the title");
+  await click(v, "tc-start");
+  assert.match(v.error ?? "", /^Coordinator: the folder of Claude Code account "home" does not exist: ~\/\.claude-home$/);
+  assert.deepEqual(tabs(), []);
+
+  const wrong = await withAccounts({}, `${ALL_ACCOUNTS}defaults:\n  tester:\n    agent: cursor\n    account: work\n`);
+  writeFileSync(`${G.home}/bin/cursor-agent`, "#!/bin/sh\n", { mode: 0o755 });
+  await wrong.load(cx);
+  await idle();
+  await click(wrong, "tc-dash-new");
+  wrong.task.set_value("Fix the title");
+  G.runs.length = 0;
+  await click(wrong, "tc-start");
+  assert.match(wrong.error ?? "", /^Tester: Cursor account "work" is not set up on this computer\. Add it under cursor_accounts/);
+  assert.deepEqual(tabs(), []);
+});
+
+test("a Claude account is kept by a reload, in Resume and in the resumed command", async () => {
+  const v = await withAllAccounts();
+  await click(v, "tc-dash-new");
+  await chooseAccount(v, "coordinator", "side");
+  v.task.set_value("Fix the title");
+  await click(v, "tc-start");
+  G.terminals.splice(0, G.terminals.length, { address: "t9", state: "finished" });
+  G.listed = G.terminals;
+  G.runs.length = 0;
+  ownTerminals();
+  const again = await reload();
+  const [id] = readdirSync(`${G.home}/coord/tasks`).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));
+  await click(again, "tc-page-running");
+  await click(again, `tc-resume-${id}`);
+  assert.equal(text(byId(again, "tc-resume.account")), "side");
+  await click(again, `tc-resume-go-${id}`);
+  assert.equal(again.error, null);
+  assert.equal(tabs()[0].argv[1], `CLAUDE_CONFIG_DIR=${G.home}/Claude Side`);
+});
+
 test("project and Workers defaults keep accounts after a reload, and projects.yaml can't add one", async () => {
   const v = await withAccounts();
   await click(v, "tc-page-projects");
@@ -338,7 +449,7 @@ test("project and Workers defaults keep accounts after a reload, and projects.ya
   writeFileSync(file, `${readFileSync(file, "utf8")}codex_accounts:\n  shared: /tmp\n  __bad: relative\n`);
   await v.load(cx);
   assert.equal(v.error, null);
-  assert.deepEqual(Object.keys(v.accounts), ["work", "spare"]);
+  assert.deepEqual(v.accounts, { codex: { work: `${G.home}/.codex-work`, spare: `${G.home}/Codex Spare` }, claude: {}, cursor: {} });
   await click(v, "tc-page-workers");
   assert.equal(text(byId(v, "tc-developer.account")), "spare");
   assert.equal(text(byId(v, "tc-fallback-tester.account")), "work");
@@ -637,6 +748,58 @@ test("Usage reads the default home and each account, and one that fails hides no
   assert.match(body(v), /20%\|spare\|Plus\|5h\|40%/);
   assert.doesNotMatch(body(v), /work/);
   assert.deepEqual(G.writes, []);
+});
+
+test("Usage shows each named Claude account apart, and one without data hides no other", async () => {
+  // The default card keeps its own limits; the named section shows its own.
+  const v = await withAllAccounts({ settings: ON, usage: usage(10, 20) });
+  const stateDir = `${G.home}/.local/state/task-center/usage`;
+  mkdirSync(`${stateDir}/claude-home`, { recursive: true });
+  writeFileSync(`${stateDir}/claude-home/claude-a.json`, JSON.stringify(usage(30, 40)) + "\n");
+  writeFileSync(`${G.home}/.claude-home/settings.json`, ON);
+  // "side" is on but has answered nothing: it shows no numbers and no error.
+  writeFileSync(`${G.home}/Claude Side/settings.json`, ON);
+  await v.loadUsage();
+  await click(v, "tc-page-usage");
+  assert.equal(v.error, null);
+  assert.match(text(byId(v, "tc-limit-five_hour")), /5-hour/);
+  assert.match(text(byId(v, "tc-limit-five_hour")), /10%/);
+  assert.equal(text(byId(v, "tc-claude-0")), "home");
+  assert.match(text(byId(v, "tc-limit-0-five_hour")), /30%/);
+  assert.deepEqual(ids(v, "tc-claude-"), ["tc-claude-0"]);
+  // Outside the Usage page only the default account's numbers show.
+  await click(v, "tc-page-dashboard");
+  assert.match(body(v), /5-hour 10%/);
+  assert.doesNotMatch(body(v), /30%/);
+});
+
+test("Turn On and Turn Off write every known Claude folder, and an unreadable one is named", async () => {
+  const v = await withAllAccounts({ settings: "{}" });
+  writeFileSync(`${G.home}/.claude-home/settings.json`, "{}");
+  writeFileSync(`${G.home}/Claude Side/settings.json`, "{}");
+  await click(v, "tc-page-usage");
+  await click(v, "tc-usage");
+  assert.equal(v.error, null);
+  const script = `${G.home}/apphome/mods/task-center/claude-usage.sh`;
+  assert.equal(JSON.parse(readFileSync(`${G.home}/.claude/settings.json`)).statusLine.command, `sh '${script}'`);
+  assert.equal(JSON.parse(readFileSync(`${G.home}/.claude-home/settings.json`)).statusLine.command, `sh '${script}' claude-home`);
+  assert.equal(JSON.parse(readFileSync(`${G.home}/Claude Side/settings.json`)).statusLine.command, `sh '${script}' claude-side`);
+  // realpath writes through /var's /private twin; match by the tail of the path.
+  const tails = [".claude/settings.json", ".claude-home/settings.json", "Claude Side/settings.json"];
+  assert.deepEqual(G.writes.map((f) => tails.find((s) => f.endsWith(s))).sort(), [...tails].sort());
+  await click(v, "tc-usage");
+  assert.equal(v.error, null);
+  for (const f of [`${G.home}/.claude/settings.json`, `${G.home}/.claude-home/settings.json`, `${G.home}/Claude Side/settings.json`]) assert.equal(JSON.parse(readFileSync(f)).statusLine, undefined);
+  // An unreadable folder stops the whole switch, before any write, named.
+  G.writes.length = 0;
+  chmodSync(`${G.home}/Claude Side/settings.json`, 0);
+  try {
+    await click(v, "tc-usage");
+    assert.match(v.error ?? "", /Claude Code's settings.json can't be read: ~\/Claude Side/);
+    assert.deepEqual(G.writes, []);
+  } finally {
+    chmodSync(`${G.home}/Claude Side/settings.json`, 0o755);
+  }
 });
 
 test("redirects and dashboard button only on dashboard", async () => {
