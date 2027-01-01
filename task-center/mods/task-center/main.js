@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
+import { MAX_IMAGES, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -33,7 +33,7 @@ const ROLES = [
 const PAGES = [
   ["dashboard", "Dashboard", () => icon("dashboard"), "muted"],
   ["usage", "Usage", () => icon("usage"), "ansi6"],
-  ["new", "New Task", () => chrome("square-pen"), "ansi4"],
+  ["new", "New", () => chrome("square-pen"), "ansi4"],
   ["approval", "Needs Approval", () => icon("bell"), "ansi1"],
   ["running", "Running", () => icon("play"), "ansi3"],
   ["done", "Completed", () => chrome("check"), "ansi2"],
@@ -104,6 +104,7 @@ export default class TaskCenter extends View {
     this.roles = {};
     this.project = null;
     this.workers = 1;
+    this.mode = "task"; // of the new request, a key of MODES
     this.open = null; // the field whose options show, e.g. "developer.model"
     this.task = TextareaState.new({ placeholder: "What needs to be done?", rows: 4 });
     this.task.on("change", (_e, cx) => cx.notify());
@@ -115,7 +116,7 @@ export default class TaskCenter extends View {
     this.filter.on("change", (_e, cx) => cx.notify());
     this.filter.on("submit", (_e, cx) => this.pickFirst(cx));
     this.draft = null; // the project being added
-    this.editing = null; // the project whose default agents are edited: { name, roles }, roles being the New Task ones to put back
+    this.editing = null; // the project whose default agents are edited: { name, roles }, roles being the New page's ones to put back
     this.removing = null; // the project whose removal waits for confirmation: { name }
     // The agent form of a card: the task and action shown when it opened, or the
     // role of the worker that reached its limit.
@@ -640,7 +641,7 @@ export default class TaskCenter extends View {
       await writeTextFile(file, saveDefaults(text ?? "", project, roles), text);
       this.stopEditing();
       await this.loadRegistry();
-      // New Task shows this project's agents.
+      // The New page shows this project's agents.
       if (this.project === project) this.roles = projectDefaults(this.registry, project).roles;
     });
   }
@@ -931,7 +932,7 @@ export default class TaskCenter extends View {
     this.starting = true;
     // What the page says now: it can change while the task is being saved.
     const text = this.task.value();
-    const { project, workers } = this;
+    const { project, workers, mode } = this;
     const pasting = [...this.pasting];
     const roles = Object.fromEntries(ROLES.map(([role]) => [role, { ...this.roles[role] }]));
     this.attempt(cx, async (cx) => {
@@ -953,7 +954,7 @@ export default class TaskCenter extends View {
         try {
           const images = await this.keepImages(id, draft, copies);
           // What it takes to start the task again later.
-          record = { title: taskTitle(task), project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), workers, roles };
+          record = { title: taskTitle(task), project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), mode, workers, roles };
           await writeTextFile(file, `${JSON.stringify(record, null, 2)}\n`, null).catch((e) => {
             throw new Error(`The task can't be saved in the tasks folder: ${e?.message ?? e}`);
           });
@@ -963,6 +964,8 @@ export default class TaskCenter extends View {
           throw e;
         }
         if (this.task.value() === text) this.task.set_value("");
+        // The next request is not an Ask by accident, unless another mode was picked meanwhile.
+        if (this.mode === mode) this.mode = "task";
         this.images = this.images.filter((i) => !draft.includes(i));
         for (const image of draft) if (image.pasted) await exec("rm", ["-f", image.path]);
         await this.launchCoordinator({ ...record, file }, false, cx);
@@ -973,13 +976,13 @@ export default class TaskCenter extends View {
   }
 
   // Opens a tab with the coordinator and records its terminal in the task file.
-  async launchCoordinator({ title, project, task, images, workers, roles, file, elsewhere, flat = false }, resumed, cx) {
+  async launchCoordinator({ title, project, task, mode, images, workers, roles, file, elsewhere, flat = false }, resumed, cx) {
     const before = new Set(terminals().map((t) => t.address));
     const name = tabName({ project, title });
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, images, project, workers, file, resumed, elsewhere, flat, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
+      ...launch(roles.coordinator, message({ ...roles, task, mode, images, project, workers, file, resumed, elsewhere, flat, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
     });
     this.page = "running";
     await this.loadTasks();
@@ -1288,6 +1291,7 @@ export default class TaskCenter extends View {
     if (DRAFT[role]) this.draft[role] = value;
     else if (role === "project") this.setProject(value);
     else if (role === "workers") this.workers = value;
+    else if (role === "mode") this.mode = value;
     else if (role === "all") this.setAllRoles(part, value);
     else if (part === "agent") {
       // Models and efforts differ per agent.
@@ -1307,6 +1311,7 @@ export default class TaskCenter extends View {
   options(field) {
     const [role, part] = field.split(".");
     if (DRAFT[role]) return DRAFT[role];
+    if (role === "mode") return Object.entries(MODES).map(([key, { label, hint }]) => [key, `${label}: ${hint}`]);
     const typed = this.filter.value().trim();
     if (role === "project") return Object.keys(this.registry.projects).filter((v) => v.toLowerCase().includes(typed.toLowerCase())).map((v) => [v, v]);
     if (role === "workers") return Array.from({ length: this.limit() }, (_, i) => [i + 1, String(i + 1)]);
@@ -1326,6 +1331,7 @@ export default class TaskCenter extends View {
     const [role, part] = field.split(".");
     if (DRAFT[role]) return this.draft[role];
     if (role === "all") return this.allShared(part);
+    if (role === "mode") return this.mode;
     return role === "project" ? this.project : role === "workers" ? this.workers : this.roles[role][part];
   }
 
@@ -1445,7 +1451,7 @@ export default class TaskCenter extends View {
   // Pages
 
   // One control for the agent, model, and effort of all four roles. It says
-  // "Mixed" whenever they differ, and works in both screens: New Task and the
+  // "Mixed" whenever they differ, and works in both screens: New and the
   // Agents… editor.
   allRow(t) {
     const agent = this.allShared("agent");
@@ -1464,7 +1470,7 @@ export default class TaskCenter extends View {
       .children(this.panel(t, "all"));
   }
 
-  // The shared control above the four role rows, in New Task and in Agents…
+  // The shared control above the four role rows, in New and in Agents…
   roleRows(t) {
     return [this.allRow(t), ...ROLES.map((role) => this.roleRow(t, role))];
   }
@@ -1509,6 +1515,7 @@ export default class TaskCenter extends View {
         .child(this.imageStrip(t))
         .child(this.grip(t))]),
       this.card(t, [
+        this.row(t, "mode", "Mode", [this.field(t, "mode", MODES[this.mode].label)], chrome("square-pen")),
         this.row(t, "project", "Project", [this.field(t, "project", this.project ?? "Add a project first", Boolean(this.project))], chrome("folder")),
         this.row(t, "workers", "Max workers", [this.field(t, "workers", String(this.workers))], chrome("layers")),
       ]),
@@ -1764,10 +1771,10 @@ export default class TaskCenter extends View {
     return Boolean(this.width) && this.width < 470;
   }
 
-  // The height chosen by dragging, or what the rest of the New Task page leaves.
+  // The height chosen by dragging, or what the rest of the New page leaves.
   taskHeight() {
     if (this.taskSize) return this.taskSize;
-    const rest = this.compact() ? 530 : 400;
+    const rest = this.compact() ? 567 : 437;
     return Math.max(130, Math.min(320, (this.height ?? 0) / (settings().zoom || 1) - rest));
   }
 
@@ -1844,7 +1851,7 @@ export default class TaskCenter extends View {
         .child(v_flex().flex_none().p(compact ? 12 : 16).gap(12)
         .child(h_flex().flex_none().h(24).items_center()
           .child(div().flex_1().text_size(15).font_semibold().child(PAGES.find(([p]) => p === this.page)[1]))
-          .children(this.page === "dashboard" && this.registry ? [this.button(t, "tc-dash-new", this.narrow() ? "New" : "New Task", (_e, cx) => this.show("new", cx), { primary: true })] : []))
+          .children(this.page === "dashboard" && this.registry ? [this.button(t, "tc-dash-new", "New", (_e, cx) => this.show("new", cx), { primary: true })] : []))
         .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(this.error ?? "")))
         .children(body)));
   }

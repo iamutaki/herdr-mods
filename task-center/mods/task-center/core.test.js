@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued } from "./core.js";
+import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -183,6 +183,19 @@ test("writes the coordinator's first message", () => {
   assert.match(again, /\nTester fallback: opencode mini --prompt "<brief>"\n/);
   assert.deepEqual([checkpointFile("/a.json/1.json"), checkpointFile("/a.json/1.json", true)], ["/a.json/1/checkpoint.md", "/a.json/1.md"]);
   assert.ok(m.endsWith("\n\nTask:\nFix it\nnow"));
+});
+
+test("the message of each mode: Task is unchanged, Ask and Plan add their rule before the task", () => {
+  const c = { agent: "claude" };
+  const base = { task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json" };
+  for (const resumed of [false, true]) {
+    const plain = message({ ...base, resumed });
+    assert.ok(!plain.includes("Mode:"));
+    for (const mode of ["task", undefined, null, "", "Ask", "__proto__", "toString", 1, ["ask"], { toString: 1, valueOf: 1 }]) assert.equal(message({ ...base, resumed, mode }), plain);
+    for (const mode of ["ask", "plan"]) assert.equal(message({ ...base, resumed, mode }), plain.replace("\n\nTask:\n", `\n\n${MODES[mode].rule}\n\nTask:\n`));
+  }
+  assert.match(MODES.ask.rule, /Change, commit, and push nothing .* start no developers\..*under "Answer".*"done"/);
+  assert.match(MODES.plan.rule, /Change no project files until the user approves.*under "Plan".*"state" to "approval".*previous agent does not count/);
 });
 
 test("a project's own defaults come before the general ones", () => {

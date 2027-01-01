@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
-import { parseYamlMaps } from "./core.js";
+import { MODES, parseYamlMaps } from "./core.js";
 register("./test-stubs/hooks.mjs", import.meta.url);
 const { boot, byId, ids, click, body, G, walk, text, cx, idle, timers, yaml } = await import("./test-stubs/lib.js");
 const { default: TaskCenter } = await import("./main.js");
@@ -137,7 +137,7 @@ const pickCodex = async (v, role, model) => {
   }
 };
 
-test("New Task starts Codex with the default model and a typed worker model", async () => {
+test("the New page starts Codex with the default model and a typed worker model", async () => {
   const v = await withCodex();
   await click(v, "tc-dash-new");
   await pickCodex(v, "all");
@@ -152,7 +152,7 @@ test("New Task starts Codex with the default model and a typed worker model", as
   assert.match(tab.task, /Task:\nFix the title$/);
 });
 
-test("Projects saves the Codex model and New Task uses it after reload", async () => {
+test("Projects saves the Codex model and the New page uses it after reload", async () => {
   const v = await withCodex();
   await click(v, "tc-page-projects");
   await click(v, "tc-agents-beta");
@@ -512,6 +512,62 @@ test("resume lists the task's images again", async () => {
   await click(v, "tc-resume-1-a");
   await click(v, "tc-resume-go-1-a");
   assert.ok(JSON.stringify(G.runs.find(([n]) => n === "tab.new")).includes(`${G.home}/coord/tasks/1-a.image-1.png`));
+});
+
+const taskRecord = () => JSON.parse(readFileSync(`${G.home}/coord/tasks/${taskFiles().find((f) => f.endsWith(".json"))}`));
+const pickMode = async (v, mode) => {
+  await click(v, "tc-mode");
+  await click(v, `tc-mode-${mode}`);
+};
+
+test("the page is called New and offers Ask, Plan, and Task, with Task by default", async () => {
+  const v = await boot();
+  assert.equal(text(byId(v, "tc-dash-new")), "New");
+  assert.equal(text(byId(v, "tc-page-new")), "New");
+  await click(v, "tc-dash-new");
+  assert.equal(text(byId(v, "tc-mode")), "Task");
+  await click(v, "tc-mode");
+  assert.deepEqual(["ask", "plan", "task"].map((m) => text(byId(v, `tc-mode-${m}`))), ["Ask: answer only, change no files", "Plan: you approve a plan first", "Task: carry it out"]);
+});
+
+test("Start records the mode, tells the coordinator, and goes back to Task", async () => {
+  for (const mode of ["ask", "plan", "task"]) {
+    const v = await newTask();
+    G.termFor = ({ name }) => root("t1", name);
+    await pickMode(v, mode);
+    await click(v, "tc-start");
+    assert.equal(v.error, null);
+    assert.equal(taskRecord().mode, mode);
+    assert.equal(launches()[0].task.includes(`Mode: ${MODES[mode].label}.`), mode !== "task");
+    await click(v, "tc-page-new");
+    assert.equal(text(byId(v, "tc-mode")), "Task");
+    rmSync(`${G.home}/coord/tasks`, { recursive: true });
+  }
+});
+
+test("a failed Start keeps the mode", async () => {
+  const v = await newTask();
+  await pickMode(v, "ask");
+  rmSync(`${G.home}/coord/tasks`, { recursive: true, force: true });
+  writeFileSync(`${G.home}/coord/tasks`, "not a folder");
+  await click(v, "tc-start");
+  assert.ok(v.error);
+  assert.equal(text(byId(v, "tc-mode")), "Ask");
+});
+
+test("Resume keeps the mode and passes it on, also from another computer", async () => {
+  for (const [mode, extra] of [["ask", {}], ["plan", {}], ["plan", { machine: { id: "other", name: "Studio" } }], ["nonsense", {}], [undefined, {}]]) {
+    const v = await boot({ listed: exited(), tasks: { "1-a": task("running", 1, { task: "go", terminal: "t1", mode, ...extra }) } });
+    G.termFor = ({ name }) => root("t2", name);
+    await click(v, "tc-page-running");
+    await click(v, "tc-resume-1-a");
+    await click(v, "tc-resume-go-1-a");
+    assert.equal(v.error, null);
+    assert.equal(JSON.parse(readFileSync(`${G.home}/coord/tasks/1-a.json`)).mode, mode);
+    const sent = launches()[0].task;
+    assert.equal(sent.includes("Mode:"), mode === "ask" || mode === "plan");
+    if (MODES[mode]) assert.ok(sent.includes(MODES[mode].rule));
+  }
 });
 
 // Stands in for paste-image.sh: waits for `go`, then saves an "image". No clipboard is read.
@@ -1654,7 +1710,7 @@ test("project rows stack actions under the data in compact panels, and confirm b
   assert.equal(settings.a.flex_wrap, undefined);
 });
 
-test("removing the last project leaves New Task asking for one", async () => {
+test("removing the last project leaves the New page asking for one", async () => {
   const v = await boot({ names: ["alpha"] });
   await click(v, "tc-page-projects");
   await click(v, "tc-remove-alpha");
@@ -1962,7 +2018,7 @@ test("Choose Agent takes only a valid choice from the task file", async () => {
   assert.deepEqual(saved().roles.developer, { agent: "claude", model: "opus", effort: "" });
 });
 
-test("changing the page closes the agent form, so another project in New Task cannot break it", async () => {
+test("changing the page closes the agent form, so another project on the New page cannot break it", async () => {
   for (const [open, go] of [["tc-switch-2-a", "tc-continue-2-a"], ["tc-resume-2-a", "tc-resume-go-2-a"]]) {
     const v = await limitedBoot();
     writeFileSync(`${G.home}/coord/projects.yaml`, yaml(["alpha", "beta"]));

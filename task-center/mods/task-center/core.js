@@ -431,8 +431,28 @@ export function taskAgents(task, app) {
 // `flat`: a task from before tasks had folders keeps its files beside its record.
 export const checkpointFile = (file, flat = false) => file.replace(/\.json$/, flat ? ".md" : "/checkpoint.md");
 
+// What a new request can ask of the coordinator. `hint` is shown on the page,
+// `rule` is added to the first message.
+export const MODES = {
+  ask: {
+    label: "Ask",
+    hint: "answer only, change no files",
+    rule: 'Mode: Ask. This is a question: answer it. Change, commit, and push nothing in any project, and start no developers. Write only the task file, the checkpoint file, and files in the task\'s own folder. Write the full answer in the checkpoint file under "Answer", summarize it in "note", and set "state" to "done" (with "finished").',
+  },
+  plan: {
+    label: "Plan",
+    hint: "you approve a plan first",
+    rule: 'Mode: Plan. Change no project files until the user approves your plan. Write the full plan in the checkpoint file under "Plan", set "state" to "approval", let "note" summarize the plan and name that file (an approval covers only what "note" quotes), and end your turn. If the reply asks for changes, update the plan and ask again. After approval, carry out the plan as written; ask again before changing it materially. An approval given to a previous agent does not count: when you take over, ask again.',
+  },
+  task: { label: "Task", hint: "carry it out" },
+};
+
+// Agents write task files: anything that is not a mode means Task.
+export const modeOf = (mode) => (typeof mode === "string" && Object.hasOwn(MODES, mode) ? mode : "task");
+
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere, flat = false }) {
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere, flat = false, mode }) {
+  const { rule } = MODES[modeOf(mode)];
   const checkpoint = checkpointFile(file, flat);
   const base = file.replace(/\.json$/, "");
   const attached = taskImages(images, base.slice(base.lastIndexOf("/") + 1));
@@ -462,6 +482,7 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, except on a usage limit, start a new one from its checkpoint. Never switch a worker to another agent or command unless the user chose it.`,
     'When a worker reaches a usage limit, set "state" to "approval", "limited" to "developer", "tester", or "reviewer", and "note" to what happened. "options" may hold choices that do not switch agents, such as waiting. Do not offer only the fallback command, because Task Center shows agent and model selectors and sends you the exact command. Then end the old worker, start the replacement with exactly that command from its checkpoint in the same worktree, and use it for that role from then on. Remove "limited" when you no longer ask about that limit.',
     "",
+    ...(rule ? [rule, ""] : []),
     "Task:",
     task.trim(),
     ...(attached.length ? [
