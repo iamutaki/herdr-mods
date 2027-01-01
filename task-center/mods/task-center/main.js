@@ -63,6 +63,8 @@ const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LISTED = 3; // tasks per list on the dashboard
 const NODE = 38; // height of a graph node: lines meet it halfway
 const GAP = 6; // between graph nodes
+// Narrower, at 100% zoom, three graph columns cut "Worker waiting for you".
+const GRAPH_COLUMNS = 672;
 const KEPT_DAYS = "7"; // how long a pasted image without a draft is kept
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", failed: "No tasks have failed.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
@@ -467,12 +469,12 @@ export default class TaskCenter extends View {
   // Coordinator, agents, then each one's projects and workers: left to right,
   // or indented downwards where there is no room for three columns.
   graphSection(t, placed) {
-    const compact = this.compact();
+    const stacked = Boolean(this.width) && this.width / (settings().zoom || 1) < GRAPH_COLUMNS;
     const agents = graph(placed.filter((p) => p.page !== "done"), terminals(), (task) => this.elsewhere(task));
     const stub = () => div().w(8).flex_none().h(1).mt(NODE / 2).bg(t.input);
     const column = (child) => v_flex().flex_1().flex_basis(0).min_w(0).child(child);
     const tree = (node, children) => {
-      if (compact) return v_flex().flex_none().child(node).child(v_flex().pl(10).child(this.branch(t, children, true)));
+      if (stacked) return v_flex().flex_none().child(node).child(v_flex().pl(10).child(this.branch(t, children, true)));
       return h_flex().items_start().child(column(node)).child(children.length ? stub() : div().w(8).flex_none()).child(column(this.branch(t, children)));
     };
     const subtree = ({ tasks, lead, agent, projects, workers }) => {
@@ -495,7 +497,7 @@ export default class TaskCenter extends View {
     return v_flex().flex_none().gap(5)
       .child(h_flex().px(4).text_size(11.5).text_color(t.muted).child("Agents"))
       .child(!agents.length ? div().px(4).text_size(12).text_color(t.dim).child("No unfinished tasks.")
-        : compact ? tree(root, subtrees)
+        : stacked ? tree(root, subtrees)
         : h_flex().items_start().child(root.w(104).flex_none()).child(stub()).child(column(this.branch(t, subtrees))));
   }
 

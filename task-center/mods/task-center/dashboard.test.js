@@ -2433,3 +2433,14 @@ test("the Dashboard graph shows a waiting worker on its agent, at any depth", as
     assert.equal(v.page, "approval");
   }
 });
+
+test("the Dashboard graph has three columns from 672 px at 100% zoom, and is a tree below", async () => {
+  const v = await boot({ terminals: [working("t1")], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
+  for (const [width, zoom, columns] of [[720, 1, true], [672, 1, true], [671, 1, false], [640, 1, false], [840, 1.25, true], [839, 1.25, false]]) {
+    v.width = width;
+    G.zoom = zoom;
+    assert.equal(byId(v, "tc-graph-root").a.w === 104, columns, `${width} at ${zoom}`);
+    // Only the graph moves: the counts stay in one row down to 470 px.
+    assert.equal(byId(v, "tc-stat-done").kids[1].kids[0], "Completed", `${width}`);
+  }
+});

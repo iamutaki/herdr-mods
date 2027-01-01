@@ -13,7 +13,7 @@ export const hc = async (a) => {
   if (a[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: G.listed ?? G.terminals }), stderr: "" };
   return { code: 0, stdout: "", stderr: "" };
 };
-export const pickFiles = async () => G.files, pickFolder = async () => G.pick, settings = () => ({ zoom: 1 }), focused = () => G.focused ?? null;
+export const pickFiles = async () => G.files, pickFolder = async () => G.pick, settings = () => ({ zoom: G.zoom ?? 1 }), focused = () => G.focused ?? null;
 export const readTextFile = async (f) => (existsSync(f) ? readFileSync(f, "utf8") : null);
 export const writeTextFile = async (f, t) => { if (G.writeFails) throw new Error("disk full"); G.writes.push(f); writeFileSync(f, t); };
 export const run = (name, args) => { G.runs.push([name, args]); if (name === "tab.new" && G.termFor) G.terminals.push(G.termFor({ ...args, name: args.name.trim() })); };
