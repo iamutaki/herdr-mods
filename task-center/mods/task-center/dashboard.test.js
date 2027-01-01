@@ -2403,3 +2403,20 @@ test("the Dashboard graph is a short text without unfinished tasks", async () =>
   assert.deepEqual(graphIds(v), []);
   assert.match(body(v), /Agents\|No unfinished tasks\./);
 });
+
+test("the Dashboard graph follows task files: a shared terminal, a finished task, and none left", async () => {
+  const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1", name: "builder" })], tasks: { "2-a": task("running", 1, { terminal: "t1" }) } });
+  const write = async (id, record) => {
+    writeFileSync(`${G.home}/coord/tasks/${id}.json`, JSON.stringify(record));
+    G.changed();
+    await idle();
+  };
+  await write("1-b", task("approval", 2, { terminal: "t1", project: "beta" }));
+  assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "project-2-a-1", "worker-t2"]);
+  assert.equal(text(byId(v, "tc-graph-agent-2-a")), "2 tasks|Claude Code|·|Needs approval");
+  await write("1-b", task("done", 2, { terminal: "t1" }));
+  assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "worker-t2"]);
+  await write("2-a", task("done", 1, { terminal: "t1" }));
+  assert.deepEqual(graphIds(v), []);
+  assert.match(body(v), /Agents\|No unfinished tasks\./);
+});
