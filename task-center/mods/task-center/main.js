@@ -11,7 +11,7 @@
 import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
+import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, liveWorkers, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
 import { graph, layout as graphLayout } from "./graph.js";
 import { hasPath, listFiles, matchFiles, mentionAt, movedAt, replaceMention } from "./mention.js";
 import { repoName, sync } from "./sync.js";
@@ -179,6 +179,8 @@ export default class TaskCenter extends View {
     this.reply = InputState.new({ placeholder: "Reply to the agent" });
     this.reply.on("change", (_e, cx) => cx.notify());
     this.reply.on("submit", (_e, cx) => this.sendReply(cx));
+    this.stopping = null; // the task whose Stop waits for confirmation: { file, terminal, state }
+    this.killing = false; // a confirmed Stop is on its way
     this.syncRepo = InputState.new({ placeholder: "owner/repository" });
     this.syncRepo.on("change", (_e, cx) => cx.notify());
     this.syncRepo.on("submit", (_e, cx) => this.turnSyncOn(cx));
@@ -1027,7 +1029,7 @@ export default class TaskCenter extends View {
     this.workerDraft = null;
     this.stopEditing();
     // Its choice is in this.roles, which other pages replace.
-    this.resuming = null;
+    this.resuming = this.stopping = null;
     // Without projects these pages are empty: go where that can be fixed.
     const lost = !this.registry && ["dashboard", "new", "approval", "running", "failed", "done", "projects", "workers"].includes(page);
     if (lost) page = "settings";
@@ -1553,17 +1555,19 @@ export default class TaskCenter extends View {
     });
   }
 
-  // Never replace a working agent, a shared terminal or a person's own shell.
+  // Only a task's own live terminal is ever ended: not a worker's, a shared one
+  // or a person's own shell.
+  owns(task, terminal) {
+    return terminal?.state === "live" && !terminal.parent && Boolean(task.roles?.coordinator) && !this.together(task) && matchesTab(terminal, tabName(task));
+  }
+
+  // Never replace a working agent.
   resumeMode(task) {
     if (!this.registry || task.broken || task.state === "done" || this.starting === task.file) return;
     if (this.elsewhere(task)) return "remote";
     const old = this.terminal(task);
     if (old?.state === "finished") return "stopped";
-    if (old?.state === "live") {
-      if (old.parent || !task.roles?.coordinator || this.together(task)) return;
-      if (["idle", "done", "blocked", "error"].includes(old.status) && matchesTab(old, tabName(task))) return "replace";
-      return;
-    }
+    if (old?.state === "live") return ["idle", "done", "blocked", "error"].includes(old.status) && this.owns(task, old) ? "replace" : undefined;
     if (this.canRecover(task)) return "recover";
   }
 
@@ -1576,7 +1580,7 @@ export default class TaskCenter extends View {
   toggleResume(task, mode, cx) {
     if (this.starting || !this.tasks.includes(task) || !mode || mode !== this.resumeMode(task)) return;
     this.resuming = this.resuming?.task === task && !this.resuming.role ? null : { task, mode };
-    this.replyTo = null;
+    this.replyTo = this.stopping = null;
     this.open = null;
     this.roles.resume = { ...(task.roles?.coordinator ?? projectDefaults(this.registry, task.project).roles.coordinator) };
     cx.notify();
@@ -1595,7 +1599,7 @@ export default class TaskCenter extends View {
     const usable = known && typeof own.model === "string" && validModel(own.model) && typeof (own.account ?? "") === "string"
       && (own.effort === "" || Boolean(AGENTS[agent].efforts?.includes(own.effort)));
     this.resuming = this.resuming?.task === task && this.resuming.role ? null : { task, role };
-    this.replyTo = null;
+    this.replyTo = this.stopping = null;
     this.open = null;
     this.roles.resume = usable ? own : projectDefaults(this.registry, task.project).roles[role];
     cx.notify();
@@ -1751,7 +1755,7 @@ export default class TaskCenter extends View {
     // After the question changed, pressing Reply again takes the text over to the new one.
     const keep = id === task.id && stale;
     this.replyTo = id === task.id && !stale ? null : { id: task.id, asked: question(task), stale: false };
-    this.resuming = null;
+    this.resuming = this.stopping = null;
     if (!keep) this.reply.set_value("");
     if (this.replyTo) this.reply.focus();
     cx.notify();
@@ -1766,6 +1770,43 @@ export default class TaskCenter extends View {
       this.error = `Not sent: ${task ? `"${task.title}"` : "the task"} changed while you were typing. Your text is kept.`;
       cx.notify();
     } else if (text) this.answer(task, replied(task, text), "Answered, continuing", cx);
+  }
+
+  // Stop is offered also to a working agent, and to a shell an agent left behind.
+  canStop(task) {
+    return !this.starting && !task.broken && task.state !== "done" && !this.elsewhere(task) && this.owns(task, this.terminal(task));
+  }
+
+  // Whether `task`, as it is now, is still what the Stop confirmation was opened for.
+  stillStops(form, task) {
+    return Boolean(task) && task.terminal === form.terminal && task.state === form.state && this.canStop(task);
+  }
+
+  toggleStop(task, cx) {
+    if (this.killing || !this.canStop(task)) return;
+    this.stopping = this.stopping?.file === task.file ? null : { file: task.file, terminal: task.terminal, state: task.state };
+    this.replyTo = this.resuming = this.open = null;
+    cx.notify();
+  }
+
+  stop(form, cx) {
+    if (this.killing || form !== this.stopping) return;
+    this.killing = true;
+    this.stopping = null;
+    this.attempt(cx, async () => {
+      try {
+        await this.loadTasks();
+        // Nothing asynchronous between this check and the kill.
+        const task = this.tasks.find((t) => t.file === form.file);
+        if (!this.stillStops(form, task)) throw new Error("The task or its terminal changed, so nothing was stopped. Check it again.");
+        const r = await hc(["kill", form.terminal]);
+        if (r.code !== 0) throw new Error(`The agent could not be stopped: ${(r.stderr || r.stdout || "").trim()}`);
+        // Show Stopped now, not after the next history lookup.
+        this.history.set(form.terminal, { finished: true, present: true, until: Infinity });
+      } finally {
+        this.killing = false;
+      }
+    });
   }
 
   close() {
@@ -2349,7 +2390,10 @@ export default class TaskCenter extends View {
     const limited = canReply && Boolean(task.limited);
     const advice = mode ? " Resume… can continue with another agent or model, for example after a usage limit." : "";
     const canFinish = this.canFinish(placed);
-    const hasActions = canFinish || mode || canReply || unsaved;
+    const canStop = this.canStop(task);
+    if (this.stopping?.file === task.file && !this.stillStops(this.stopping, task)) this.stopping = null;
+    const stopping = this.stopping?.file === task.file ? this.stopping : null;
+    const hasActions = canFinish || canStop || mode || canReply || unsaved;
     const failed = page === "failed";
     const detail = task.note || (failed ? "No reason was given." : placed.canReply ? "The agent is waiting for you. Open it to see why." : label);
     return this.card(t, [
@@ -2380,6 +2424,7 @@ export default class TaskCenter extends View {
           .child(div().flex_1().min_w(0).child(option))))] : []),
       ...(hasActions ? [h_flex().px(8).py(7).gap(6).items_center().flex_wrap()
         .children(!canFinish ? [] : [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))])
+        .children(canStop ? [this.button(t, `tc-stop-${task.id}`, "Stop…", (_e, cx) => this.toggleStop(task, cx), { enabled: !this.killing })] : [])
         .child(div().flex_1())
         .children(mode ? [this.button(t, `tc-${recover ? "recover" : "resume"}-${task.id}`, recover ? "Recover…" : "Resume…", (_e, cx) => this.toggleResume(task, mode, cx), { primary: Boolean(stopped) || failed, enabled: !this.starting })] : [])
         .children(canReply ? [
@@ -2395,8 +2440,19 @@ export default class TaskCenter extends View {
       ...(replying ? [h_flex().px(8).py(7).gap(6).items_center()
         .child(Input.new(this.reply).flex_1().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
         .child(this.button(t, `tc-send-${task.id}`, "Send", (_e, cx) => this.sendReply(cx), { primary: true, enabled: Boolean(this.reply.value().trim()) && free && !this.replyTo.stale }))] : []),
+      ...(stopping ? [this.stopRow(t, task, stopping)] : []),
       ...(form?.task === task && (form.role ? limited : mode && form.mode === mode) ? [this.resumeForm(t, form)] : []),
     ]);
+  }
+
+  // In the card, before anything is stopped.
+  stopRow(t, task, form) {
+    const workers = liveWorkers(form.terminal, terminals()).length;
+    return v_flex().px(12).py(8).gap(6)
+      .child(div().text_size(12).line_height("17px").child(`Stop the agent of this task? It and its running workers${workers ? ` (${workers} now)` : ""} are stopped. Work after the last checkpoint can be lost, except what is saved in the worktree.`))
+      .child(h_flex().gap(6).justify_end().flex_wrap()
+        .child(this.button(t, `tc-stop-cancel-${task.id}`, "Cancel", (_e, cx) => { this.stopping = null; cx.notify(); }))
+        .child(this.button(t, `tc-stop-go-${task.id}`, "Stop", (_e, cx) => this.stop(form, cx), { primary: true })));
   }
 
   draftForm(t) {

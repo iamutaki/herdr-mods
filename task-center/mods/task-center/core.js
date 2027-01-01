@@ -542,18 +542,23 @@ export const continued = (task, role, choice, accounts) => {
 // What a task asks. An answer belongs to one question and to no later one.
 export const question = ({ state, note = "", options, limited }) => JSON.stringify([state, note, (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim()), ...(limitedRole(limited) ? [limited] : [])]);
 
-// A live terminal started below `address`, at any depth, that waits for a person.
+// The live terminals started below `address`, at any depth, nearest first.
 // `seen` grows while it is walked, and ends a cycle of parents.
-export function blockedWorker(address, terminals) {
+export function liveWorkers(address, terminals) {
   const seen = new Set([address]);
+  const found = [];
   for (const parent of seen) {
     for (const t of terminals) {
       if (t.parent !== parent || seen.has(t.address)) continue;
-      if (t.state === "live" && t.status === "blocked") return t;
       seen.add(t.address);
+      if (t.state === "live") found.push(t);
     }
   }
+  return found;
 }
+
+// A worker that waits for a person.
+export const blockedWorker = (address, terminals) => liveWorkers(address, terminals).find((t) => t.status === "blocked");
 
 // What a terminal's status is called.
 export const statusLabel = (status) => ({ working: "Working", idle: "Idle", done: "Idle", blocked: "Waiting for you", error: "Agent error" })[status] ?? "Unknown";

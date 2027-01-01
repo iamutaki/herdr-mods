@@ -4312,3 +4312,121 @@ test("Add File… uses no event's cx after the dialog, and shows what is refused
   await click(v, "tc-file-add");
   assert.equal(v.error, "dir is a folder. Only files can be attached.");
 });
+
+const owned = { coordinator: { agent: "claude" } };
+const mine = (state = "running", extra = {}) => task(state, 1, { terminal: "t1", roles: owned, ...extra });
+const openCard = async (one, { status = "idle", page = "running", terminal = {}, tasks = {} } = {}) => {
+  const live = { ...root("t1", `alpha: ${one.title}`, status), ...terminal };
+  const v = await boot({ tasks: { one, ...tasks }, terminals: [live] });
+  v.page = page;
+  return { v, live };
+};
+const pressTwice = async (node) => { node.a.on_click({}, cx); node.a.on_click({}, cx); await idle(); };
+
+test("Stop is offered for a task's own live terminal, whatever its status, and only asks first", async () => {
+  for (const [state, page] of [["running", "running"], ["approval", "approval"], ["failed", "failed"]]) {
+    for (const status of ["working", "idle", "done", "blocked", "error", null]) {
+      const { v } = await openCard(mine(state), { status, page: state === "failed" ? page : ["blocked", "error"].includes(status) ? "approval" : status === "working" ? "running" : page });
+      await click(v, "tc-stop-one");
+      assert.match(body(v), /It and its running workers are stopped\. Work after the last checkpoint can be lost, except what is saved in the worktree\./, `${state} ${status}`);
+      await click(v, "tc-stop-cancel-one");
+      assert.equal(byId(v, "tc-stop-go-one"), undefined);
+      assert.deepEqual([calls(), G.writes], [[], []]);
+    }
+  }
+});
+
+test("Stop is not offered for a terminal or task that is not this task's to end", async () => {
+  const cases = {
+    worker: [mine(), { terminal: { parent: "t0" } }],
+    "no coordinator": [mine("running", { roles: {} }), {}],
+    "another tab": [mine(), { terminal: { labels: { where: "s / my shell" } } }],
+    shared: [mine(), { tasks: { two: task("approval", 2, { terminal: "t1" }) } }],
+    finished: [mine(), { terminal: { state: "finished" } }],
+  };
+  for (const [name, [one, setup]] of Object.entries(cases)) {
+    const { v } = await openCard(one, setup);
+    assert.ok(body(v).includes(one.title), name);
+    assert.equal(byId(v, "tc-stop-one"), undefined, name);
+  }
+  const { v } = await openCard(mine("running", { machine: { id: "other", name: "Studio" } }));
+  G.shared["task-center.machine"] = { id: "here", name: "Laptop" };
+  assert.equal(byId(v, "tc-stop-one"), undefined);
+  const busy = await openCard(mine());
+  busy.v.starting = true;
+  assert.equal(byId(busy.v, "tc-stop-one"), undefined);
+  const done = await openCard(mine("done"), { page: "done" });
+  assert.equal(byId(done.v, "tc-stop-one"), undefined);
+});
+
+test("Stop kills once, leaves the file, and the card shows Stopped at once", async () => {
+  const { v } = await openCard(mine(), { status: "working" });
+  G.terminals.push({ address: "w1", parent: "t1", state: "live", status: "working" }, { address: "w2", parent: "w1", state: "live", status: "idle" }, { address: "w3", parent: "t1", state: "finished" });
+  const before = readFileSync(v.tasks[0].file, "utf8");
+  await click(v, "tc-stop-one");
+  assert.match(body(v), /running workers \(2 now\) are stopped/);
+  await pressTwice(byId(v, "tc-stop-go-one"));
+  assert.deepEqual([v.error, calls(), G.writes], [null, [["kill", "t1"]], []]);
+  assert.equal(readFileSync(v.tasks[0].file, "utf8"), before);
+  G.terminals.splice(0);
+  G.runs.length = 0;
+  assert.match(body(v), /Stopped/);
+  assert.ok(byId(v, "tc-resume-one"));
+  assert.ok(byId(v, "tc-done-one"));
+  assert.equal(byId(v, "tc-stop-one"), undefined);
+  assert.deepEqual(calls(), []);
+});
+
+test("Stop rechecks the task and its terminal, but not a status or note that merely changed", async () => {
+  const one = mine();
+  const rewrite = (change) => (v) => writeFileSync(v.tasks[0].file, JSON.stringify({ ...one, ...change }));
+  const refused = {
+    done: rewrite({ state: "done" }),
+    asks: rewrite({ state: "approval" }),
+    moved: rewrite({ terminal: "t2" }),
+    unreadable: (v) => writeFileSync(v.tasks[0].file, "{"),
+    shared: (v) => writeFileSync(`${v.tasksDir()}/two.json`, JSON.stringify(task("running", 2, { terminal: "t1" }))),
+    parent: (_v, live) => { live.parent = "t0"; },
+    renamed: (_v, live) => { live.labels = { where: "s / my shell" }; },
+    gone: () => G.terminals.splice(0),
+  };
+  const allowed = { working: (_v, live) => { live.status = "working"; }, note: rewrite({ note: "step 2" }) };
+  for (const [name, change] of Object.entries({ ...refused, ...allowed })) {
+    const { v, live } = await openCard(one);
+    await click(v, "tc-stop-one");
+    const go = byId(v, "tc-stop-go-one");
+    change(v, live);
+    go.a.on_click({}, cx);
+    await idle();
+    if (Object.hasOwn(allowed, name)) assert.deepEqual([v.error, calls()], [null, [["kill", "t1"]]], name);
+    else {
+      // A confirmation the view already closed does nothing.
+      if (v.error !== null) assert.match(v.error, /nothing was stopped/, name);
+      assert.deepEqual([calls().filter(([cmd]) => cmd === "kill"), G.writes, byId(v, "tc-stop-go-one")], [[], [], undefined], name);
+    }
+  }
+});
+
+test("Stop shows a failed kill and keeps the agent's card as it was", async () => {
+  const { v } = await openCard(mine());
+  await click(v, "tc-stop-one");
+  G.hcFails = true;
+  await click(v, "tc-stop-go-one");
+  assert.equal(v.error, "The agent could not be stopped: hc failed");
+  assert.ok(byId(v, "tc-stop-one").a.on_click);
+});
+
+test("Stop, Reply and Resume forms are not open together", async () => {
+  const { v } = await openCard(mine());
+  for (const [press, shown, hidden] of [["stop", "stop-go", "resume-go"], ["resume", "resume-go", "stop-go"], ["stop", "stop-go", "resume-go"]]) {
+    await click(v, `tc-${press}-one`);
+    assert.ok(byId(v, `tc-${shown}-one`), press);
+    assert.equal(byId(v, `tc-${hidden}-one`), undefined, press);
+  }
+  const asking = await openCard(mine("approval"), { page: "approval" });
+  for (const [press, shown, hidden] of [["reply", "send", "stop-go"], ["stop", "stop-go", "send"], ["reply", "send", "stop-go"]]) {
+    await click(asking.v, `tc-${press}-one`);
+    assert.ok(byId(asking.v, `tc-${shown}-one`), press);
+    assert.equal(byId(asking.v, `tc-${hidden}-one`), undefined, press);
+  }
+});
