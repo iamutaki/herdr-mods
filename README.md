@@ -43,7 +43,7 @@ To keep Task Center at the right of the main window, see [Dock it in the main wi
 
 ![Projects: public projects and a private one with a lock](task-center/screenshots/projects.png)
 
-**2. Start a task.** In **New**, describe the work, add any files or images it needs, choose the mode, the project, and the agents, and press **Start**. The coordinator opens in a new tab and starts the other agents.
+**2. Start a task.** In **New**, describe the work, add any files or images it needs, type `@` to mention a project file, choose the mode, the project, and the agents, and press **Start**. The coordinator opens in a new tab and starts the other agents.
 
 - **Task** (default): the agents carry out the work.
 - **Ask:** the coordinator answers your question and is told to change no files. Read the summary on the task, and the full answer under "Answer" in `tasks/<id>/checkpoint.md`.

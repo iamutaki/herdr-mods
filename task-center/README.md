@@ -50,6 +50,12 @@ Dots show the flow between the coordinator, agents, and workers: they travel bot
 
 In **New**, press **Add File…**, drop files on the text, or paste an image or copied files: up to 10 attachments, each at most 100 MB. Folders can't be attached. They are copied into the task's folder at **Start**, so they stay with the task, and the coordinator is told where they are. Images (PNG, JPEG, GIF, or WebP) are stored beside the checkpoint, and other files in `tasks/<id>/files/`, numbered, with characters other than letters, digits, `.`, `_`, and `-` replaced by `-`. Sync does not send them. Pasting on Linux needs `wl-paste` or `xclip`.
 
+## Mentioning a project file
+
+In **New**, type `@` at the start of the text or after a space to list the selected project's files, and type on to filter them. Up and Down move, Enter or a click picks, and Escape closes the list until the next `@`. Picking replaces the `@` and what you typed with the file's path inside the project, in quotes when it has spaces. Nothing is copied: the coordinator is told which project each picked path belongs to, and a worker reads the file in its own worktree. This also holds after **Resume…**, for the first 50 paths still in the text. If you change the project afterwards, the paths stay and a line under the text names their project.
+
+The list has the files Git tracks, submodules included. Ignored and untracked files are left out, because a worker's new worktree does not have them: add a new file to Git first, or attach it. Folders can't be mentioned. It needs Git 2.38 or later. In a very large repository, roughly 100,000 files or more, the list is cut off and some files are not offered.
+
 ## Modes
 
 On the **New** page, **Mode** says what you ask for:
