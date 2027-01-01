@@ -1849,8 +1849,7 @@ export default class TaskCenter extends View {
   // A changed note is no reason to refuse: a working agent updates it all the time.
   sendContext(cx) {
     const to = this.contextTo;
-    const draft = this.context.value();
-    const text = draft.trim();
+    const text = this.context.value().trim();
     if (!to || !text || this.answering) return;
     this.answering = true;
     this.attempt(cx, async () => {
@@ -1865,7 +1864,7 @@ export default class TaskCenter extends View {
         const r = await hc(["send", to.terminal, added(task, text)]);
         if (r.code) throw new Error(`The context was not sent: ${(r.stderr || r.stdout).trim()}`);
         // What was typed during the send, here or for another task, stays.
-        if (this.contextFor !== to.id || this.context.value() !== draft) return;
+        if (this.contextFor !== to.id || this.context.value().trim() !== text) return;
         this.context.set_value("");
         if (this.contextTo?.id === to.id) this.contextTo = null;
       } finally {

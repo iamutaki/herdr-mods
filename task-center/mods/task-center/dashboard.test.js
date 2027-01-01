@@ -4586,6 +4586,12 @@ test("Add Context keeps what is typed while a send is under way", async () => {
   assert.equal(byId(v, "tc-context-send-one"), undefined);
   await click(v, "tc-context-one");
   assert.equal(v.context.value(), "");
+  // Only whitespace added: nothing new to keep.
+  v.context.set_value("use the new API");
+  byId(v, "tc-context-send-one").a.on_click({}, cx);
+  v.context.set_value("use the new API ");
+  await idle();
+  assert.deepEqual([sends().length, v.context.value(), byId(v, "tc-context-send-one")], [3, "", undefined]);
 });
 
 test("Add Context says that a task moved, and takes the text over when pressed again", async () => {
