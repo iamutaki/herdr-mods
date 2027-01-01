@@ -4535,3 +4535,95 @@ test("Mark Done takes a stopped task off Running", async () => {
   assert.deepEqual([v.error, JSON.parse(readFileSync(`${v.tasksDir()}/one.json`, "utf8")).state], [null, "done"]);
   assert.equal(byId(v, "tc-done-one"), undefined);
 });
+
+test("Add Context keeps the text whatever closes the field, until it is sent or opened for another task", async () => {
+  const one = mine();
+  const two = task("running", 2, { terminal: "t2", roles: owned });
+  const { v } = await openCard(one, { tasks: { two } });
+  G.terminals.push(root("t2", "alpha: running task 2", "idle"));
+  const kept = async (how) => {
+    if (!byId(v, "tc-context-send-one")) await click(v, "tc-context-one");
+    assert.equal(v.context.value(), "use the new API", how);
+  };
+  const rewrite = async (change) => {
+    writeFileSync(`${v.tasksDir()}/one.json`, JSON.stringify({ ...one, ...change }));
+    G.changed();
+    await idle();
+  };
+  await addContext(v);
+  await click(v, "tc-context-one");
+  assert.equal(byId(v, "tc-context-send-one"), undefined);
+  await kept("closed and opened");
+  await click(v, "tc-stop-one");
+  await click(v, "tc-stop-cancel-one");
+  await kept("Stop");
+  await click(v, "tc-resume-one");
+  await kept("Resume");
+  for (const [change, press] of [[{ state: "approval" }, "reply"], [{ state: "approval", limited: "developer" }, "switch"]]) {
+    G.terminals[0].status = "idle";
+    await rewrite(change);
+    assert.equal(byId(v, "tc-context-send-one"), undefined);
+    v.page = "approval";
+    await click(v, `tc-${press}-one`);
+    await rewrite({});
+    v.page = "running";
+    await kept(press);
+  }
+  await click(v, "tc-context-two");
+  assert.equal(v.context.value(), "");
+});
+
+test("Add Context keeps what is typed while a send is under way", async () => {
+  const { v } = await openCard(mine());
+  await addContext(v);
+  byId(v, "tc-context-send-one").a.on_click({}, cx);
+  v.context.set_value("and the old one too");
+  await idle();
+  assert.equal(sends().length, 1);
+  assert.equal(v.context.value(), "and the old one too");
+  await click(v, "tc-context-send-one");
+  assert.match(sends()[1][2], /: and the old one too$/);
+  assert.equal(byId(v, "tc-context-send-one"), undefined);
+  await click(v, "tc-context-one");
+  assert.equal(v.context.value(), "");
+});
+
+test("Add Context says that a task moved, and takes the text over when pressed again", async () => {
+  const one = mine();
+  const { v } = await openCard(one, { status: "working" });
+  await addContext(v);
+  writeFileSync(v.tasks[0].file, JSON.stringify({ ...one, terminal: "t2" }));
+  G.terminals.push(root("t2", "alpha: running task 1"));
+  await click(v, "tc-context-send-one");
+  assert.equal(v.error, 'Not sent: "running task 1" moved to another terminal. Press Add Context… again to take your text over.');
+  await click(v, "tc-context-one");
+  await click(v, "tc-context-send-one");
+  assert.deepEqual([v.error, sends().map((c) => c[1])], [null, ["t2"]]);
+});
+
+test("Stop confirmation that stopped applying does not come back by itself", async () => {
+  const one = mine();
+  const { v, live } = await openCard(one);
+  const sweep = async () => { timers.find(([ms]) => ms === 3000)[1](cx); await idle(); };
+  const rewrite = async (change) => {
+    writeFileSync(`${v.tasksDir()}/one.json`, JSON.stringify({ ...one, ...change }));
+    G.changed();
+    await idle();
+  };
+  // The file changed, while its card was not drawn.
+  await click(v, "tc-stop-one");
+  await rewrite({ state: "approval" });
+  await rewrite({});
+  assert.equal(byId(v, "tc-stop-go-one"), undefined);
+  // Only the terminal changed: drawing hides it, the timer drops it.
+  await click(v, "tc-stop-one");
+  live.parent = "t0";
+  const form = v.stopping;
+  assert.equal(byId(v, "tc-stop-go-one"), undefined);
+  assert.equal(v.stopping, form);
+  await sweep();
+  delete live.parent;
+  assert.equal(byId(v, "tc-stop-go-one"), undefined);
+  await click(v, "tc-stop-one");
+  assert.ok(byId(v, "tc-stop-go-one"));
+});

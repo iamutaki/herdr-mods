@@ -182,6 +182,7 @@ export default class TaskCenter extends View {
     this.stopping = null; // the task whose Stop waits for confirmation: { file, terminal, state }
     this.killing = false; // a confirmed Stop is on its way
     this.contextTo = null; // the task getting extra context: { id, terminal }
+    this.contextFor = null; // the id of the task the typed context is for, also while its field is closed
     this.context = InputState.new({ placeholder: "Extra context for the running agent" });
     this.context.on("change", (_e, cx) => cx.notify());
     this.context.on("submit", (_e, cx) => this.sendContext(cx));
@@ -192,6 +193,8 @@ export default class TaskCenter extends View {
     this.attempt(cx, () => this.load(cx));
     // Exiting a terminal does not necessarily change the task file.
     cx.timer.every(3000, (cx) => {
+      // A terminal can change without a change to any task file.
+      if (this.dropStaleStop()) cx.notify();
       if (window()?.visible) this.refreshHistory(cx);
     });
     this.keepSynced(cx);
@@ -392,6 +395,7 @@ export default class TaskCenter extends View {
       if (JSON.stringify(current) === JSON.stringify(this.resuming.task)) this.resuming.task = current;
       else this.resuming = null;
     }
+    this.dropStaleStop();
   }
 
   // Arm the next watch before reading. Changes during the read will wake it
@@ -1786,9 +1790,22 @@ export default class TaskCenter extends View {
     return Boolean(task) && task.terminal === form.terminal && task.state === form.state && this.canStop(task);
   }
 
+  // The open Stop confirmation of this task, unless it no longer applies.
+  confirming(task) {
+    const form = this.stopping;
+    return task && form?.file === task.file && this.stillStops(form, task) ? form : null;
+  }
+
+  // So that it does not come back when the task qualifies again.
+  dropStaleStop() {
+    if (!this.stopping || this.confirming(this.tasks.find((t) => t.file === this.stopping.file))) return false;
+    this.stopping = null;
+    return true;
+  }
+
   toggleStop(task, cx) {
     if (this.killing || !this.canStop(task)) return;
-    this.stopping = this.stopping?.file === task.file ? null : { file: task.file, terminal: task.terminal, state: task.state };
+    this.stopping = this.confirming(task) ? null : { file: task.file, terminal: task.terminal, state: task.state };
     this.replyTo = this.resuming = this.contextTo = this.open = null;
     cx.notify();
   }
@@ -1819,12 +1836,12 @@ export default class TaskCenter extends View {
   }
 
   toggleContext(task, cx) {
-    const { id, terminal } = this.contextTo ?? {};
-    // Text kept after a refused send is taken over to the task's new terminal.
-    const moved = id === task.id && terminal !== task.terminal;
-    this.contextTo = id === task.id && !moved ? null : { id: task.id, terminal: task.terminal };
+    // Pressing again after the task moved aims the field at its new terminal.
+    const open = this.contextTo?.id === task.id && this.contextTo.terminal === task.terminal;
+    this.contextTo = open ? null : { id: task.id, terminal: task.terminal };
     this.replyTo = this.resuming = this.stopping = this.open = null;
-    if (!moved) this.context.set_value("");
+    if (this.contextFor !== task.id) this.context.set_value("");
+    this.contextFor = task.id;
     if (this.contextTo) this.context.focus();
     cx.notify();
   }
@@ -1832,19 +1849,25 @@ export default class TaskCenter extends View {
   // A changed note is no reason to refuse: a working agent updates it all the time.
   sendContext(cx) {
     const to = this.contextTo;
-    const text = this.context.value().trim();
+    const draft = this.context.value();
+    const text = draft.trim();
     if (!to || !text || this.answering) return;
     this.answering = true;
     this.attempt(cx, async () => {
       try {
         await this.loadTasks();
         const task = this.tasks.find((t) => t.id === to.id);
-        if (!task || task.terminal !== to.terminal || !this.takesContext(this.placement(task))) {
-          throw new Error(`Not sent: ${task ? `"${task.title}"` : "the task"} can no longer take context. Your text is kept.`);
+        const takes = Boolean(task) && this.takesContext(this.placement(task));
+        if (!takes || task.terminal !== to.terminal) {
+          const why = takes ? "moved to another terminal. Press Add Context… again to take your text over." : "can no longer take context. Your text is kept.";
+          throw new Error(`Not sent: ${task ? `"${task.title}"` : "the task"} ${why}`);
         }
         const r = await hc(["send", to.terminal, added(task, text)]);
         if (r.code) throw new Error(`The context was not sent: ${(r.stderr || r.stdout).trim()}`);
-        if (this.contextTo === to) this.contextTo = null;
+        // What was typed during the send, here or for another task, stays.
+        if (this.contextFor !== to.id || this.context.value() !== draft) return;
+        this.context.set_value("");
+        if (this.contextTo?.id === to.id) this.contextTo = null;
       } finally {
         this.answering = false;
       }
@@ -2433,8 +2456,7 @@ export default class TaskCenter extends View {
     const advice = mode ? " Resume… can continue with another agent or model, for example after a usage limit." : "";
     const canFinish = this.canFinish(placed);
     const canStop = this.canStop(task);
-    if (this.stopping?.file === task.file && !this.stillStops(this.stopping, task)) this.stopping = null;
-    const stopping = this.stopping?.file === task.file ? this.stopping : null;
+    const stopping = this.confirming(task);
     const canContext = this.takesContext(placed);
     // Typed text keeps the field open when the task stops taking context.
     const adding = !canReply && this.contextTo?.id === task.id && (canContext || Boolean(this.context.value().trim()));
