@@ -2315,3 +2315,30 @@ test("only the exact state failed counts, and another computer's task can't be m
   assert.deepEqual(ids(v, "tc-done-"), []);
   assert.ok(byId(v, "tc-resume-1-a"));
 });
+
+test("a task that fails while Resume is still starting offers no action until the launch ends", async () => {
+  const v = await boot({ terminals: exited(), tasks: { "1-a": failedTask({ roles }) } });
+  const sleep = cx.sleep;
+  let release;
+  const held = new Promise((done) => { release = done; });
+  cx.sleep = () => held;
+  try {
+    await click(v, "tc-page-failed");
+    await click(v, "tc-resume-1-a");
+    await click(v, "tc-resume-go-1-a");
+    write("1-a", { ...record("1-a"), state: "failed", note: "Failed at once" });
+    G.changed();
+    await idle();
+    await click(v, "tc-page-failed");
+    assert.match(body(v), /Failed at once/);
+    for (const id of ["resume", "recover", "done"]) assert.deepEqual(ids(v, `tc-${id}-`), [], id);
+  } finally {
+    G.terminals.push(root("t2", "alpha: failed task 1"));
+    cx.sleep = sleep;
+    release();
+    await idle();
+  }
+  assert.equal(v.starting, false);
+  assert.deepEqual([record("1-a").state, record("1-a").terminal], ["failed", "t2"]);
+  assert.ok(byId(v, "tc-done-1-a"));
+});
