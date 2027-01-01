@@ -2263,6 +2263,37 @@ test("Mark Done rejects a changed file, a working terminal and an unconfirmed ex
   }
 });
 
+test("a live idle running task can be marked done", async () => {
+  const hint = "The agent is not working. Check its terminal, then mark it done or resume.";
+  const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
+  for (const status of ["idle", "done"]) {
+    const v = await boot({ tasks: { one }, terminals: [root("t1", "alpha: running task 1", status)] });
+    v.page = "running";
+    assert.ok(byId(v, "tc-done-one"), status);
+    assert.ok(byId(v, "tc-resume-one"), status);
+    assert.ok(body(v).includes(hint), status);
+  }
+  const working = await boot({ tasks: { one }, terminals: [root("t1", "alpha: running task 1")] });
+  working.page = "running";
+  assert.equal(byId(working, "tc-done-one"), undefined);
+  assert.equal(body(working).includes(hint), false);
+  const stopped = await boot({ tasks: { one }, listed: exited() });
+  stopped.page = "running";
+  assert.ok(byId(stopped, "tc-done-one"));
+  assert.equal(body(stopped).includes(hint), false);
+  const unknown = await boot({ tasks: { one } });
+  unknown.page = "running";
+  assert.equal(byId(unknown, "tc-done-one"), undefined);
+  assert.equal(body(unknown).includes(hint), false);
+  const v = await boot({ tasks: { one }, terminals: [root("t1", "alpha: running task 1", "idle")] });
+  v.page = "running";
+  const before = Date.now();
+  await click(v, "tc-done-one");
+  const saved = JSON.parse(readFileSync(v.tasks[0].file));
+  assert.equal(saved.state, "done");
+  assert.ok(Date.parse(saved.finished) >= before);
+});
+
 test("Resume checks for shared use after checkpoint preparation without waiting for unrelated history", async () => {
   const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
   const v = await boot({ tasks: { one }, terminals: [root("t1", "alpha: running task 1", "idle")] });

@@ -581,7 +581,7 @@ export function placeTask(task, terminal, elsewhere, together = false, starting 
   if (task.state === "approval" && (together || terminal.status !== "working")) return { page, label: "Needs approval", canReply: true };
   if (worker) return { page: "approval", label: "Worker waiting for you", worker };
   if (terminal.status === "working") return { page: "running", label };
-  return { page, label };
+  return ["idle", "done"].includes(terminal.status) ? { page, label, idle: true } : { page, label };
 }
 
 // What a new task can have: images and other files together, and each one's size.

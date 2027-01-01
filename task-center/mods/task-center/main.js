@@ -1781,8 +1781,8 @@ export default class TaskCenter extends View {
     return { task, live, ...placeTask(task, terminal, this.elsewhere(task), this.together(task), this.starting === task.file, worker) };
   }
 
-  canFinish({ task, page, stopped }) {
-    return !this.starting && !task.broken && !this.elsewhere(task) && (page === "approval" || page === "failed" || Boolean(stopped));
+  canFinish({ task, page, stopped, idle }) {
+    return !this.starting && !task.broken && !this.elsewhere(task) && (page === "approval" || page === "failed" || Boolean(stopped) || Boolean(idle));
   }
 
   markDone(task, cx) {
@@ -2311,7 +2311,7 @@ export default class TaskCenter extends View {
 
   // A task with everything it says, and what can be done about it.
   taskCard(t, placed) {
-    const { task, page, label, live, stopped, worker } = placed;
+    const { task, page, label, live, stopped, worker, idle } = placed;
     // An answer that was sent is only to be saved, not given again.
     const unsaved = this.unsaved(task);
     const canReply = placed.canReply && !unsaved;
@@ -2349,7 +2349,8 @@ export default class TaskCenter extends View {
         .when(waiting && (elsewhere || stopped), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
         .when(Boolean(unsaved), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child("Your answer was sent, but the task file could not be saved. Saving again does not send it.")))
         .when(waiting && live && !placed.canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)
-          .child(`${label === "Agent error" ? "The agent reported an error. Open it." : `${worker ? "A worker" : "The agent"} shows a prompt. Answer it in its terminal.`}${advice}`))),
+          .child(`${label === "Agent error" ? "The agent reported an error. Open it." : `${worker ? "A worker" : "The agent"} shows a prompt. Answer it in its terminal.`}${advice}`)))
+        .when(page === "running" && Boolean(idle), (el) => el.child(div().text_size(11.5).text_color(t.dim).child("The agent is not working. Check its terminal, then mark it done or resume."))),
       ...(choosing ? [v_flex().p(5).gap(1).children(task.options.map((option, i) =>
         h_flex().id(`tc-option-${task.id}-${i}`).px(7).py(6).gap(8).items_center().rounded(6).text_size(12.5).cursor_pointer()
           .hover((s) => s.bg(t.hover)).when(choice === option, (el) => el.bg(t.selected))

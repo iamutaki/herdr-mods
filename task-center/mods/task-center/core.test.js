@@ -210,6 +210,25 @@ test("places tasks by file state and live terminal", () => {
   assert.ok(placeTask({ state: "running" }, { state: "finished" }).stopped);
 });
 
+test("a live idle or done terminal marks a running task idle", () => {
+  const at = (state, status) => placeTask({ state }, status && { state: "live", status });
+  assert.deepEqual(at("running", "idle"), { page: "running", label: "Idle", idle: true });
+  assert.deepEqual(at("running", "done"), { page: "running", label: "Idle", idle: true });
+  assert.deepEqual(at("running", "working"), { page: "running", label: "Working" });
+  assert.deepEqual(at("approval", "idle"), { page: "approval", label: "Needs approval", canReply: true });
+  assert.deepEqual(at("approval", "done"), { page: "approval", label: "Needs approval", canReply: true });
+  // The new key stays off every other branch, including a live terminal with no status.
+  assert.deepEqual(at("running"), { page: "running", label: "Unknown" });
+  assert.deepEqual(placeTask({ state: "running" }, { state: "live" }), { page: "running", label: "Unknown" });
+  assert.deepEqual(at("running", "blocked"), { page: "approval", label: "Waiting for you" });
+  assert.deepEqual(at("running", "error"), { page: "approval", label: "Agent error" });
+  assert.deepEqual(placeTask({ state: "running" }, { state: "finished" }), { page: "running", label: "Stopped", stopped: true });
+  assert.deepEqual(placeTask({ state: "running" }, undefined, null, false, true), { page: "running", label: "Starting" });
+  assert.deepEqual(placeTask({ state: "running" }, { state: "live", status: "idle" }, "Studio"), { page: "running", label: "On Studio" });
+  assert.deepEqual(at("done", "idle"), { page: "done", label: "Completed" });
+  assert.deepEqual(at("failed", "idle"), { page: "failed", label: "Failed" });
+});
+
 test("a failed task stays failed whatever its terminal does", () => {
   const terminals = [undefined, { state: "finished" }, { state: "other" }, ...["working", "idle", "done", "blocked", "error"].map((status) => ({ state: "live", status }))];
   for (const terminal of terminals) {
