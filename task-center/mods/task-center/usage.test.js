@@ -70,6 +70,37 @@ test("the script keeps only the limits", (t) => {
   assert.equal(readdirSync(dir).length, 2);
 });
 
+test("a named account's status line names it, and both forms are ours", () => {
+  const script = "/x/task-center/claude-usage.sh";
+  const on = setUsage(null, true, script, "work");
+  assert.equal(usageState(on), "on");
+  assert.equal(JSON.parse(on).statusLine.command, `sh '${script}' claude-work`);
+  assert.equal(setUsage(on, false, script, "work"), "{}\n");
+  // The default form and a named form are ours; anything more is not.
+  assert.equal(usageState(`{"statusLine":{"type":"command","command":"sh '${script}'"}}`), "on");
+  assert.equal(usageState(`{"statusLine":{"type":"command","command":"sh '${script}' claude-a.b_c-1"}}`), "on");
+  for (const command of [`sh '${script}' claude-work extra`, `sh '${script}' claude-`, `sh '${script}' claude--x`, `sh '${script}' claude-__proto__`, `sh '${script}' claude-my work`]) {
+    assert.equal(usageState(`{"statusLine":{"type":"command","command":"${command}"}}`), "other", command);
+  }
+  assert.throws(() => setUsage(null, true, script, "my work"), /Claude Code account is not valid/);
+});
+
+test("the script keeps a named account's reports in their own folder", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const session = JSON.stringify({ session_id: "ab-1", rate_limits: { five_hour: { used_percentage: 42.5, resets_at: 5 }, seven_day: { used_percentage: 7, resets_at: 6 } } });
+  const run = (arg) => spawnSync("sh", [fileURLToPath(new URL("claude-usage.sh", import.meta.url)), ...(arg ? [arg] : [])], { input: session, encoding: "utf8", env: { ...process.env, TASK_CENTER_USAGE: dir } });
+  run("claude-work");
+  assert.equal(readdirSync(join(dir, "claude-work")).length, 2); // the report and its history
+  assert.ok(readFileSync(join(dir, "claude-work", "claude-ab-1.json"), "utf8").includes("42.5"));
+  // No argument keeps today's layout; a wrong argument writes nothing.
+  run();
+  assert.ok(readFileSync(join(dir, "claude-ab-1.json"), "utf8").includes("42.5"));
+  const before = readdirSync(dir).sort();
+  for (const bad of ["work", "claude-my work", "claude-", "claude-../x", "claude-a/b"]) run(bad);
+  assert.deepEqual(readdirSync(dir).sort(), before);
+});
+
 const codex = (at, plan, five, week, ends = 900000) => ({ at, rate_limits: { limit_id: "codex", primary: { used_percent: five, window_minutes: 300, resets_at: 20000 }, secondary: { used_percent: week, window_minutes: 10080, resets_at: ends }, plan_type: plan } });
 
 test("keeps Codex accounts apart and takes the last report of each", () => {

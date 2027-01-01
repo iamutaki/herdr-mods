@@ -2,8 +2,10 @@
 // codex-usage.sh), and the recent use of agents that report no limits.
 
 const WINDOWS = [["five_hour", "5-hour"], ["seven_day", "Weekly"]];
-// Exactly what setUsage writes. A command that does more is the person's own.
-const OURS = /^sh '(?:[^']|'\\'')*\/task-center\/claude-usage\.sh'$/;
+// Exactly what setUsage writes, for the default and for a named account
+// (`claude-<name>`, the same name rule as core.js's ACCOUNT_NAME). A command
+// that does more is the person's own.
+const OURS = /^sh '(?:[^']|'\\'')*\/task-center\/claude-usage\.sh'(?: claude-(?!-)(?!__proto__$)[\w.-]+)?$/;
 
 const parseReports = (text) => text.split("\n").flatMap((line) => {
   try {
@@ -104,11 +106,14 @@ export function usageState(text) {
   return !line ? "off" : OURS.test(line.command) ? "on" : "other";
 }
 
-// Claude Code's settings with the status line added or removed.
-export function setUsage(text, on, script) {
+// Claude Code's settings with the status line added or removed. For a named
+// account the line names it, so that account's reports stay apart; the name
+// comes from this mod's own accounts list.
+export function setUsage(text, on, script, account = "") {
+  if (account && !/^(?!-)(?!__proto__$)[\w.-]+$/.test(account)) throw new Error("Claude Code account is not valid");
   const settings = settingsOf(text);
   if (usageState(text) === "other") throw new Error("Claude Code already has another status line");
-  if (on) settings.statusLine = { type: "command", command: `sh '${script.replaceAll("'", "'\\''")}'` };
+  if (on) settings.statusLine = { type: "command", command: `sh '${script.replaceAll("'", "'\\''")}'${account ? ` claude-${account}` : ""}` };
   else delete settings.statusLine;
   return `${JSON.stringify(settings, null, 2)}\n`;
 }

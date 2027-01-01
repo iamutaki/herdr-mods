@@ -7,60 +7,91 @@ const HERMES_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "ma
 // Any other model can be typed. No `efforts`: the agent has no such option
 // (Cursor puts the effort in the model name). `prompt`: the flag for a first
 // message; without it the message is the last argument. `icon`: one of Herdr's
-// own; `tint` when it is a one-color glyph.
+// own; `tint` when it is a one-color glyph. `env`: the variable that gives the
+// agent another account's folder, so a named account can be chosen for it;
+// agents without one have no accounts.
 export const AGENTS = {
-  claude: { label: "Claude Code", icon: "claude", bin: "claude", args: [], models: ["fable", "opus", "sonnet", "haiku"], efforts: CLAUDE_EFFORTS, effortFlag: "--effort" },
-  codex: { label: "Codex", icon: "codex", bin: "codex", args: ["--no-daemon"] },
-  cursor: { label: "Cursor", icon: "cursor", tint: true, bin: "cursor-agent", args: [], list: ["--list-models"] },
+  claude: { label: "Claude Code", icon: "claude", bin: "claude", args: [], env: "CLAUDE_CONFIG_DIR", models: ["fable", "opus", "sonnet", "haiku"], efforts: CLAUDE_EFFORTS, effortFlag: "--effort" },
+  codex: { label: "Codex", icon: "codex", bin: "codex", args: ["--no-daemon"], env: "CODEX_HOME" },
+  cursor: { label: "Cursor", icon: "cursor", tint: true, bin: "cursor-agent", args: [], env: "GROK_HOME", list: ["--list-models"] },
   gemini: { label: "Gemini", icon: "gemini", tint: true, bin: "gemini", args: [] },
   hermes: { label: "Hermes", icon: "hermes", tint: true, bin: "hermes", args: ["chat"], prompt: "-q", efforts: HERMES_EFFORTS, effortFlag: "--reasoning" },
   // Only `opencode mini` accepts --model interactively.
   opencode: { label: "OpenCode", icon: "opencode", tint: true, bin: "opencode", args: ["mini"], prompt: "--prompt", list: ["models"] },
 };
 
-// What a role's choice is made of. `account`: a Codex account by name; none is Default.
+// What a role's choice is made of. `account`: a named account by name (an
+// agent that has `env`); none is Default.
 export const CHOICE_KEYS = ["agent", "model", "effort", "account"];
 export const sameChoice = (a, b) => CHOICE_KEYS.every((k) => (a?.[k] ?? "") === (b?.[k] ?? ""));
 
 const ACCOUNT_NAME = /^(?!-)(?!__proto__$)[\w.-]+$/;
 
-// The `codex_accounts` of projects.local.yaml: name -> CODEX_HOME folder.
-export function codexAccounts(text, home) {
+// The yaml key of each agent that can run on a named account.
+const ACCOUNT_KEYS = { codex: "codex_accounts", claude: "claude_accounts", cursor: "cursor_accounts" };
+
+// The lines under one top-level key: where a name the parser can't keep is looked for.
+const keyBlock = (text, key) => {
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^[\w.-]+:/.test(l) && l.startsWith(`${key}:`));
+  const block = [];
+  for (let i = at + 1; i < lines.length && !/^[\w.-]+:/.test(lines[i]); i++) block.push(lines[i]);
+  return block.join("\n");
+};
+
+// Reads the `*_accounts` of projects.local.yaml: agent -> name -> folder, of
+// the agents in `agents` (so that a broken entry of another key stands alone).
+const readAccounts = (text, home, agents) => {
   let listed;
   try {
-    listed = parseYamlMaps(text).codex_accounts ?? {};
+    listed = parseYamlMaps(text);
   } catch (e) {
     throw new Error(e.message.replace("projects.yaml", "projects.local.yaml"));
   }
   const invalid = (what) => new Error(`projects.local.yaml: ${what}`);
-  if (typeof listed !== "object") throw invalid("codex_accounts must list a name and a folder on each line");
-  // The parser can't keep this name, so it is looked for in the text.
-  if (/^ +__proto__:/m.test(text)) throw invalid('"__proto__" can\'t be the name of a Codex account');
-  return Object.fromEntries(Object.entries(listed).map(([name, folder]) => {
-    if (name.toLowerCase() === "default") throw invalid(`codex_accounts.${name}: this name looks like the Default choice; use another one`);
-    if (!ACCOUNT_NAME.test(name)) throw invalid(`codex_accounts.${name}: a name has letters, digits, ".", "_" and "-", and does not start with "-"`);
-    if (typeof folder !== "string" || !/^(~\/|\/)/.test(folder) || /[\x00-\x1f\x7f-\x9f]/.test(folder)) throw invalid(`codex_accounts.${name}: the folder must be an absolute path or start with "~/"`);
-    return [name, folder.startsWith("~/") ? `${home}${folder.slice(1)}` : folder];
-  }));
-}
+  const read = (agent) => {
+    const key = ACCOUNT_KEYS[agent];
+    const map = listed[key] ?? {};
+    const label = AGENTS[agent].label;
+    if (typeof map !== "object") throw invalid(`${key} must list a name and a folder on each line`);
+    if (/^ +__proto__:/m.test(keyBlock(text, key))) throw invalid(`"__proto__" can't be the name of a ${label} account`);
+    return Object.fromEntries(Object.entries(map).map(([name, folder]) => {
+      if (name.toLowerCase() === "default") throw invalid(`${key}.${name}: this name looks like the Default choice; use another one`);
+      if (!ACCOUNT_NAME.test(name)) throw invalid(`${key}.${name}: a name has letters, digits, ".", "_" and "-", and does not start with "-"`);
+      if (typeof folder !== "string" || !/^(~\/|\/)/.test(folder) || /[\x00-\x1f\x7f-\x9f]/.test(folder)) throw invalid(`${key}.${name}: the folder must be an absolute path or start with "~/"`);
+      return [name, folder.startsWith("~/") ? `${home}${folder.slice(1)}` : folder];
+    }));
+  };
+  return Object.fromEntries(agents.map((agent) => [agent, read(agent)]));
+};
 
-// The CODEX_HOME of a choice, or "" for Default. Task files name accounts, but
-// folders come only from `accounts`, this computer's own list. Every command
-// goes through here, and so does the check before a start: an agent that is not
-// one of AGENTS by its name, such as a list in a task file, is refused.
+// The named accounts of this computer, of every agent that has `env`.
+export const accountsOf = (text, home) => readAccounts(text, home, Object.keys(ACCOUNT_KEYS));
+
+// The Codex accounts alone: the Codex usage reading must not fail on another key.
+export const codexAccounts = (text, home) => readAccounts(text, home, ["codex"]).codex;
+
+// The folder of a choice's account, or "" for Default. Task files name
+// accounts, but folders come only from `accounts`, this computer's own list.
+// Every command goes through here, and so does the check before a start: an
+// agent that is not one of AGENTS by its name, such as a list in a task file,
+// is refused, and an agent without `env`, or a task file naming an account on
+// one, has no accounts.
 export function accountFolder(choice, accounts = {}) {
   const { agent, account } = choice ?? {};
   if (typeof agent !== "string" || !Object.hasOwn(AGENTS, agent)) throw new Error(`Unknown agent: ${typeof agent === "string" ? agent : JSON.stringify(agent)}`);
-  if (agent !== "codex" || (account ?? "") === "") return "";
-  if (typeof account !== "string" || !Object.hasOwn(accounts, account)) throw new Error(`Codex account ${typeof account === "string" ? `"${account}"` : JSON.stringify(account)} is not set up on this computer. Add it under codex_accounts in projects.local.yaml.`);
-  return accounts[account];
+  const { env, label } = AGENTS[agent];
+  if (!env || (account ?? "") === "") return "";
+  const map = accounts?.[agent] ?? {};
+  if (typeof account !== "string" || !Object.hasOwn(map, account)) throw new Error(`${label} account ${typeof account === "string" ? `"${account}"` : JSON.stringify(account)} is not set up on this computer. Add it under ${ACCOUNT_KEYS[agent]} in projects.local.yaml.`);
+  return map[account];
 }
 
 export function argv(choice, accounts) {
   const folder = accountFolder(choice, accounts);
   const { agent, model, effort } = choice;
   const a = AGENTS[agent];
-  return [...(folder ? ["env", `CODEX_HOME=${folder}`] : []), a.bin, ...a.args, ...(model ? ["--model", model] : []), ...(effort && a.efforts ? [a.effortFlag, effort] : [])];
+  return [...(folder ? ["env", `${a.env}=${folder}`] : []), a.bin, ...a.args, ...(model ? ["--model", model] : []), ...(effort && a.efforts ? [a.effortFlag, effort] : [])];
 }
 
 const quote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
@@ -268,7 +299,8 @@ export function projectDefaults(registry, name, { skipUnreadable = false } = {})
       if (skipUnreadable) return;
       throw new Error(`projects.yaml: ${where}.agent is not valid`);
     }
-    const account = d.agent === "codex" ? d.account ?? "" : "";
+    // A default of an agent without `env` can't name an account.
+    const account = AGENTS[d.agent].env ? d.account ?? "" : "";
     if (typeof account !== "string") {
       if (skipUnreadable) return;
       throw new Error(`projects.yaml: ${where}.account is not valid`);
@@ -311,7 +343,7 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
     // A disabled effort field may still contain a value from an older configuration.
     const keep = !efforts && previous?.agent === agent && previous.effort === effort;
     if (effort !== "" && !efforts?.includes(effort) && !keep) throw new Error(`${where}.effort is not valid`);
-    if (account !== "" && (agent !== "codex" || typeof account !== "string" || !ACCOUNT_NAME.test(account))) throw new Error(`${where}.account is not valid`);
+    if (account !== "" && (!AGENTS[agent].env || typeof account !== "string" || !ACCOUNT_NAME.test(account))) throw new Error(`${where}.account is not valid`);
     return { agent, model, effort, account };
   };
   // Keep the original indices until all edits are done, including removals.
@@ -614,7 +646,7 @@ export function taskAgents(task, app) {
   for (const role of ROLE_KEYS) {
     const { agent, model, account } = roles?.[role] ?? {};
     if (!Object.hasOwn(AGENTS, agent ?? "")) continue;
-    const detail = [model, agent === "codex" && typeof account === "string" && account ? `account ${account}` : ""].filter(Boolean).join(", ");
+    const detail = [model, AGENTS[agent].env && typeof account === "string" && account ? `account ${account}` : ""].filter(Boolean).join(", ");
     const text = `${role[0].toUpperCase()}${role.slice(1)}${detail ? ` (${detail})` : ""}`;
     const same = found.find((f) => f.agent === agent);
     if (same) same.roles.push(text);
