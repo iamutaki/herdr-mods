@@ -17,7 +17,7 @@ const usage = (a, b, at = Math.floor(Date.now() / 1000)) => ({ at, rate_limits: 
 test("sidebar order and first page", async () => {
   const v = await boot();
   assert.equal(v.page, "dashboard");
-  assert.deepEqual(ids(v, "tc-page-").map((i) => i.slice(8)), ["dashboard", "usage", "new", "approval", "running", "failed", "done", "projects", "settings"]);
+  assert.deepEqual(ids(v, "tc-page-").map((i) => i.slice(8)), ["dashboard", "usage", "new", "approval", "running", "failed", "done", "projects", "workers", "settings"]);
   assert.equal(v.task.focused, 0);
 });
 test("no folder opens Settings", async () => {
@@ -260,7 +260,7 @@ test("narrow panels: two stats per row, titles above projects, short labels", as
 test("without projects, the pages that need them lead to Settings and keep the error", async () => {
   const v = await boot();
   Object.assign(v, { registry: null, error: "projects.yaml can't be read" });
-  for (const page of ["dashboard", "new", "failed", "projects"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "settings"); assert.equal(v.error, "projects.yaml can't be read"); }
+  for (const page of ["dashboard", "new", "failed", "projects", "workers"]) { await click(v, `tc-page-${page}`); assert.equal(v.page, "settings"); assert.equal(v.error, "projects.yaml can't be read"); }
 });
 test("approving one task keeps the others of the same terminal waiting", async () => {
   const v = await boot({ terminals: [{ address: "t1", state: "live", status: "idle", labels: {} }], tasks: { "2-a": task("approval", 1, { terminal: "t1" }), "1-b": task("approval", 2, { terminal: "t1" }) } });
@@ -911,6 +911,227 @@ test("the shared control in Agents… is cancelled and saved", async () => {
   const saved = readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
   assert.equal((saved.match(/agent: "hermes"/g) ?? []).length, 4);
   eachRole(v, (r) => assert.equal(r.agent, "hermes")); // alpha is the chosen project
+});
+
+test("Workers keeps the New draft separate and cancels primary and fallback edits", async () => {
+  const v = await withCodex();
+  await click(v, "tc-page-new");
+  await pickCodex(v, "developer", "draft-model");
+  await click(v, "tc-page-workers");
+  assert.equal(byId(v, "tc-workers-save").a.on_click, undefined);
+  for (const role of ["coordinator", "developer", "tester", "reviewer"]) {
+    assert.equal(text(byId(v, `tc-${role}.agent`)), "Claude Code");
+    assert.equal(text(byId(v, `tc-fallback-${role}.agent`)), "None");
+    assert.equal(byId(v, `tc-fallback-${role}.model`).a.on_click, undefined);
+    assert.equal(byId(v, `tc-fallback-${role}.effort`).a.on_click, undefined);
+  }
+  for (const key of ["all", "developer", "fallback-developer"]) {
+    v.width = 720;
+    const field = (part) => byId(v, `tc-${key}.${part}`).a;
+    assert.deepEqual([field("agent").w, field("model").w, field("effort").w], [130, 136, 82]);
+    v.width = 480;
+    assert.equal(field("agent").w, 130);
+    assert.equal(field("model").flex_1, true);
+    assert.equal(field("effort").w, 90);
+    v.width = 340;
+    const stack = walk(v.render()).find((el) => el.kind === "v" && el.kids[0]?.a?.id === `tc-${key}.agent`);
+    assert.deepEqual(stack.kids.map((el) => el.a.id), ["agent", "model", "effort"].map((part) => `tc-${key}.${part}`));
+    assert.ok(stack.kids.every((el) => el.a.w_full));
+  }
+  assert.match(body(v), /agent, model, and effort.*All roles/);
+  await pickCodex(v, "fallback-developer", "backup");
+  await click(v, "tc-all.model");
+  await click(v, "tc-all.model-opus");
+  assert.equal(text(byId(v, "tc-fallback-developer.model")), "backup");
+  assert.ok(byId(v, "tc-workers-save").a.on_click);
+  await click(v, "tc-workers-cancel");
+  assert.equal(text(byId(v, "tc-fallback-developer.agent")), "None");
+  assert.equal(text(byId(v, "tc-developer.model")), "Default");
+  await pickCodex(v, "all");
+  await click(v, "tc-page-new");
+  assert.equal(text(byId(v, "tc-developer.model")), "draft-model");
+  assert.equal(text(byId(v, "tc-coordinator.agent")), "Claude Code");
+  assert.deepEqual(G.writes, []);
+});
+
+test("Workers and New initialize when a project is named null", async () => {
+  const v = await boot({ names: ["null"] });
+  assert.equal(v.project, "null");
+  await click(v, "tc-page-new");
+  assert.equal(text(byId(v, "tc-coordinator.agent")), "Claude Code");
+  await click(v, "tc-page-workers");
+  await click(v, "tc-reviewer.model");
+  await click(v, "tc-reviewer.model-sonnet");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  assert.equal(v.roles.reviewer.model, "sonnet");
+});
+
+test("Workers blocks a newly incompatible inherited project effort but permits unrelated edits", async () => {
+  const v = await boot();
+  const file = `${G.home}/coord/projects.yaml`;
+  const source = yaml(["alpha", "beta"]).replace("developer:\n    agent: claude", "developer:\n    agent: hermes")
+    + "    defaults:\n      developer:\n        effort: ultra\n      tester:\n        agent: codex\n        effort: high\n";
+  writeFileSync(file, source);
+  await withBins(v, ["hermes"]);
+  await click(v, "tc-page-workers");
+  await click(v, "tc-developer.agent");
+  await click(v, "tc-developer.agent-claude");
+  await click(v, "tc-workers-save");
+  assert.match(body(v), /Developer.*beta.*effort.*Claude Code.*clear/);
+  assert.deepEqual(G.writes, []);
+  assert.equal(readFileSync(file, "utf8"), source);
+  await click(v, "tc-developer.agent");
+  await click(v, "tc-developer.agent-hermes");
+  await click(v, "tc-reviewer.model");
+  await click(v, "tc-reviewer.model-sonnet");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  assert.deepEqual(G.writes, [file]);
+});
+
+test("Workers blocks a masked shared effort even when another role needs a local fallback agent", async () => {
+  const v = await boot();
+  const file = `${G.home}/coord/projects.yaml`;
+  const source = yaml(["alpha", "beta"]).replace("developer:\n    agent: claude", "developer:\n    agent: hermes")
+    + "    defaults:\n      developer:\n        effort: ultra\n      tester:\n        fallback:\n          effort: low\n";
+  writeFileSync(file, source);
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, "projects:\n  beta:\n    defaults:\n      developer:\n        effort: low\n"
+    + "      tester:\n        fallback:\n          agent: hermes\n");
+  await withBins(v, ["hermes"]);
+  await click(v, "tc-page-workers");
+  await click(v, "tc-developer.agent");
+  await click(v, "tc-developer.agent-claude");
+  await click(v, "tc-workers-save");
+  assert.match(body(v), /Developer.*beta.*effort.*Claude Code/);
+  assert.deepEqual(G.writes, []);
+  assert.equal(readFileSync(file, "utf8"), source);
+});
+
+test("Workers permits unrelated edits when a shared project needs a local fallback agent", async () => {
+  const v = await boot();
+  const file = `${G.home}/coord/projects.yaml`;
+  writeFileSync(file, yaml(["alpha"]) + "    defaults:\n      developer:\n        fallback:\n          effort: low\n");
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, "projects:\n  alpha:\n    defaults:\n      developer:\n        fallback:\n          agent: hermes\n");
+  await withBins(v, ["hermes"]);
+  await click(v, "tc-page-workers");
+  await click(v, "tc-reviewer.model");
+  await click(v, "tc-reviewer.model-sonnet");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  assert.deepEqual(G.writes, [file]);
+  const saved = parseYamlMaps(readFileSync(file, "utf8"));
+  assert.equal(saved.defaults.reviewer.model, "sonnet");
+  assert.deepEqual(saved.projects.alpha.defaults.developer.fallback, { effort: "low" });
+});
+
+test("Workers checks local effort overrides for both the primary and fallback agent", async () => {
+  for (const fallback of [false, true]) {
+    const v = await boot();
+    const source = fallback ? "agent: claude\n    fallback:\n      agent: hermes" : "agent: hermes";
+    writeFileSync(`${G.home}/coord/projects.yaml`, yaml(["alpha"]).replace("agent: claude", source));
+    const override = fallback ? "fallback:\n      effort: ultra" : "effort: ultra";
+    writeFileSync(`${G.home}/coord/projects.local.yaml`, `defaults:\n  coordinator:\n    ${override}\n`);
+    await withBins(v, ["hermes"]);
+    await click(v, "tc-page-workers");
+    const key = fallback ? "fallback-coordinator" : "coordinator";
+    await click(v, `tc-${key}.agent`);
+    await click(v, `tc-${key}.agent-claude`);
+    await click(v, "tc-workers-save");
+    assert.match(v.error, fallback ? /Coordinator fallback in local defaults/ : /Coordinator in local defaults/);
+    assert.deepEqual(G.writes, []);
+  }
+});
+
+test("Workers refreshes inherited roles, keeping project overrides, local values and custom New choices separate", async () => {
+  const v = await boot();
+  const file = `${G.home}/coord/projects.yaml`;
+  const local = `${G.home}/coord/projects.local.yaml`;
+  const projects = yaml(["alpha", "beta"]).replace("  beta:", "    defaults:\n      tester:\n        agent: claude\n        model: project-model\n        fallback:\n          agent: codex\n  beta:");
+  const privateText = "defaults:\n  reviewer:\n    model: local-model\n    fallback:\n      agent: codex\n      model: local-backup\nprojects:\n  hidden:\n    path: ~/hidden\n";
+  writeFileSync(file, projects);
+  writeFileSync(local, privateText);
+  await withBins(v, ["codex"]);
+  await click(v, "tc-page-new");
+  await click(v, "tc-project");
+  await click(v, "tc-project-alpha");
+  v.task.set_value("Keep this draft");
+  await click(v, "tc-developer.model");
+  await click(v, "tc-developer.model-haiku");
+  await click(v, "tc-page-workers");
+  assert.doesNotMatch(body(v), /project-model|local-model|local-backup|hidden/);
+  await click(v, "tc-all.model");
+  await click(v, "tc-all.model-sonnet");
+  await click(v, "tc-all.effort");
+  await click(v, "tc-all.effort-high");
+  await pickCodex(v, "developer", "shared-model");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  assert.equal(byId(v, "tc-workers-save").a.on_click, undefined);
+  assert.deepEqual(G.writes, [file]);
+  const written = readFileSync(file, "utf8");
+  assert.doesNotMatch(written, /hidden|local-model|local-backup|haiku/);
+  assert.equal(written.split("projects:")[1], projects.split("projects:")[1]);
+  assert.equal(readFileSync(local, "utf8"), privateText);
+  await click(v, "tc-page-new");
+  assert.equal(v.task.value(), "Keep this draft");
+  assert.deepEqual(v.roles.coordinator, { agent: "claude", model: "sonnet", effort: "high" });
+  assert.deepEqual(v.roles.developer, { agent: "claude", model: "haiku", effort: "" });
+  assert.deepEqual(v.roles.tester, { agent: "claude", model: "project-model", effort: "" });
+  assert.equal(v.roles.reviewer.model, "local-model");
+  await click(v, "tc-project");
+  await click(v, "tc-project-beta");
+  assert.deepEqual(v.roles.developer, { agent: "codex", model: "shared-model", effort: "" });
+  assert.equal(v.roles.tester.model, "sonnet");
+  assert.equal(v.roles.reviewer.model, "local-model");
+  assert.equal(byId(v, "tc-default"), undefined);
+});
+
+test("Start uses saved Workers defaults after reopening and lists the fallback separately", async () => {
+  const v = await withCodex();
+  await click(v, "tc-page-workers");
+  await pickCodex(v, "coordinator", "lead-model");
+  await click(v, "tc-developer.model");
+  await click(v, "tc-developer.model-sonnet");
+  await click(v, "tc-developer.effort");
+  await click(v, "tc-developer.effort-high");
+  await pickCodex(v, "fallback-developer", "backup-model");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+
+  const reopened = new TaskCenter();
+  reopened.init({}, cx);
+  await idle();
+  await click(reopened, "tc-page-new");
+  reopened.task.set_value("Fix the title");
+  await click(reopened, "tc-start");
+  assert.equal(reopened.error, null);
+  assert.equal(launches().length, 1);
+  const [tab] = launches();
+  assert.deepEqual(tab.argv, ["codex", "--no-daemon", "--model", "lead-model"]);
+  assert.match(tab.task, /^Developer command: claude --model sonnet --effort high "<brief>"$/m);
+  assert.match(tab.task, /^Developer fallback: codex --no-daemon --model backup-model "<brief>"$/m);
+  assert.deepEqual(taskRecord().roles.developer, { agent: "claude", model: "sonnet", effort: "high" });
+});
+
+test("Workers keeps edits after a failed save and refuses to overwrite a changed file", async () => {
+  const v = await boot({ names: [] });
+  await click(v, "tc-page-workers");
+  await click(v, "tc-tester.model");
+  await click(v, "tc-tester.model-opus");
+  G.writeFails = true;
+  try { await click(v, "tc-workers-save"); } finally { G.writeFails = false; }
+  assert.match(body(v), /disk full/);
+  assert.equal(text(byId(v, "tc-tester.model")), "opus");
+  assert.equal(v.roles.tester.model, "");
+  const file = `${G.home}/coord/projects.yaml`;
+  writeFileSync(file, yaml([]) + "# changed elsewhere\n");
+  await click(v, "tc-workers-save");
+  assert.match(body(v), /projects.yaml changed/);
+  assert.deepEqual(G.writes, []);
+  await click(v, "tc-workers-cancel");
+  assert.equal(v.error, null);
+  assert.equal(text(byId(v, "tc-tester.model")), "Default");
 });
 
 test("the shared control works in the narrow docked panel", async () => {
@@ -1879,6 +2100,54 @@ const limitedBoot = async (extra, { bins = ["opencode", "codex"], terminals = id
   await click(v, "tc-page-approval");
   return v;
 };
+
+test("Workers adds, changes and removes fallbacks for manual Resume and Choose Agent only", async () => {
+  const v = await limitedBoot();
+  G.terminals[0].labels = { where: "s / alpha: Same title" };
+  await click(v, "tc-page-workers");
+  assert.equal(text(byId(v, "tc-fallback-developer.agent")), "OpenCode");
+  await pickCodex(v, "fallback-developer", "other-model");
+  await click(v, "tc-fallback-coordinator.agent");
+  await click(v, "tc-fallback-coordinator.agent-claude");
+  await click(v, "tc-fallback-coordinator.effort");
+  await click(v, "tc-fallback-coordinator.effort-low");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  await click(v, "tc-page-approval");
+  await click(v, "tc-switch-2-a");
+  assert.equal(text(byId(v, "tc-resume.model")), "opus");
+  await click(v, "tc-fallback-2-a");
+  assert.equal(text(byId(v, "tc-resume.model")), "other-model");
+  await click(v, "tc-resume-2-a");
+  assert.equal(text(byId(v, "tc-resume.effort")), "Default");
+  await click(v, "tc-fallback-2-a");
+  assert.equal(text(byId(v, "tc-resume.effort")), "low");
+  assert.deepEqual(sent(), []);
+  assert.deepEqual(launches(), []);
+  assert.equal(saved().roles.developer.model, "opus");
+  await click(v, "tc-page-workers");
+  await click(v, "tc-fallback-developer.agent");
+  await click(v, "tc-fallback-developer.agent-");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  const { defaults } = parseYamlMaps(readFileSync(`${G.home}/coord/projects.yaml`, "utf8"));
+  assert.equal(defaults.developer.fallback, undefined);
+  assert.equal(defaults.coordinator.fallback.effort, "low");
+  await click(v, "tc-page-approval");
+  await click(v, "tc-switch-2-a");
+  assert.equal(byId(v, "tc-fallback-2-a"), undefined);
+});
+
+test("Workers cannot remove the agent needed by a local fallback", async () => {
+  const v = await limitedBoot();
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, "defaults:\n  developer:\n    fallback:\n      model: local-model\n");
+  await click(v, "tc-page-workers");
+  await click(v, "tc-fallback-developer.agent");
+  await click(v, "tc-fallback-developer.agent-");
+  await click(v, "tc-workers-save");
+  assert.match(body(v), /developer.fallback.agent is not valid/);
+  assert.deepEqual(G.writes, []);
+});
 
 test("a limited worker offers Choose Agent instead of Approve, starting with its own choice", async () => {
   const v = await limitedBoot();

@@ -47,20 +47,32 @@ export function parseModels(agent, stdout) {
 
 // projects.yaml uses nested maps of plain scalars only; this reads just that.
 export function parseYamlMaps(text) {
+  return readYamlMaps(text.split(/\r?\n/));
+}
+
+function readYamlMaps(lines, positions) {
   const root = {};
   const stack = [{ indent: -1, map: root }];
-  for (const raw of text.split("\n")) {
+  for (const [i, raw] of lines.entries()) {
     const line = raw.replace(/(^|\s)#.*$/, "").trimEnd();
     if (!line.trim()) continue;
     const m = line.match(/^( *)([\w.-]+):(?:\s+(.*))?$/);
     if (!m) throw new Error(`projects.yaml: unsupported line: ${raw.trim()}`);
     while (stack.at(-1).indent >= m[1].length) stack.pop();
+    const parent = stack.at(-1).map;
+    // A writer needs unambiguous line numbers for the keys in each map.
+    if (positions) {
+      if (!positions.has(parent)) positions.set(parent, { pad: m[1], at: Object.create(null) });
+      const { pad, at } = positions.get(parent);
+      if (pad !== m[1] || at[m[2]] !== undefined || m[2] === "__proto__") throw new Error("projects.yaml: ambiguous map");
+      at[m[2]] = i;
+    }
     const value = m[3]?.replace(/^(["'])(.*)\1$/, "$2");
     if (value === undefined) {
       const map = {};
-      stack.at(-1).map[m[2]] = map;
+      parent[m[2]] = map;
       stack.push({ indent: m[1].length, map });
-    } else stack.at(-1).map[m[2]] = value;
+    } else parent[m[2]] = value;
   }
   return root;
 }
@@ -208,26 +220,107 @@ export function addBlocks(text, blocks) {
 export const ROLE_KEYS = ["coordinator", "developer", "tester", "reviewer"];
 
 // The roles and fallbacks a project starts with: its own `defaults`, then the general ones.
-export function projectDefaults(registry, name) {
+export function projectDefaults(registry, name, { skipUnreadable = false } = {}) {
   const roles = {};
   const fallbacks = {};
-  const choice = (d, where) => {
-    if (!AGENTS[d?.agent]) throw new Error(`projects.yaml: ${where}.agent is not valid`);
-    return { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
+  const overrides = name == null ? undefined : registry.projects?.[name]?.defaults;
+  const setChoice = (target, role, d, where) => {
+    if (!AGENTS[d?.agent]) {
+      if (skipUnreadable) return;
+      throw new Error(`projects.yaml: ${where}.agent is not valid`);
+    }
+    target[role] = { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
   };
   for (const role of ROLE_KEYS) {
     const general = registry.defaults?.[role];
-    const own = registry.projects?.[name]?.defaults?.[role];
+    const own = overrides?.[role];
     const where = `${own ? `${name}.` : ""}defaults.${role}`;
     // Another agent has other models and efforts, so its entry stands alone.
-    roles[role] = choice(own?.agent ? own : { ...general, ...own }, where);
+    setChoice(roles, role, own?.agent ? own : { ...general, ...own }, where);
     const fallback = own?.fallback ?? general?.fallback;
-    if (fallback) fallbacks[role] = choice(fallback, `${where}.fallback`);
+    if (fallback) setChoice(fallbacks, role, fallback, `${where}.fallback`);
   }
   return { roles, fallbacks };
 }
 
 export const sameRoles = (a, b) => ROLE_KEYS.every((r) => ["agent", "model", "effort"].every((k) => a[r]?.[k] === b[r]?.[k]));
+
+// Edit only the general choices. Projects and other defaults can have their own
+// settings and comments, even inside a role.
+export function saveWorkerDefaults(text, roles, fallbacks) {
+  const breaks = text.match(/\r?\n/g) ?? [];
+  const eol = breaks[0] ?? "\n";
+  const lines = text.split(/\r?\n/);
+  const positions = new Map();
+  const { defaults } = readYamlMaps(lines, positions);
+  const invalid = () => new Error("These worker defaults can't be written to projects.yaml");
+  for (const choices of [roles, fallbacks]) {
+    if (!choices || typeof choices !== "object" || Array.isArray(choices)) throw invalid();
+    if (Object.keys(choices).some((key) => !ROLE_KEYS.includes(key))) throw invalid();
+  }
+  const check = (choice, where, previous) => {
+    const { agent, model = "", effort = "" } = choice ?? {};
+    if (typeof agent !== "string" || !Object.hasOwn(AGENTS, agent)) throw new Error(`${where}.agent is not valid`);
+    // The reader strips double quotes but does not decode YAML escapes.
+    if (typeof model !== "string" || !validModel(model) || /["\\\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]/u.test(model)) throw new Error(`${where}.model is not valid`);
+    const { efforts } = AGENTS[agent];
+    // A disabled effort field may still contain a value from an older configuration.
+    const keep = !efforts && previous?.agent === agent && previous.effort === effort;
+    if (effort !== "" && !efforts?.includes(effort) && !keep) throw new Error(`${where}.effort is not valid`);
+    return { agent, model, effort };
+  };
+  // Keep the original indices until all edits are done, including removals.
+  const remove = (i) => {
+    const comment = lines[i].match(/\s(#.*)$/);
+    lines[i] = comment ? lines[i].match(/^ */)[0] + comment[1] : null;
+  };
+  const write = (entry, choice, parent, pad) => {
+    const { at } = positions.get(entry) ?? { at: {} };
+    let last = parent;
+    for (const [key, value] of Object.entries(choice)) {
+      const i = at[key];
+      const line = `${pad}${key}: "${value}"`;
+      if (i === undefined) {
+        if (value) lines[last] += eol + line;
+        continue;
+      }
+      if (typeof entry[key] !== "string") throw invalid();
+      if (!value) {
+        remove(i);
+        continue;
+      }
+      if (entry[key] !== value) lines[i] = line + (lines[i].match(/\s+#.*$/)?.[0] ?? "");
+      last = Math.max(last, i);
+    }
+    return last;
+  };
+  const primary = {};
+  const backup = {};
+  for (const role of ROLE_KEYS) {
+    const entry = defaults?.[role];
+    if (typeof entry?.agent !== "string") throw invalid();
+    const { pad, at } = positions.get(entry);
+    primary[role] = check(roles[role], role, entry);
+    const last = write(entry, primary[role], at.agent, pad);
+    const old = entry.fallback;
+    if (at.fallback !== undefined && typeof old?.agent !== "string") throw invalid();
+    if (Object.hasOwn(fallbacks, role)) {
+      backup[role] = check(fallbacks[role], role + ".fallback", old);
+      if (!old) lines[last] += eol + pad + "fallback:";
+      write(old, backup[role], at.fallback ?? last, positions.get(old)?.pad ?? pad + "  ");
+    } else if (old) {
+      remove(at.fallback);
+      for (const [key, i] of Object.entries(positions.get(old).at)) {
+        if (!Object.hasOwn(primary[role], key) || typeof old[key] !== "string") throw invalid();
+        remove(i);
+      }
+    }
+  }
+  const next = lines.map((line, i) => line === null ? "" : (breaks[i - 1] ?? "") + line).join("");
+  const after = projectDefaults(parseYamlMaps(next), null);
+  if (!sameRoles(after.roles, primary) || !sameRoles(after.fallbacks, backup)) throw invalid();
+  return next;
+}
 
 // Writes a project's `defaults`, leaving the rest of the file as it is.
 export function saveDefaults(text, name, roles) {
