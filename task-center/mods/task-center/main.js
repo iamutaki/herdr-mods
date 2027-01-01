@@ -512,7 +512,8 @@ export default class TaskCenter extends View {
       .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
       .child(glyph)
       .child(v_flex().flex_1().min_w(0)
-        .child(div().truncate().text_size(12).line_height("16px").child(name))
+        // A line break in a title would run over the border of the node.
+        .child(div().truncate().text_size(12).line_height("16px").child(name.replace(/\s+/g, " ")))
         .children(state ? [h_flex().min_w(0).gap(4).items_center().text_size(11).line_height("14px").text_color(t.muted)
           .child(this.statusMark(t, state))
           // The agent gets only the room the status leaves: the icon names it too.

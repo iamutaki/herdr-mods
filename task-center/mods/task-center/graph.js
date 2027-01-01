@@ -23,7 +23,7 @@ export function graph(placed, terminals, elsewhere) {
     agents.get(key).tasks.push(p);
   });
   return [...agents.values()].map(({ tasks, address, elsewhere }) => {
-    const lead = tasks.find((p) => p.page === "approval") ?? tasks.find((p) => p.label === "Working") ?? tasks[0];
+    const lead = tasks.find((p) => p.page === "approval") ?? tasks[0];
     const own = address ? terminals.filter((t) => t.address === address) : [];
     const chosen = { roles: { coordinator: lead.task.roles?.coordinator } };
     return {

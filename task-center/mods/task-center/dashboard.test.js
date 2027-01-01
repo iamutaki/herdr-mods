@@ -2415,6 +2415,11 @@ test("the Dashboard graph leaves failed tasks out, also one that shares a runnin
   assert.match(body(only), /Agents\|Nothing is running or needs approval\./);
 });
 
+test("the Dashboard graph keeps a title with a line break on one line", async () => {
+  const v = await boot({ terminals: [working("t1")], tasks: { "1-a": task("running", 1, { terminal: "t1", title: "first\r\nsecond\u2028third" }) } });
+  assert.match(text(byId(v, "tc-graph-agent-1-a")), /^first second third\|/);
+});
+
 test("the Dashboard graph follows task files: a shared terminal, a finished task, and none left", async () => {
   const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1", name: "builder" })], tasks: { "2-a": task("running", 1, { terminal: "t1" }) } });
   const write = async (id, record) => {

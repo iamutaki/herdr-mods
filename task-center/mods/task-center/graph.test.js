@@ -38,7 +38,7 @@ test("a shared terminal makes one agent with each project once and its workers o
   assert.equal(agents.length, 1);
   assert.deepEqual([ids(agents[0]), agents[0].projects, agents[0].workers.length], [["0", "1", "2"], ["web", "app"], 1]);
 });
-test("the agent shows the task that needs the person, then Working, then the first", () => {
+test("the agent shows the task that needs the person, else the first", () => {
   const terminals = [term("t1")];
   const lead = (...states) => build(states.map((state) => ({ terminal: "t1", state })), terminals)[0].lead.task.id;
   assert.equal(lead("running", "approval"), "0"); // the agent works: both read Working
