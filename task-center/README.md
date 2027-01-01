@@ -46,9 +46,9 @@ The lines run at right angles and never under a node. The thick grey line is the
 
 Dots show the flow between the coordinator, agents, and workers: they travel both ways on the line to one that is working, and one dot pulses in the waiting color on the line to one that waits for you. Other lines are still. The flow comes from the statuses, not from counted messages. The page scrolls when the graph is taller than the window.
 
-## Images
+## Attachments
 
-In **New**, paste an image, drop image files on the text, or press **Add Image…** (PNG, JPEG, GIF, or WebP, up to 10). They are copied into the task's folder, so they stay with the task, and the coordinator is told to open them first. Sync does not send images. Pasting on Linux needs `wl-paste` or `xclip`.
+In **New**, press **Add File…**, drop files on the text, or paste an image or copied files: up to 10 attachments, each at most 100 MB. Folders can't be attached. They are copied into the task's folder at **Start**, so they stay with the task, and the coordinator is told where they are. Images (PNG, JPEG, GIF, or WebP) are stored beside the checkpoint, and other files in `tasks/<id>/files/`, numbered, with characters other than letters, digits, `.`, `_`, and `-` replaced by `-`. Sync does not send them. Pasting on Linux needs `wl-paste` or `xclip`.
 
 ## Modes
 
@@ -68,6 +68,7 @@ tasks/<id>/checkpoint.md      the coordinator's checkpoint
 tasks/<id>/<worker>.md        one checkpoint for each worker
 tasks/<id>/brief-<worker>.md  what each worker was asked
 tasks/<id>/image-1.png        images you added
+tasks/<id>/files/1-report.pdf other files you added
 ```
 
 Tasks from before tasks had folders keep their files, such as `tasks/<id>.md`, and are not moved into one.
@@ -169,7 +170,7 @@ Off unless you turn it on. You need the [GitHub CLI](https://cli.github.com), si
 - Deleting a task file deletes it on that computer only.
 - **The archive** is a move: the computer that owns a task moves it in the repository, and the others move their copies when they next sync. A copy you changed there stays where it is.
 - **`.before-sync` files:** when sync replaces text that it had never synced, it first copies it beside the file, as `<name>.before-sync` (then `-2`, `-3`, …). These are never sent; delete them when you no longer need them.
-- **Not sent:** images, linked files and folders, folders without a task, and task files whose name before `.json` has a dot.
+- **Not sent:** attached images and files (only their names, inside the task file), linked files and folders, folders without a task, and task files whose name before `.json` has a dot.
 
 ## Private projects
 
