@@ -2571,19 +2571,56 @@ test("a later question on the task, or another task in the terminal, is answered
   assert.equal(sent().length, 3);
 });
 
-test("saving again does not overwrite what the agent wrote meanwhile", async () => {
-  for (const next of [{ note: "Second?" }, { state: "running", note: "Working" }, { terminal: "t2" }, null]) {
-    const v = await ready(ways.Approve);
-    await failSave(v, ways.Approve);
-    const file = `${G.home}/coord/tasks/2-a.json`;
-    if (next) put("The developer reached its usage limit.", { ...limitedTask(askingTask(ways.Approve)), ...next });
-    else rmSync(file);
-    const before = next && readFileSync(file, "utf8");
-    await click(v, "tc-save-2-a");
-    assert.equal(next ? readFileSync(file, "utf8") : existsSync(file), next ? before : false);
-    assert.match(v.error, /changed after your answer was sent/);
-    assert.deepEqual([sent().length, G.shared["task-center.unsaved"]], [1, {}]);
-  }
+// The agent can update its task before hc returns or cause a write conflict.
+const duringSend = (change) => {
+  G.runs.push = function (run) {
+    if (run[0] === "hc" && run[1][0] === "send") change();
+    return Array.prototype.push.call(this, run);
+  };
+};
+const conflict = (change) => {
+  G.writes.push = function () {
+    delete this.push;
+    change();
+    throw new Error("file changed");
+  };
+};
+
+for (const [when, arrange, again] of [
+  ["during send", duringSend, false],
+  ["on a write retry", conflict, false],
+  ["before Save Again", (change) => change(), true],
+  ["on a Save Again retry", conflict, true],
+]) {
+  test(`answers preserve changes ${when}`, async () => {
+    for (const next of [{ note: "Second?" }, { options: ["New choice"] }, { limited: "tester" }, { state: "running" }, { state: "done", finished: now }, { terminal: "t2" }, null]) {
+      const v = await ready(ways.Approve);
+      if (again) await failSave(v, ways.Approve);
+      const file = `${G.home}/coord/tasks/2-a.json`;
+      const updated = next && JSON.stringify({ ...saved(), ...next });
+      arrange(() => next ? writeFileSync(file, updated) : rmSync(file));
+      if (again) await click(v, "tc-save-2-a");
+      else await ways.Approve.go(v);
+      assert.equal(existsSync(file) ? readFileSync(file, "utf8") : null, updated);
+      assert.match(v.error, /changed after your answer was sent/);
+      assert.deepEqual([sent().length, G.shared["task-center.unsaved"]], [1, {}]);
+    }
+  });
+}
+
+test("Continue merges unrelated changes during send and on a write retry", async () => {
+  const v = await ready(ways.Continue);
+  await pickCodex(v, "resume", "other-model");
+  const file = v.tasks[0].file;
+  duringSend(() => writeFileSync(file, JSON.stringify({ ...saved(), extra: "kept" })));
+  const tester = { agent: "codex", model: "new", effort: "" };
+  conflict(() => {
+    const record = saved();
+    writeFileSync(file, JSON.stringify({ ...record, roles: { ...record.roles, tester } }));
+  });
+  await ways.Continue.go(v);
+  assert.deepEqual([v.error, sent().length, saved().extra, saved().state], [null, 1, "kept", "running"]);
+  assert.deepEqual(saved().roles, { ...limitedTask().roles, tester, developer: { agent: "codex", model: "other-model", effort: "" } });
 });
 
 test("the record of a sent answer outlasts a task file that can't be read for now", async () => {

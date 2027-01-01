@@ -82,11 +82,6 @@ const modelChoices = (known, typed) => {
 // Whether the answer is to what the task file, `now`, still asks.
 const answers = (sent, now) => Boolean(sent && now) && question(now) === sent.asked && now.terminal === sent.terminal;
 
-// What an answer changes in the task file.
-const answered = ({ note, roles }) => (record) => ({ ...(roles && { roles: { ...record.roles, ...roles } }), state: "running", note, options: [], limited: undefined });
-
-const notSaved = (e) => new Error(`The answer was sent, but the task file could not be saved: ${e?.message ?? e}`);
-
 export default class TaskCenter extends View {
   init(_props, cx) {
     this.error = null;
@@ -1249,7 +1244,8 @@ export default class TaskCenter extends View {
         try {
           now = JSON.parse(file);
         } catch {}
-        if (!now || question(now) !== question(task) || now.terminal !== task.terminal) {
+        const sent = { asked: question(task), terminal: task.terminal, note, roles };
+        if (!answers(sent, now)) {
           await this.loadTasks();
           throw new Error(`"${task.title}" changed before your answer was sent. Read it again, then answer.`);
         }
@@ -1258,44 +1254,42 @@ export default class TaskCenter extends View {
         const r = await hc(["send", task.terminal, text]);
         if (r.code) throw new Error(`The answer was not sent: ${(r.stderr || r.stdout).trim()}`);
         this.replyTo = null;
-        const sent = { asked: question(task), terminal: task.terminal, note, roles };
         // Recorded before saving: the window can close, or the save fail.
         this.setUnsaved(task.file, sent);
-        try {
-          await this.update(task.file, answered(sent));
-        } catch (e) {
-          throw notSaved(e);
-        }
-        delete this.choice[task.id];
-        await this.loadTasks();
+        await this.recordAnswer(task, sent);
       } finally {
         this.answering = false;
       }
     });
   }
 
-  // Saves an answer that was sent, unless the agent has asked something else since.
+  // The agent may have moved on during hc send or between write attempts.
+  async recordAnswer(task, sent) {
+    const { note, roles } = sent;
+    const changed = new Error(`"${task.title}" changed after your answer was sent, so it was not saved over. Read it again.`);
+    try {
+      await this.update(task.file, (record) => {
+        if (!answers(sent, record)) throw changed;
+        return { ...(roles && { roles: { ...record.roles, ...roles } }), state: "running", note, options: [], limited: undefined };
+      });
+    } catch (e) {
+      if (e !== changed) throw new Error(`The answer was sent, but the task file could not be saved: ${e?.message ?? e}`);
+      await this.loadTasks();
+      throw changed;
+    }
+    delete this.choice[task.id];
+    await this.loadTasks();
+  }
+
+  // Retry only the save, even if the window has been reopened.
   saveAnswer(task, cx) {
     if (this.answering) return;
     this.answering = true;
     this.attempt(cx, async () => {
       try {
         const sent = shared(UNSAVED)?.[task.file];
-        let changed = false;
-        if (sent) {
-          try {
-            await this.update(task.file, (record) => {
-              changed = !answers(sent, record);
-              if (changed) throw new Error();
-              return answered(sent)(record);
-            });
-          } catch (e) {
-            if (!changed) throw notSaved(e);
-          }
-          if (!changed) delete this.choice[task.id];
-        }
-        await this.loadTasks();
-        if (changed) throw new Error(`"${task.title}" changed after your answer was sent, so it was not saved over. Read it again.`);
+        if (sent) await this.recordAnswer(task, sent);
+        else await this.loadTasks();
       } finally {
         this.answering = false;
       }
