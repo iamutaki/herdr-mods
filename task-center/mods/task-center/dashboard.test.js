@@ -4416,12 +4416,12 @@ test("Stop shows a failed kill and keeps the agent's card as it was", async () =
   assert.ok(byId(v, "tc-stop-one").a.on_click);
 });
 
-test("Stop, Reply and Resume forms are not open together", async () => {
+test("Stop, Add Context, Reply and Resume forms are not open together", async () => {
   const { v } = await openCard(mine());
-  for (const [press, shown, hidden] of [["stop", "stop-go", "resume-go"], ["resume", "resume-go", "stop-go"], ["stop", "stop-go", "resume-go"]]) {
+  const open = () => ["tc-stop-go-one", "tc-context-send-one", "tc-resume-go-one"].filter((id) => byId(v, id));
+  for (const [press, shown] of [["stop", "stop-go"], ["resume", "resume-go"], ["context", "context-send"], ["stop", "stop-go"], ["context", "context-send"], ["resume", "resume-go"]]) {
     await click(v, `tc-${press}-one`);
-    assert.ok(byId(v, `tc-${shown}-one`), press);
-    assert.equal(byId(v, `tc-${hidden}-one`), undefined, press);
+    assert.deepEqual(open(), [`tc-${shown}-one`], press);
   }
   const asking = await openCard(mine("approval"), { page: "approval" });
   for (const [press, shown, hidden] of [["reply", "send", "stop-go"], ["stop", "stop-go", "send"], ["reply", "send", "stop-go"]]) {
@@ -4429,4 +4429,88 @@ test("Stop, Reply and Resume forms are not open together", async () => {
     assert.ok(byId(asking.v, `tc-${shown}-one`), press);
     assert.equal(byId(asking.v, `tc-${hidden}-one`), undefined, press);
   }
+});
+
+const addContext = async (v, said = "use the new API") => { await click(v, "tc-context-one"); v.context.set_value(said); };
+const sends = () => calls().filter(([cmd]) => cmd === "send");
+
+test("Add Context is offered only for a running task whose agent can take text", async () => {
+  for (const status of ["working", "idle", "done", "blocked", "error", "unknown", null]) {
+    const { v } = await openCard(mine(), { status, page: ["blocked", "error"].includes(status) ? "approval" : "running" });
+    assert.equal(Boolean(byId(v, "tc-context-one")), ["working", "idle", "done"].includes(status), String(status));
+    assert.ok(byId(v, "tc-stop-one"));
+  }
+  const asking = await openCard(mine("approval"), { page: "approval" });
+  assert.ok(byId(asking.v, "tc-reply-one"));
+  assert.equal(byId(asking.v, "tc-context-one"), undefined);
+  const failed = await openCard(mine("failed"), { page: "failed" });
+  assert.equal(byId(failed.v, "tc-context-one"), undefined);
+  const remote = await openCard(mine("running", { machine: { id: "other", name: "Studio" } }));
+  G.shared["task-center.machine"] = { id: "here", name: "Laptop" };
+  assert.equal(byId(remote.v, "tc-context-one"), undefined);
+});
+
+test("Add Context sends the text once as context, not approval, and changes no file", async () => {
+  const { v } = await openCard(mine(), { status: "working" });
+  const before = readFileSync(v.tasks[0].file, "utf8");
+  await addContext(v, "  use the new API  ");
+  await pressTwice(byId(v, "tc-context-send-one"));
+  assert.deepEqual([v.error, calls()], [null, [["send", "t1", 'Task: "running task 1" (one). Extra context for the running work, not an approval of anything: use the new API']]]);
+  assert.equal(byId(v, "tc-context-send-one"), undefined);
+  assert.deepEqual([readFileSync(v.tasks[0].file, "utf8"), G.writes], [before, []]);
+});
+
+test("Add Context keeps typed text through a changed note, and sends it", async () => {
+  const one = mine();
+  const { v } = await openCard(one, { status: "working" });
+  await addContext(v);
+  writeFileSync(v.tasks[0].file, JSON.stringify({ ...one, note: "step 2" }));
+  G.changed();
+  await idle();
+  assert.equal(v.context.value(), "use the new API");
+  writeFileSync(v.tasks[0].file, JSON.stringify({ ...one, note: "step 3" }));
+  await click(v, "tc-context-send-one");
+  assert.deepEqual([v.error, sends().length], [null, 1]);
+});
+
+test("Add Context sends nothing when the task can no longer take it, and keeps the text", async () => {
+  const one = mine();
+  const rewrite = (change) => (v) => writeFileSync(v.tasks[0].file, JSON.stringify({ ...one, ...change }));
+  const changes = {
+    done: rewrite({ state: "done" }),
+    failed: rewrite({ state: "failed" }),
+    moved: rewrite({ terminal: "t2" }),
+    shell: (_v, live) => { live.status = null; },
+    blocked: (_v, live) => { live.status = "blocked"; },
+    gone: () => G.terminals.splice(0),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const { v, live } = await openCard(one, { status: "working" });
+    await addContext(v);
+    const send = byId(v, "tc-context-send-one");
+    change(v, live);
+    send.a.on_click({}, cx);
+    await idle();
+    assert.match(v.error, /^Not sent: .*Your text is kept\.$/, name);
+    assert.deepEqual([sends(), G.writes, v.context.value()], [[], [], "use the new API"], name);
+  }
+});
+
+test("Add Context keeps the text after a failed send, and takes it to a new terminal", async () => {
+  const one = mine();
+  const { v } = await openCard(one, { status: "working" });
+  await addContext(v);
+  G.hcFails = true;
+  await click(v, "tc-context-send-one");
+  assert.equal(v.error, "The context was not sent: hc failed");
+  assert.equal(v.context.value(), "use the new API");
+  G.hcFails = false;
+  writeFileSync(v.tasks[0].file, JSON.stringify({ ...one, terminal: "t2" }));
+  G.terminals.push(root("t2", "alpha: running task 1"));
+  await click(v, "tc-context-send-one");
+  assert.match(v.error, /^Not sent/);
+  await click(v, "tc-context-one");
+  assert.equal(v.context.value(), "use the new API");
+  await click(v, "tc-context-send-one");
+  assert.deepEqual([v.error, sends().at(-1).slice(0, 2)], [null, ["send", "t2"]]);
 });

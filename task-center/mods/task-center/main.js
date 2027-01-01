@@ -11,7 +11,7 @@
 import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, liveWorkers, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
+import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, added, liveWorkers, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
 import { graph, layout as graphLayout } from "./graph.js";
 import { hasPath, listFiles, matchFiles, mentionAt, movedAt, replaceMention } from "./mention.js";
 import { repoName, sync } from "./sync.js";
@@ -181,6 +181,10 @@ export default class TaskCenter extends View {
     this.reply.on("submit", (_e, cx) => this.sendReply(cx));
     this.stopping = null; // the task whose Stop waits for confirmation: { file, terminal, state }
     this.killing = false; // a confirmed Stop is on its way
+    this.contextTo = null; // the task getting extra context: { id, terminal }
+    this.context = InputState.new({ placeholder: "Extra context for the running agent" });
+    this.context.on("change", (_e, cx) => cx.notify());
+    this.context.on("submit", (_e, cx) => this.sendContext(cx));
     this.syncRepo = InputState.new({ placeholder: "owner/repository" });
     this.syncRepo.on("change", (_e, cx) => cx.notify());
     this.syncRepo.on("submit", (_e, cx) => this.turnSyncOn(cx));
@@ -1580,7 +1584,7 @@ export default class TaskCenter extends View {
   toggleResume(task, mode, cx) {
     if (this.starting || !this.tasks.includes(task) || !mode || mode !== this.resumeMode(task)) return;
     this.resuming = this.resuming?.task === task && !this.resuming.role ? null : { task, mode };
-    this.replyTo = this.stopping = null;
+    this.replyTo = this.stopping = this.contextTo = null;
     this.open = null;
     this.roles.resume = { ...(task.roles?.coordinator ?? projectDefaults(this.registry, task.project).roles.coordinator) };
     cx.notify();
@@ -1599,7 +1603,7 @@ export default class TaskCenter extends View {
     const usable = known && typeof own.model === "string" && validModel(own.model) && typeof (own.account ?? "") === "string"
       && (own.effort === "" || Boolean(AGENTS[agent].efforts?.includes(own.effort)));
     this.resuming = this.resuming?.task === task && this.resuming.role ? null : { task, role };
-    this.replyTo = this.stopping = null;
+    this.replyTo = this.stopping = this.contextTo = null;
     this.open = null;
     this.roles.resume = usable ? own : projectDefaults(this.registry, task.project).roles[role];
     cx.notify();
@@ -1755,7 +1759,7 @@ export default class TaskCenter extends View {
     // After the question changed, pressing Reply again takes the text over to the new one.
     const keep = id === task.id && stale;
     this.replyTo = id === task.id && !stale ? null : { id: task.id, asked: question(task), stale: false };
-    this.resuming = this.stopping = null;
+    this.resuming = this.stopping = this.contextTo = null;
     if (!keep) this.reply.set_value("");
     if (this.replyTo) this.reply.focus();
     cx.notify();
@@ -1785,7 +1789,7 @@ export default class TaskCenter extends View {
   toggleStop(task, cx) {
     if (this.killing || !this.canStop(task)) return;
     this.stopping = this.stopping?.file === task.file ? null : { file: task.file, terminal: task.terminal, state: task.state };
-    this.replyTo = this.resuming = this.open = null;
+    this.replyTo = this.resuming = this.contextTo = this.open = null;
     cx.notify();
   }
 
@@ -1805,6 +1809,44 @@ export default class TaskCenter extends View {
         this.history.set(form.terminal, { finished: true, present: true, until: Infinity });
       } finally {
         this.killing = false;
+      }
+    });
+  }
+
+  // Only an agent that reports a status: a plain shell would run the text as a command.
+  takesContext({ task, page, live, canReply }) {
+    return page === "running" && live && !canReply && !task.broken && this.starting !== task.file && ["working", "idle", "done"].includes(this.terminal(task)?.status);
+  }
+
+  toggleContext(task, cx) {
+    const { id, terminal } = this.contextTo ?? {};
+    // Text kept after a refused send is taken over to the task's new terminal.
+    const moved = id === task.id && terminal !== task.terminal;
+    this.contextTo = id === task.id && !moved ? null : { id: task.id, terminal: task.terminal };
+    this.replyTo = this.resuming = this.stopping = this.open = null;
+    if (!moved) this.context.set_value("");
+    if (this.contextTo) this.context.focus();
+    cx.notify();
+  }
+
+  // A changed note is no reason to refuse: a working agent updates it all the time.
+  sendContext(cx) {
+    const to = this.contextTo;
+    const text = this.context.value().trim();
+    if (!to || !text || this.answering) return;
+    this.answering = true;
+    this.attempt(cx, async () => {
+      try {
+        await this.loadTasks();
+        const task = this.tasks.find((t) => t.id === to.id);
+        if (!task || task.terminal !== to.terminal || !this.takesContext(this.placement(task))) {
+          throw new Error(`Not sent: ${task ? `"${task.title}"` : "the task"} can no longer take context. Your text is kept.`);
+        }
+        const r = await hc(["send", to.terminal, added(task, text)]);
+        if (r.code) throw new Error(`The context was not sent: ${(r.stderr || r.stdout).trim()}`);
+        if (this.contextTo === to) this.contextTo = null;
+      } finally {
+        this.answering = false;
       }
     });
   }
@@ -2393,7 +2435,10 @@ export default class TaskCenter extends View {
     const canStop = this.canStop(task);
     if (this.stopping?.file === task.file && !this.stillStops(this.stopping, task)) this.stopping = null;
     const stopping = this.stopping?.file === task.file ? this.stopping : null;
-    const hasActions = canFinish || canStop || mode || canReply || unsaved;
+    const canContext = this.takesContext(placed);
+    // Typed text keeps the field open when the task stops taking context.
+    const adding = !canReply && this.contextTo?.id === task.id && (canContext || Boolean(this.context.value().trim()));
+    const hasActions = canFinish || canStop || canContext || mode || canReply || unsaved;
     const failed = page === "failed";
     const detail = task.note || (failed ? "No reason was given." : placed.canReply ? "The agent is waiting for you. Open it to see why." : label);
     return this.card(t, [
@@ -2427,6 +2472,7 @@ export default class TaskCenter extends View {
         .children(canStop ? [this.button(t, `tc-stop-${task.id}`, "Stop…", (_e, cx) => this.toggleStop(task, cx), { enabled: !this.killing })] : [])
         .child(div().flex_1())
         .children(mode ? [this.button(t, `tc-${recover ? "recover" : "resume"}-${task.id}`, recover ? "Recover…" : "Resume…", (_e, cx) => this.toggleResume(task, mode, cx), { primary: Boolean(stopped) || failed, enabled: !this.starting })] : [])
+        .children(canContext ? [this.button(t, `tc-context-${task.id}`, "Add Context…", (_e, cx) => this.toggleContext(task, cx))] : [])
         .children(canReply ? [
           this.button(t, `tc-reply-${task.id}`, "Reply…", (_e, cx) => this.toggleReply(task, cx)),
           // Nothing to approve unless the agent said what it wants.
@@ -2440,6 +2486,9 @@ export default class TaskCenter extends View {
       ...(replying ? [h_flex().px(8).py(7).gap(6).items_center()
         .child(Input.new(this.reply).flex_1().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
         .child(this.button(t, `tc-send-${task.id}`, "Send", (_e, cx) => this.sendReply(cx), { primary: true, enabled: Boolean(this.reply.value().trim()) && free && !this.replyTo.stale }))] : []),
+      ...(adding ? [h_flex().px(8).py(7).gap(6).items_center()
+        .child(Input.new(this.context).flex_1().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
+        .child(this.button(t, `tc-context-send-${task.id}`, "Send", (_e, cx) => this.sendContext(cx), { primary: true, enabled: Boolean(this.context.value().trim()) && free }))] : []),
       ...(stopping ? [this.stopRow(t, task, stopping)] : []),
       ...(form?.task === task && (form.role ? limited : mode && form.mode === mode) ? [this.resumeForm(t, form)] : []),
     ]);

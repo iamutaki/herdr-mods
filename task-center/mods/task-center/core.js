@@ -532,6 +532,8 @@ export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for
 
 export const replied = (task, text) => `${named(task)} Reply${task.note ? ` to "${task.note}"` : ""}: ${text}`;
 
+export const added = (task, text) => `${named(task)} Extra context for the running work, not an approval of anything: ${text}`;
+
 // The person's choice of who takes over the worker that reached its limit.
 export const continued = (task, role, choice, accounts) => {
   const { label, efforts } = AGENTS[choice.agent];
