@@ -358,6 +358,23 @@ projects:
   assert.equal(saveWorkerDefaults(added, roles, {}), saved);
 });
 
+test("a disabled effort can stay only on its original worker or fallback", () => {
+  const text = example.replace("agent: claude", "agent: codex")
+    .replace("effort: high", "effort: high # saved earlier\n    fallback:\n      agent: cursor\n      effort: low");
+  const { roles, fallbacks } = projectDefaults(parseYamlMaps(text), null);
+  roles.developer.model = "custom";
+  assert.equal(saveWorkerDefaults(text, roles, fallbacks), text.replace("model: sonnet", 'model: "custom"'));
+  const changed = { ...roles.coordinator, effort: "low" };
+  assert.throws(() => saveWorkerDefaults(text, { ...roles, coordinator: changed }, fallbacks), /coordinator\.effort/);
+  assert.throws(() => saveWorkerDefaults(text, { ...roles, tester: roles.coordinator }, fallbacks), /tester\.effort/);
+  assert.throws(() => saveWorkerDefaults(text, roles, { coordinator: changed }), /coordinator\.fallback\.effort/);
+  assert.throws(() => saveWorkerDefaults(text, roles, { coordinator: { ...fallbacks.coordinator, effort: "high" } }), /coordinator\.fallback\.effort/);
+  roles.coordinator.effort = "";
+  fallbacks.coordinator.effort = "";
+  const cleared = saveWorkerDefaults(text, roles, fallbacks);
+  assert.deepEqual(projectDefaults(parseYamlMaps(cleared), null), { roles, fallbacks });
+});
+
 test("worker saves reject invalid agents, models, efforts and ambiguous YAML", () => {
   const { roles } = projectDefaults(parseYamlMaps(example), null);
   for (const bad of [

@@ -255,12 +255,15 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
     if (!choices || typeof choices !== "object" || Array.isArray(choices)) throw invalid();
     if (Object.keys(choices).some((key) => !ROLE_KEYS.includes(key))) throw invalid();
   }
-  const check = (choice, where) => {
+  const check = (choice, where, previous) => {
     const { agent, model = "", effort = "" } = choice ?? {};
     if (typeof agent !== "string" || !Object.hasOwn(AGENTS, agent)) throw new Error(`${where}.agent is not valid`);
     // The reader strips double quotes but does not decode YAML escapes.
     if (typeof model !== "string" || !validModel(model) || /["\\\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]/u.test(model)) throw new Error(`${where}.model is not valid`);
-    if (effort !== "" && !AGENTS[agent].efforts?.includes(effort)) throw new Error(`${where}.effort is not valid`);
+    const { efforts } = AGENTS[agent];
+    // A disabled effort field may still contain a value from an older configuration.
+    const keep = !efforts && previous?.agent === agent && previous.effort === effort;
+    if (effort !== "" && !efforts?.includes(effort) && !keep) throw new Error(`${where}.effort is not valid`);
     return { agent, model, effort };
   };
   // Keep the original indices until all edits are done, including removals.
@@ -294,12 +297,12 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
     const entry = defaults?.[role];
     if (typeof entry?.agent !== "string") throw invalid();
     const { pad, at } = positions.get(entry);
-    primary[role] = check(roles[role], role);
+    primary[role] = check(roles[role], role, entry);
     const last = write(entry, primary[role], at.agent, pad);
     const old = entry.fallback;
     if (at.fallback !== undefined && typeof old?.agent !== "string") throw invalid();
     if (Object.hasOwn(fallbacks, role)) {
-      backup[role] = check(fallbacks[role], role + ".fallback");
+      backup[role] = check(fallbacks[role], role + ".fallback", old);
       if (!old) lines[last] += eol + pad + "fallback:";
       write(old, backup[role], at.fallback ?? last, positions.get(old)?.pad ?? pad + "  ");
     } else if (old) {
