@@ -11,7 +11,7 @@
 import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
+import { MAX_IMAGES, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, sameChoice } from "./core.js";
 import { graph, layout as graphLayout } from "./graph.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
@@ -126,6 +126,7 @@ export default class TaskCenter extends View {
     }
     this.page = "dashboard";
     this.registry = null;
+    this.accounts = {}; // Codex accounts of this computer: name -> folder
     this.unplaced = new Map(); // synced projects without a folder here
     this.installed = [];
     this.models = {}; // agent -> string[], or "loading"
@@ -248,7 +249,10 @@ export default class TaskCenter extends View {
   }
 
   async readRegistry(text, previousText) {
-    const local = parseYamlMaps((await readTextFile(`${this.folder}/projects.local.yaml`)) ?? "");
+    const localText = (await readTextFile(`${this.folder}/projects.local.yaml`)) ?? "";
+    // Only from this file: a folder differs per computer, and projects.yaml is shared.
+    const accounts = codexAccounts(localText, home());
+    const local = parseYamlMaps(localText);
     const source = parseYamlMaps(text);
     let previous = null;
     if (previousText !== undefined) {
@@ -273,14 +277,15 @@ export default class TaskCenter extends View {
     const removed = new Set(Object.keys(local.removed ?? {}));
     const synced = this.syncOn() ? projectBlocks((await readTextFile(`${this.tasksDir()}/projects.yaml`)) ?? "") : new Map();
     const unplaced = new Map([...synced].filter(([name]) => !registry.projects[name] && !removed.has(name)));
-    return { registry, local, unplaced };
+    return { registry, local, unplaced, accounts };
   }
 
   async loadRegistry() {
     this.applyRegistry(await this.readRegistry(await this.sharedProjects()));
   }
 
-  applyRegistry({ registry, local, unplaced }) {
+  applyRegistry({ registry, local, unplaced, accounts }) {
+    this.accounts = accounts;
     // A local entry without a path only adjusts a public project.
     this.localProjects = Object.keys(local.projects ?? {});
     this.privates = this.localProjects.filter((n) => local.projects[n].path);
@@ -836,7 +841,7 @@ export default class TaskCenter extends View {
         const after = projectDefaults(this.registry, this.project).roles;
         // Refresh inherited choices individually, leaving a customized role intact.
         for (const [role] of ROLES) {
-          if (["agent", "model", "effort"].every((key) => this.roles[role][key] === before[role][key])) this.roles[role] = after[role];
+          if (sameChoice(this.roles[role], before[role])) this.roles[role] = after[role];
         }
       } finally {
         this.savingWorkers = false;
@@ -1162,6 +1167,30 @@ export default class TaskCenter extends View {
     return names;
   }
 
+  // Fails before anything changes when a chosen Codex account can't be used
+  // here. `choices`: [who it is for, choice].
+  async requireAccounts(choices) {
+    for (const [who, choice] of choices) {
+      let folder;
+      try {
+        folder = accountFolder(choice, this.accounts);
+      } catch (e) {
+        throw new Error(`${who}: ${e.message}`);
+      }
+      if (folder && (await exec("test", ["-d", folder])).code) throw new Error(`${who}: the folder of Codex account "${choice.account}" does not exist: ${tilde(folder)}`);
+    }
+  }
+
+  // Every choice that goes into a coordinator's start: its own command, and the
+  // worker and fallback commands of its first message.
+  requireStartAccounts(roles, project) {
+    const { fallbacks } = projectDefaults(this.registry, project);
+    return this.requireAccounts(ROLES.flatMap(([role, label]) => [
+      [label, roles[role]],
+      ...(role !== "coordinator" && fallbacks[role] ? [[`${label} fallback`, fallbacks[role]]] : []),
+    ]));
+  }
+
   start(cx) {
     if (!this.ready() || this.starting) return;
     this.starting = true;
@@ -1175,6 +1204,7 @@ export default class TaskCenter extends View {
         // A failed one stops the start: the task would lack that image.
         await Promise.all(pasting);
         const draft = [...this.images];
+        await this.requireStartAccounts(roles, project);
         await this.requireIgnored("tasks/");
         const now = new Date();
         const task = text.trim();
@@ -1217,7 +1247,7 @@ export default class TaskCenter extends View {
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, mode, images, project, workers, file, resumed, elsewhere, flat, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks })),
+      ...launch(roles.coordinator, message({ ...roles, task, mode, images, project, workers, file, resumed, elsewhere, flat, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks, accounts: this.accounts }), this.accounts),
     });
     this.page = "running";
     await this.loadTasks();
@@ -1279,11 +1309,11 @@ export default class TaskCenter extends View {
     const role = task.limited;
     if (!this.registry || !this.tasks.includes(task) || !role) return;
     // Agents write the task file: take only a choice that the fields could make.
-    const { agent, model, effort } = task.roles?.[role] ?? {};
+    const { agent, model, effort, account } = task.roles?.[role] ?? {};
     const known = typeof agent === "string" && Object.hasOwn(AGENTS, agent);
     // An agent without efforts ignores a saved one.
-    const own = { agent, model: model ?? "", effort: known && !AGENTS[agent].efforts ? "" : effort ?? "" };
-    const usable = known && typeof own.model === "string" && validModel(own.model)
+    const own = { agent, model: model ?? "", effort: known && !AGENTS[agent].efforts ? "" : effort ?? "", ...(agent === "codex" && account && { account }) };
+    const usable = known && typeof own.model === "string" && validModel(own.model) && typeof (own.account ?? "") === "string"
       && (own.effort === "" || Boolean(AGENTS[agent].efforts?.includes(own.effort)));
     this.resuming = this.resuming?.task === task && this.resuming.role ? null : { task, role };
     this.replyTo = null;
@@ -1300,8 +1330,14 @@ export default class TaskCenter extends View {
     if (!this.installed.includes(choice.agent)) return;
     // A fallback can name an effort that its agent does not have.
     if (!AGENTS[choice.agent].efforts) choice.effort = "";
-    const note = `${role[0].toUpperCase()}${role.slice(1)} continues with ${AGENTS[choice.agent].label} (${choice.model || "default model"})`;
-    this.answer(task, continued(task, role, choice), note, cx, { [role]: choice });
+    const name = `${role[0].toUpperCase()}${role.slice(1)}`;
+    const account = choice.agent === "codex" && choice.account ? `, account ${choice.account}` : "";
+    const note = `${name} continues with ${AGENTS[choice.agent].label} (${choice.model || "default model"}${account})`;
+    const said = async () => {
+      await this.requireAccounts([[name, choice]]);
+      return continued(task, role, choice, this.accounts);
+    };
+    this.answer(task, said, note, cx, { [role]: choice });
   }
 
   resume(form, cx, confirmed = false) {
@@ -1319,6 +1355,9 @@ export default class TaskCenter extends View {
           await this.loadRegistry();
         }
         if (!this.registry.projects[task.project]) throw new Error(`Choose a folder for "${task.project}" under Projects first.`);
+        const defaults = projectDefaults(this.registry, task.project).roles;
+        const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...defaults, ...task.roles, coordinator } };
+        await this.requireStartAccounts(fields.roles, task.project);
         // Older tasks keep a flat checkpoint. Finish preparing the folder
         // before the final checks or any change to the task.
         const flat = !(await exec("test", ["-f", checkpointFile(task.file, true)])).code;
@@ -1337,8 +1376,6 @@ export default class TaskCenter extends View {
           await this.loadTasks();
           throw new Error("The task or its terminal changed. Check it again before resuming.");
         }
-        const defaults = projectDefaults(this.registry, task.project).roles;
-        const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...defaults, ...task.roles, coordinator } };
         if (mode === "replace") {
           const r = await hc(["kill", task.terminal]);
           if (r.code !== 0) throw new Error(`The old agent could not be stopped: ${(r.stderr || r.stdout || "").trim()}`);
@@ -1368,12 +1405,14 @@ export default class TaskCenter extends View {
 
   // Sends the person's answer to the agent, once, and moves the task on.
   // `task` as it was shown: the answer is not sent when the file asks something else by now.
-  // `roles`: the choices to keep with the task.
+  // `roles`: the choices to keep with the task. `text` can be a function that
+  // checks something first and resolves to the text.
   answer(task, text, note, cx, roles) {
     if (this.answering) return;
     this.answering = true;
     this.attempt(cx, async () => {
       try {
+        const said = typeof text === "function" ? await text() : text;
         const file = await readTextFile(task.file);
         let now = null;
         try {
@@ -1386,7 +1425,7 @@ export default class TaskCenter extends View {
         }
         // This view may not show yet that another one sent it.
         if (this.unsaved(task)) throw new Error(`An answer to "${task.title}" was already sent, but the task file could not be saved.`);
-        const r = await hc(["send", task.terminal, text]);
+        const r = await hc(["send", task.terminal, said]);
         if (r.code) throw new Error(`The answer was not sent: ${(r.stderr || r.stdout).trim()}`);
         this.replyTo = null;
         // Recorded before saving: the window can close, or the save fail.
@@ -1537,6 +1576,25 @@ export default class TaskCenter extends View {
     }
   }
 
+  // Default account is kept as no account at all, as in older files.
+  setPart(role, part, value) {
+    if (part === "account" && !value) delete role.account;
+    else role[part] = value;
+  }
+
+  // Whether the Account field shows for these choices.
+  hasAccounts(choices) {
+    return choices.some((c) => c?.agent === "codex") && (Object.keys(this.accounts).length > 0 || choices.some((c) => c?.agent === "codex" && c.account));
+  }
+
+  // The Account field, or null when it does not show.
+  accountField(t, key, choices, value) {
+    if (!this.hasAccounts(choices)) return null;
+    const known = !value || Object.hasOwn(this.accounts, value);
+    const text = value === null ? "Mixed accounts" : !value ? "Default account" : `${value} account${known ? "" : " (not set up)"}`;
+    return this.field(t, `${key}.account`, text).tooltip(`Codex account: ${value === null ? "Mixed" : value || "Default"}${known ? "" : ". Not set up on this computer."}`);
+  }
+
   // The agents a role field is about: one agent, or those of all the roles.
   fieldAgents(field) {
     const role = field.split(".")[0];
@@ -1565,20 +1623,21 @@ export default class TaskCenter extends View {
   }
 
   // The value the four roles share for one part, or null when they differ.
-  // Effort only counts where the agent has that option.
+  // Effort only counts where the agent has that option, and the account for Codex.
   allShared(part) {
-    const roles = ROLES.map(([key]) => this.pickerRole(key)).filter((r) => part !== "effort" || AGENTS[r.agent].efforts);
-    return roles.length && roles.every((r) => r[part] === roles[0][part]) ? roles[0][part] : null;
+    const roles = ROLES.map(([key]) => this.pickerRole(key)).filter((r) => (part === "effort" ? AGENTS[r.agent].efforts : part !== "account" || r.agent === "codex"));
+    const value = (r) => r[part] ?? "";
+    return roles.length && roles.every((r) => value(r) === value(roles[0])) ? value(roles[0]) : null;
   }
 
   // Sets one part of every role at once: the control of the "All roles" row.
-  // A role whose agent changes gets its model and effort reset; an effort
-  // lands only on agents that have that option.
+  // A role whose agent changes gets the rest reset; an effort lands only on
+  // agents that have that option, and an account only on Codex.
   setAllRoles(part, value) {
     for (const [key] of ROLES) {
       const role = this.pickerRole(key);
       if (part === "agent") this.setAgent(key, value);
-      else if (part === "model" || AGENTS[role.agent].efforts) role[part] = value;
+      else if (part === "model" || (part === "account" ? role.agent === "codex" : AGENTS[role.agent].efforts)) this.setPart(role, part, value);
     }
   }
 
@@ -1590,7 +1649,7 @@ export default class TaskCenter extends View {
     else if (role === "mode") this.mode = value;
     else if (role === "all") this.setAllRoles(part, value);
     else if (part === "agent") this.setAgent(role, value);
-    else this.pickerRole(role)[part] = value;
+    else this.setPart(this.pickerRole(role), part, value);
     this.open = null;
     if (this.page === "new") this.task.focus();
     cx.notify();
@@ -1613,6 +1672,7 @@ export default class TaskCenter extends View {
       const agents = this.installed.map((v) => [v, AGENTS[v].label]);
       return role.startsWith("fallback-") ? [["", "None"], ...agents] : agents;
     }
+    if (part === "account") return [["", "Default"], ...Object.keys(this.accounts).map((name) => [name, name])];
     // "all" offers what the roles' agents have in common; a model is the union,
     // because it is only a typed word.
     const agents = this.fieldAgents(field);
@@ -1697,11 +1757,12 @@ export default class TaskCenter extends View {
     return div().size(20).flex_none().flex().items_center().justify_center().rounded(5).bg(t[color]).text_color(t.background).child(glyph.size(12));
   }
 
-  row(t, prefix, label, fields, glyph) {
+  row(t, prefix, label, fields, glyph, below = []) {
     return v_flex().flex_none()
       .child(h_flex().h(36).pl(12).pr(5).gap(2).items_center()
         .child(glyph.size(14).flex_none().mr(7).text_color(t.muted))
         .child(div().flex_1().text_size(13).child(label)).children(fields))
+      .children(below)
       .children(this.panel(t, prefix));
   }
 
@@ -1758,7 +1819,8 @@ export default class TaskCenter extends View {
       this.field(t, "all.model", shown("model")),
       this.field(t, "all.effort", efforts ? shown("effort") : "–", efforts),
     ];
-    return this.roleFields(t, "all", "All roles", chrome("layers"), fields);
+    const account = this.accountField(t, "all", ROLES.map(([key]) => this.pickerRole(key)), this.allShared("account"));
+    return this.roleFields(t, "all", "All roles", chrome("layers"), fields, account, efforts);
   }
 
   // The shared control above the four role rows.
@@ -1768,35 +1830,56 @@ export default class TaskCenter extends View {
 
   // Agent, model, and effort of one role.
   roleRow(t, [key, label, glyph]) {
-    const { agent, model, effort } = this.pickerRole(key) ?? {};
+    const { agent, model, effort, account } = this.pickerRole(key) ?? {};
     const { efforts, label: name } = AGENTS[agent] ?? {};
     const fields = [
       this.field(t, `${key}.agent`, !agent ? "None" : this.installed.includes(agent) ? name : `${name} (not installed)`, true, agent ? this.agentIcon(agent) : null),
       this.field(t, `${key}.model`, agent ? model || "Default" : "–", Boolean(agent)),
       this.field(t, `${key}.effort`, efforts ? effort || "Default" : "–", Boolean(efforts)),
     ];
-    return this.roleFields(t, key, label, glyph(), fields);
+    return this.roleFields(t, key, label, glyph(), fields, this.accountField(t, key, [this.pickerRole(key)], account ?? ""), Boolean(efforts));
   }
 
-  roleFields(t, key, label, glyph, fields) {
-    if (!this.compact()) return this.row(t, key, label, fields.map((el, i) => el.w([130, 136, 82][i])), glyph);
+  // `account` takes the place of the effort, which Codex does not have. With
+  // `efforts` too, as "All roles" can have both, it gets a line of its own.
+  roleFields(t, key, label, glyph, fields, account, efforts) {
+    const [agent, model] = fields;
+    const third = account && !efforts ? account : fields[2];
+    const extra = account && efforts ? account : null;
+    const line = (el) => h_flex().pl(28).pr(5).gap(2).child(el.flex_1().justify_between());
+    if (!this.compact()) {
+      // The account's name needs more room than an effort.
+      const widths = this.anyAccounts() ? [122, 104, 122] : [130, 136, 82];
+      return this.row(t, key, label, [agent, model, third].map((el, i) => el.w(widths[i])), glyph,
+        extra ? [h_flex().pr(5).pb(5).justify_end().child(extra.w(122))] : []);
+    }
     const title = h_flex().h(30).pl(12).gap(9).items_center().text_size(13).child(glyph.size(14).flex_none().text_color(t.muted)).child(label);
     if (this.page === "workers") {
-      const [agent, model, effort] = fields;
       const row = v_flex().flex_none().pb(5);
       if (this.narrow()) {
         return row.child(title)
-          .child(v_flex().px(4).children(fields.map((el) => el.w_full().justify_between())))
+          .child(v_flex().px(4).children([agent, model, third, ...(extra ? [extra] : [])].map((el) => el.w_full().justify_between())))
           .children(this.panel(t, key));
       }
       return row.child(h_flex().pr(5).items_center().justify_between().child(title).child(agent.w(130)))
-        .child(h_flex().pl(28).pr(5).gap(2).child(model.flex_1().justify_between()).child(effort.w(90)))
+        .child(h_flex().pl(28).pr(5).gap(2).child(model.flex_1().justify_between()).child(third === account ? third.flex_1().justify_between() : third.w(90)))
+        .children(extra ? [line(extra)] : [])
         .children(this.panel(t, key));
     }
+    // A third of the line is too little for an account's name.
+    const inRow = third === account ? [agent, model] : [agent, model, third];
     return v_flex().flex_none().pb(5)
       .child(title)
-      .child(h_flex().pl(28).pr(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
+      .child(h_flex().pl(28).pr(5).gap(2).children(inRow.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
+      .children(account ? [line(account)] : [])
       .children(this.panel(t, key));
+  }
+
+  // Whether any row on this page has an Account field: the columns stay aligned.
+  anyAccounts() {
+    const roles = ROLES.map(([key]) => this.pickerRole(key));
+    const fallbacks = this.workerDraft ? ROLES.map(([key]) => this.pickerRole(`fallback-${key}`)) : [];
+    return this.hasAccounts([...roles, ...fallbacks]);
   }
 
   workersPage(t) {
@@ -1895,7 +1978,7 @@ export default class TaskCenter extends View {
   resumeForm(t, form) {
     const { task, mode, role } = form;
     const recover = mode === "recover";
-    const { agent, model, effort } = this.roles.resume;
+    const { agent, model, effort, account } = this.roles.resume;
     const { efforts, label: name } = AGENTS[agent];
     const fallback = projectDefaults(this.registry, task.project).fallbacks[role ?? "coordinator"];
     const hint = this.agentHint(agent);
@@ -1905,8 +1988,14 @@ export default class TaskCenter extends View {
       this.field(t, "resume.model", model || "Default"),
       this.field(t, "resume.effort", efforts ? effort || "Default" : "–", Boolean(efforts)),
     ];
+    // Codex has no effort: the account takes that place, or a line of its own.
+    const accounts = this.accountField(t, "resume", [this.roles.resume], account ?? "");
+    const below = accounts && this.compact();
+    const inRow = accounts ? [fields[0], fields[1], ...(below ? [] : [accounts])] : fields;
+    const grow = accounts ? [4, 3, 4] : [5, 4, 3];
     return v_flex().py(7).gap(6)
-      .child(h_flex().px(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
+      .child(h_flex().px(5).gap(2).children(inRow.map((el, i) => el.flex_grow(grow[i]).flex_basis(0).justify_between())))
+      .children(below ? [h_flex().px(5).child(accounts.flex_1().justify_between())] : [])
       .children(this.panel(t, "resume"))
       .child(div().px(12).text_size(11.5).text_color(t.muted).child(role
         ? `The ${role} continues from its checkpoint with this choice, and keeps it for the rest of the task.`

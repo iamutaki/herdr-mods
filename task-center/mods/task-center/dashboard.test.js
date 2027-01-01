@@ -129,7 +129,7 @@ const pickCodex = async (v, role, model) => {
   await click(v, `tc-${role}.agent`);
   await click(v, `tc-${role}.agent-codex`);
   assert.equal(text(byId(v, `tc-${role}.agent`)), "Codex");
-  assert.equal(byId(v, `tc-${role}.effort`).a.on_click, undefined);
+  assert.equal(byId(v, `tc-${role}.effort`)?.a.on_click, undefined);
   if (model) {
     await click(v, `tc-${role}.model`);
     v.filter.set_value(model);
@@ -235,6 +235,209 @@ test("Usage shows Codex limits with or without its CLI", async () => {
     await click(v, "tc-page-usage");
     assert.equal(text(byId(v, "tc-codex-0")), "Plus|5h|20%|Wk|45%");
     assert.deepEqual(G.writes, []);
+  }
+});
+
+const CODEX_ACCOUNTS = "codex_accounts:\n  work: ~/.codex-work\n  spare: ~/Codex Spare\n";
+// A coordinator folder with two accounts, as projects.local.yaml names them.
+const withAccounts = async (options, local = CODEX_ACCOUNTS) => {
+  const v = await withCodex(options);
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, local);
+  mkdirSync(`${G.home}/.codex-work`, { recursive: true });
+  mkdirSync(`${G.home}/Codex Spare`, { recursive: true });
+  // As when Task Center opens.
+  v.project = null;
+  v.attempt(cx, () => v.load(cx));
+  await idle();
+  return v;
+};
+const chooseAccount = async (v, key, name) => {
+  await click(v, `tc-${key}.account`);
+  await click(v, `tc-${key}.account-${name}`);
+};
+const taskRecords = () => readdirSync(`${G.home}/coord/tasks`).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(`${G.home}/coord/tasks/${f}`)));
+const tabs = () => G.runs.filter(([name]) => name === "tab.new").map(([, args]) => args);
+
+test("without accounts there is no Account field, and with them only Codex has one", async () => {
+  const none = await withCodex();
+  await click(none, "tc-dash-new");
+  await pickCodex(none, "all");
+  assert.deepEqual(ids(none, "tc-").filter((id) => id.includes(".account")), []);
+  assert.equal(text(byId(none, "tc-developer.effort")), "–");
+
+  const v = await withAccounts();
+  await click(v, "tc-dash-new");
+  assert.deepEqual(ids(v, "tc-").filter((id) => id.includes(".account")), []);
+  for (const width of [900, 700, 500, 340]) {
+    v.width = width + 200;
+    await pickCodex(v, "developer");
+    assert.equal(text(byId(v, "tc-developer.account")), "Default account", String(width));
+    // Codex has no effort, so the account takes that place. "All roles" has both.
+    assert.equal(byId(v, "tc-developer.effort"), undefined);
+    assert.ok(byId(v, "tc-all.effort") && byId(v, "tc-all.account"));
+    assert.ok(byId(v, "tc-coordinator.effort") && !byId(v, "tc-coordinator.account"));
+  }
+});
+
+test("each role starts with its own account, and the task keeps only the name", async () => {
+  const v = await withAccounts();
+  await click(v, "tc-dash-new");
+  await pickCodex(v, "all");
+  await chooseAccount(v, "all", "work");
+  assert.equal(text(byId(v, "tc-all.account")), "work account");
+  await chooseAccount(v, "developer", "spare");
+  await chooseAccount(v, "reviewer", "");
+  assert.equal(text(byId(v, "tc-all.account")), "Mixed accounts");
+  v.task.set_value("Fix the title");
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  const [tab] = tabs();
+  assert.deepEqual(tab.argv, ["env", `CODEX_HOME=${G.home}/.codex-work`, "codex", "--no-daemon"]);
+  assert.ok(tab.task.includes(`Developer command: env 'CODEX_HOME=${G.home}/Codex Spare' codex --no-daemon "<brief>"\n`));
+  assert.ok(tab.task.includes(`Tester command: env CODEX_HOME=${G.home}/.codex-work codex --no-daemon "<brief>"\n`));
+  assert.ok(tab.task.includes(`Reviewer command: codex --no-daemon "<brief>"\n`));
+  const [record] = taskRecords();
+  assert.deepEqual(record.roles, {
+    coordinator: { agent: "codex", model: "", effort: "", account: "work" },
+    developer: { agent: "codex", model: "", effort: "", account: "spare" },
+    tester: { agent: "codex", model: "", effort: "", account: "work" },
+    reviewer: { agent: "codex", model: "", effort: "" },
+  });
+  assert.doesNotMatch(JSON.stringify(record), /codex-work|Codex Spare/);
+});
+
+test("changing the agent clears the account", async () => {
+  const v = await withAccounts();
+  await click(v, "tc-dash-new");
+  await pickCodex(v, "developer");
+  await chooseAccount(v, "developer", "work");
+  await click(v, "tc-developer.agent");
+  await click(v, "tc-developer.agent-claude");
+  assert.deepEqual(v.roles.developer, { agent: "claude", model: "", effort: "" });
+  await pickCodex(v, "developer");
+  assert.equal(text(byId(v, "tc-developer.account")), "Default account");
+});
+
+test("project and Workers defaults keep accounts after a reload, and projects.yaml can't add one", async () => {
+  const v = await withAccounts();
+  await click(v, "tc-page-projects");
+  await click(v, "tc-agents-beta");
+  await pickCodex(v, "coordinator");
+  await chooseAccount(v, "coordinator", "work");
+  await click(v, "tc-agents-save");
+  await click(v, "tc-page-workers");
+  await pickCodex(v, "developer");
+  await chooseAccount(v, "developer", "spare");
+  await pickCodex(v, "fallback-tester");
+  await chooseAccount(v, "fallback-tester", "work");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  const file = `${G.home}/coord/projects.yaml`;
+  writeFileSync(file, `${readFileSync(file, "utf8")}codex_accounts:\n  shared: /tmp\n  __bad: relative\n`);
+  await v.load(cx);
+  assert.equal(v.error, null);
+  assert.deepEqual(Object.keys(v.accounts), ["work", "spare"]);
+  await click(v, "tc-page-workers");
+  assert.equal(text(byId(v, "tc-developer.account")), "spare account");
+  assert.equal(text(byId(v, "tc-fallback-tester.account")), "work account");
+  await click(v, "tc-developer.account");
+  assert.deepEqual(ids(v, "tc-developer.account-"), ["tc-developer.account-", "tc-developer.account-work", "tc-developer.account-spare"]);
+  await click(v, "tc-page-new");
+  await click(v, "tc-project");
+  await click(v, "tc-project-beta");
+  assert.equal(text(byId(v, "tc-coordinator.account")), "work account");
+  assert.equal(byId(v, "tc-default"), undefined);
+});
+
+test("an invalid account entry in projects.local.yaml is reported by name", async () => {
+  const v = await withAccounts({}, "codex_accounts:\n  work: relative/folder\n");
+  assert.equal(v.page, "settings");
+  assert.match(v.error, /projects\.local\.yaml: codex_accounts\.work: /);
+});
+
+test("Start says so and starts nothing when an account is not set up or its folder is missing", async () => {
+  const fallback = "defaults:\n  reviewer:\n    fallback:\n      agent: codex\n      account: elsewhere\n";
+  for (const [local, said] of [
+    [CODEX_ACCOUNTS + "defaults:\n  tester:\n    agent: codex\n    account: elsewhere\n", /^Tester: Codex account "elsewhere" is not set up/],
+    [CODEX_ACCOUNTS + fallback, /^Reviewer fallback: Codex account "elsewhere" is not set up/],
+    [CODEX_ACCOUNTS.replace("~/.codex-work", "~/gone") + "defaults:\n  developer:\n    agent: codex\n    account: work\n", /^Developer: the folder of Codex account "work" does not exist: ~\/gone$/],
+  ]) {
+    const v = await withAccounts({}, local);
+    await click(v, "tc-dash-new");
+    v.task.set_value("Fix the title");
+    await click(v, "tc-start");
+    assert.match(v.error, said);
+    assert.deepEqual([tabs(), taskRecords(), v.task.value()], [[], [], "Fix the title"]);
+  }
+});
+
+const codexRoles = (account, developer = account) => Object.fromEntries(["coordinator", "developer", "tester", "reviewer"].map((r) => {
+  const name = r === "developer" ? developer : r === "coordinator" ? account : undefined;
+  return [r, { agent: "codex", model: "", effort: "", ...(name && { account: name }) }];
+}));
+
+test("Resume keeps the saved accounts, and stops nothing when one can't be used", async () => {
+  const live = () => [{ address: "t1", state: "live", status: "idle", labels: { where: "s / alpha: running task 1" } }];
+  const resumable = (roles) => withAccounts({ terminals: live(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } });
+  const open = async (v) => {
+    await click(v, "tc-page-running");
+    await click(v, "tc-resume-1-a");
+  };
+  let v = await resumable(codexRoles("work", "spare"));
+  await open(v);
+  assert.equal(text(byId(v, "tc-resume.account")), "work account");
+  await click(v, "tc-resume-go-1-a");
+  assert.equal(v.error, null);
+  assert.deepEqual(tabs()[0].argv, ["env", `CODEX_HOME=${G.home}/.codex-work`, "codex", "--no-daemon"]);
+  assert.ok(tabs()[0].task.includes(`Developer command: env 'CODEX_HOME=${G.home}/Codex Spare' codex`));
+  assert.deepEqual(taskRecords()[0].roles, codexRoles("work", "spare"));
+
+  // The other computer's account, and a folder written by an agent.
+  for (const [roles, said] of [[codexRoles("elsewhere", "work"), /^Coordinator: Codex account "elsewhere" is not set up/], [codexRoles("work", `${G.home}/.codex-work`), /^Developer: .* is not set up/]]) {
+    v = await resumable(roles);
+    const before = JSON.stringify(taskRecords());
+    await open(v);
+    if (roles.coordinator.account === "elsewhere") assert.equal(text(byId(v, "tc-resume.account")), "elsewhere account (not set up)");
+    await click(v, "tc-resume-go-1-a");
+    assert.match(v.error, said);
+    assert.deepEqual([tabs(), G.runs.filter(([n, a]) => n === "hc" && a[0] === "kill"), JSON.stringify(taskRecords())], [[], [], before]);
+  }
+  // Without any account set up, a saved name still shows, so it can be changed.
+  v = await withCodex({ terminals: live(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles: codexRoles("elsewhere", "") }) } });
+  await open(v);
+  await chooseAccount(v, "resume", "");
+  await click(v, "tc-resume-go-1-a");
+  assert.equal(v.error, null);
+  assert.deepEqual(tabs()[0].argv, ["codex", "--no-daemon"]);
+});
+
+test("Choose Agent shows the role's account and names it in what it sends", async () => {
+  const limited = async (developer) => {
+    const v = await limitedBoot({ roles: { developer: { agent: "codex", model: "", effort: "", account: developer } } });
+    writeFileSync(`${G.home}/coord/projects.local.yaml`, CODEX_ACCOUNTS);
+    mkdirSync(`${G.home}/.codex-work`, { recursive: true });
+    await v.load(cx);
+    await idle();
+    await click(v, "tc-page-approval");
+    await click(v, "tc-switch-2-a");
+    return v;
+  };
+  let v = await limited("work");
+  assert.equal(text(byId(v, "tc-resume.account")), "work account");
+  await click(v, "tc-continue-2-a");
+  assert.equal(v.error, null);
+  assert.match(sent()[0], /Continue with Codex, default model, account work\./);
+  assert.ok(sent()[0].endsWith(`: env CODEX_HOME=${G.home}/.codex-work codex --no-daemon "<brief>"`));
+  assert.equal(saved().note, "Developer continues with Codex (default model, account work)");
+  assert.equal(saved().roles.developer.account, "work");
+
+  // Not set up here, and set up with a folder that is missing.
+  for (const [name, said] of [["elsewhere", /Developer: Codex account "elsewhere" is not set up/], ["spare", /Developer: the folder of Codex account "spare" does not exist/]]) {
+    v = await limited(name);
+    const before = JSON.stringify(saved());
+    await click(v, "tc-continue-2-a");
+    assert.match(v.error, said);
+    assert.deepEqual([sent(), JSON.stringify(saved())], [[], before]);
   }
 });
 
