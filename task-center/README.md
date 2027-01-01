@@ -76,6 +76,12 @@ Once a day, when Task Center loads, tasks completed more than 30 days ago move t
 
 **Projects → Add Project…** asks for a folder, then for the repository type: **Single repository** or **With submodules**. The type is filled in from the folder, and you can change it.
 
+## Worker defaults
+
+In **Workers**, choose the agent, model, and effort (where supported) for each role. **All roles** changes all four at once. Under **Fallbacks**, choose an optional backup for each role or select **None** to remove it. **Use Fallback** fills in the **Resume…** or **Choose Agent…** form. You decide when to switch.
+
+**Save** updates the shared defaults in `projects.yaml`. **New** picks up the changes for inherited roles and keeps your custom choices. Project overrides and `projects.local.yaml` still take precedence. **Cancel** reloads the saved defaults.
+
 ## Default agents for a project
 
 Choose a project in **New** and its agents, models, and efforts are filled in. To set them for a project, press **Agents…** next to it under **Projects**, or pick others in **New** and press **Save as Project Default**. They are saved with the project, in `projects.yaml` or, for a private project, `projects.local.yaml`:
