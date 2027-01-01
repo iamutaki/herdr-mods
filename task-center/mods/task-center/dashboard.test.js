@@ -2226,3 +2226,92 @@ test("a failed task can be marked done, and then is completed", async () => {
     assert.match(body(v), /failed task 1/);
   }
 });
+
+const record = (id) => JSON.parse(readFileSync(`${G.home}/coord/tasks/${id}.json`));
+const write = (id, record) => writeFileSync(`${G.home}/coord/tasks/${id}.json`, JSON.stringify(record));
+const killed = () => G.runs.some(([name, a]) => name === "hc" && a[0] === "kill");
+
+test("a task goes from running to failed, through Resume, and to completed", async () => {
+  const v = await boot({ terminals: [live("working")], tasks: { "1-a": failedTask({ state: "running", note: "", roles }) } });
+  G.termFor = ({ name }) => root("t2", name);
+  await click(v, "tc-page-running");
+  assert.ok(byId(v, "tc-open-1-a"));
+  const fail = async () => { write("1-a", { ...record("1-a"), state: "failed", note: "No access" }); G.changed(); await idle(); };
+  await fail();
+  assert.match(body(v), /No tasks are running\./);
+  G.terminals[0].status = "idle";
+  await click(v, "tc-page-failed");
+  assert.match(body(v), /No access/);
+  await click(v, "tc-resume-1-a");
+  await click(v, "tc-resume-go-1-a");
+  assert.equal(v.error, null);
+  assert.deepEqual([record("1-a").state, record("1-a").terminal, record("1-a").note], ["running", "t2", "Resumed with Claude Code"]);
+  assert.equal(v.page, "running");
+  await fail();
+  await click(v, "tc-page-failed");
+  const before = Date.now();
+  await click(v, "tc-done-1-a");
+  assert.equal(record("1-a").state, "done");
+  assert.ok(Date.parse(record("1-a").finished) >= before);
+  assert.match(body(v), /No tasks have failed\./);
+});
+
+test("a failed task that shares its terminal with unfinished work is not resumed over it", async () => {
+  for (const state of ["running", "approval"]) {
+    const v = await boot({ terminals: [live("idle")], tasks: { "1-a": failedTask({ roles }), "0-b": failedTask({ state, title: "other", roles }) } });
+    await click(v, "tc-page-failed");
+    assert.deepEqual([...ids(v, "tc-resume-"), ...ids(v, "tc-recover-")], [], state);
+    await click(v, "tc-done-1-a");
+    assert.equal(record("1-a").state, "done");
+    assert.equal(record("0-b").state, state);
+    assert.equal(killed(), false);
+  }
+});
+
+test("Resume and Mark Done refuse a failed task whose file changed after it was shown", async () => {
+  for (const change of [{ note: "Another reason" }, { state: "done" }, { state: "running" }]) {
+    for (const action of ["done", "resume"]) {
+      const v = await boot({ terminals: [live("idle")], tasks: { "1-a": failedTask({ roles }) } });
+      await click(v, "tc-page-failed");
+      if (action === "resume") await click(v, "tc-resume-1-a");
+      write("1-a", { ...record("1-a"), ...change });
+      const written = record("1-a");
+      await click(v, action === "done" ? "tc-done-1-a" : "tc-resume-go-1-a");
+      assert.match(v.error, /changed/, `${action} ${JSON.stringify(change)}`);
+      assert.deepEqual(record("1-a"), written);
+      assert.equal(killed(), false);
+      assert.equal(G.runs.some(([name]) => name === "tab.new"), false);
+    }
+  }
+});
+
+test("failed tasks on the Dashboard: none, one, three, and more than shown", async () => {
+  for (const n of [0, 1, 3, 4]) {
+    const v = await boot({ tasks: many("failed", n) });
+    assert.equal(ids(v, "tc-dash-2026").length, Math.min(n, 3));
+    assert.equal(Boolean(byId(v, "tc-all-failed")), n > 3);
+    if (n > 3) { await click(v, "tc-all-failed"); assert.equal(v.page, "failed"); assert.equal(ids(v, "tc-done-").length, n); }
+  }
+});
+
+test("a failed task with an old or recent finished time is neither counted nor archived", async () => {
+  const old = new Date(Date.now() - 99 * 86400000).toISOString();
+  const v = await boot({ tasks: { "1-a": failedTask({ terminal: null, finished: now }), "0-b": failedTask({ terminal: null, finished: old }) } });
+  assert.match(body(v), /last 7 days\|0\|/);
+  assert.deepEqual(nums(v), [0, 0, 0, 2]);
+  assert.deepEqual([record("1-a").state, record("0-b").state], ["failed", "failed"]);
+  assert.equal(existsSync(`${G.home}/coord/tasks/archive`), false);
+});
+
+test("only the exact state failed counts, and another computer's task can't be marked done", async () => {
+  for (const state of ["Failed", "error", ["failed"]]) {
+    const v = await boot({ tasks: { "1-a": failedTask({ state }) } });
+    await click(v, "tc-page-failed");
+    assert.match(body(v), /No tasks have failed\./, String(state));
+  }
+  const v = await boot({ tasks: { "1-a": failedTask({ machine: { id: "o", name: "laptop" } }) } });
+  await click(v, "tc-page-failed");
+  assert.match(body(v), /alpha · On laptop/);
+  assert.deepEqual(ids(v, "tc-done-"), []);
+  assert.ok(byId(v, "tc-resume-1-a"));
+});
