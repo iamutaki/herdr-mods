@@ -2,7 +2,7 @@
 
 Give a coding task to a team of AI agents, answer their questions, and follow the work, all inside the [Herdr](https://herdr.dev) desktop app.
 
-![Dashboard: tasks that need approval, running tasks, and limits](task-center/screenshots/dashboard.png)
+![Dashboard: tasks that need approval, running tasks, the graph of agents, projects, and workers, and limits](task-center/screenshots/dashboard.png)
 
 ## Why use it
 
