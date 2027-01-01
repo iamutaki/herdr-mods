@@ -570,6 +570,52 @@ test("Resume keeps the mode and passes it on, also from another computer", async
   }
 });
 
+test("a mode picked while Start is saving is kept for the next request", async () => {
+  for (const [first, then, shown] of [["ask", "plan", "Plan"], ["task", "ask", "Ask"], ["plan", "task", "Task"]]) {
+    const v = await newTask();
+    G.termFor = ({ name }) => root("t1", name);
+    await pickMode(v, first);
+    v.start(cx);
+    v.choose("mode", then, cx);
+    await idle();
+    assert.equal(v.error, null);
+    assert.equal(taskRecord().mode, first);
+    assert.equal(launches()[0].task.includes("Mode:"), first !== "task");
+    await click(v, "tc-page-new");
+    assert.equal(text(byId(v, "tc-mode")), shown);
+  }
+});
+
+test("every way to resume passes on each mode", async () => {
+  const name = "alpha: running task 1";
+  const ways = {
+    stopped: { listed: exited(), record: { terminal: "t1" } },
+    replace: { listed: [root("t1", name, "idle")], record: { terminal: "t1" } },
+    recover: { listed: [], record: { terminal: null } },
+    remote: { listed: [], record: { terminal: "t1", machine: { id: "other", name: "Studio" } } },
+  };
+  for (const [way, { listed, record }] of Object.entries(ways)) {
+    for (const mode of ["ask", "plan", "task", { a: 1 }, "__proto__"]) {
+      const roles = { coordinator: { agent: "claude" } };
+      const v = await boot({ terminals: [...listed], tasks: { "1-a": task("running", 1, { task: "go", roles, mode, ...record }) } });
+      G.termFor = (a) => root("t2", a.name);
+      const saved = () => JSON.parse(readFileSync(`${G.home}/coord/tasks/1-a.json`));
+      assert.equal(v.resumeMode(v.tasks[0]), way);
+      await click(v, "tc-page-running");
+      const id = way === "recover" ? "recover" : "resume";
+      await click(v, `tc-${id}-1-a`);
+      await click(v, `tc-${id}-go-1-a`);
+      assert.equal(v.error, null, way);
+      assert.deepEqual(saved().mode, mode);
+      const sent = launches()[0].task;
+      assert.match(sent, /^You take over a task/);
+      const rule = mode === "ask" || mode === "plan" ? MODES[mode].rule : null;
+      assert.equal(sent.includes("Mode:"), Boolean(rule), `${way} ${JSON.stringify(mode)}`);
+      if (rule) assert.ok(sent.includes(`\n\n${rule}\n\nTask:\ngo`));
+    }
+  }
+});
+
 // Stands in for paste-image.sh: waits for `go`, then saves an "image". No clipboard is read.
 const fakePaste = (wait = false) => {
   mkdirSync(`${G.home}/apphome/mods/task-center`, { recursive: true });
