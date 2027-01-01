@@ -293,12 +293,16 @@ export function taskId(date, task) {
   return [date.toISOString().replace(/\D/g, "").slice(0, 17), slug].filter(Boolean).join("-");
 }
 
+// The role whose worker reached its usage limit, or undefined. An agent writes it.
+const limitedRole = (role) => (ROLE_KEYS.slice(1).includes(role) ? role : undefined);
+
 export function parseTask(file, text) {
   const id = file.split("/").at(-1).replace(/\.json$/, "");
   try {
     const t = JSON.parse(text);
     if (typeof t.title !== "string") throw new Error();
     const options = Array.isArray(t.options) ? t.options.filter((o) => typeof o === "string" && o.trim()) : [];
+    if (!limitedRole(t.limited)) delete t.limited;
     return { ...t, options, id, file };
   } catch {
     return { id, file, title: id, project: "", state: "approval", note: "This task file can't be read", options: [], broken: true };
@@ -346,8 +350,15 @@ export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for
 
 export const replied = (task, text) => `${named(task)} Reply${task.note ? ` to "${task.note}"` : ""}: ${text}`;
 
+// The person's choice of who takes over the worker that reached its limit.
+export const continued = (task, role, choice) => {
+  const { label, efforts } = AGENTS[choice.agent];
+  const picked = [label, choice.model || "default model", ...(efforts && choice.effort ? [`effort ${choice.effort}`] : [])].join(", ");
+  return `${named(task)} The ${role} reached its limit. Continue with ${picked}. End the old worker, then start the replacement from its checkpoint, in the same worktree, with exactly this command, and use it for the ${role} from now on: ${workerCommand(choice)}`;
+};
+
 // What a task asks. An answer belongs to one question and to no later one.
-export const question = ({ state, note, options }) => JSON.stringify([state, note ?? "", (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim())]);
+export const question = ({ state, note, options, limited }) => JSON.stringify([state, note ?? "", (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim()), ...(limitedRole(limited) ? [limited] : [])]);
 
 // Where a task belongs, from its file and its terminal (undefined when unverified).
 // `elsewhere`: the name of the other computer the task runs on.
@@ -428,10 +439,11 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     ...role("Reviewer", reviewer, fallbacks.reviewer),
     `Max parallel workers: ${workers}`,
     `Task file: ${file}`,
-    'Keep the task file current. Change only "state", "note", "options", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, or "done" when the task is finished. "note" says in one or two sentences what you need or what the result is. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
+    'Keep the task file current. Change only "state", "note", "options", "limited", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, or "done" when the task is finished. "note" says in one or two sentences what you need or what the result is. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
     `Checkpoint file: ${checkpoint}`,
     ...(flat ? [] : [`Worker briefs: ${base}/brief-<worker>.md`]),
-    `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, start a new one from its checkpoint. Ask the user before you switch it to a fallback command.`,
+    `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, start a new one from its checkpoint. Never switch a worker to another agent or command unless the user chose it.`,
+    'When a worker reaches a usage limit, set "state" to "approval", "limited" to "developer", "tester", or "reviewer", and "note" to what happened. "options" may hold choices that do not switch agents, such as waiting. Do not offer only the fallback command, because Task Center shows agent and model selectors and sends you the exact command. Then end the old worker, start the replacement with exactly that command from its checkpoint in the same worktree, and use it for that role from then on. Remove "limited" when you no longer ask about that limit.',
     "",
     "Task:",
     task.trim(),

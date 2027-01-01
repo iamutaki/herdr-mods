@@ -11,7 +11,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, addBlocks, addProject, addRemoved, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks } from "./core.js";
+import { MAX_IMAGES, AGENTS, addBlocks, addProject, addRemoved, approval, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -117,7 +117,9 @@ export default class TaskCenter extends View {
     this.draft = null; // the project being added
     this.editing = null; // the project whose default agents are edited: { name, roles }, roles being the New Task ones to put back
     this.removing = null; // the project whose removal waits for confirmation: { name }
-    this.resuming = null; // the task and action shown when the form opened
+    // The agent form of a card: the task and action shown when it opened, or the
+    // role of the worker that reached its limit.
+    this.resuming = null;
     this.drag = null; // where a drag of the task text's lower edge began
     this.taskSize = shared(TASK_SIZE) ?? null; // the height chosen by dragging
     this.reply = InputState.new({ placeholder: "Reply to the agent" });
@@ -829,10 +831,12 @@ export default class TaskCenter extends View {
   }
 
   // Changes fields of a task file, keeping what the agent wrote meanwhile.
-  async update(file, fields) {
+  // `change`: the fields, or a function of the file's content that returns them.
+  async update(file, change) {
     for (let tries = 3; ; tries--) {
       const text = await readTextFile(file);
       const record = JSON.parse(text);
+      const fields = typeof change === "function" ? change(record) : change;
       if (fields.terminal && record.terminal && record.terminal !== fields.terminal) throw new Error("The task already has a different terminal.");
       try {
         await writeTextFile(file, `${JSON.stringify({ ...record, ...fields }, null, 2)}\n`, text);
@@ -1019,11 +1023,34 @@ export default class TaskCenter extends View {
 
   toggleResume(task, mode, cx) {
     if (this.starting || !this.tasks.includes(task) || !mode || mode !== this.resumeMode(task)) return;
-    this.resuming = this.resuming?.task === task ? null : { task, mode };
+    this.resuming = this.resuming?.task === task && !this.resuming.role ? null : { task, mode };
     this.replyTo = null;
     this.open = null;
     this.roles.resume = { ...(task.roles?.coordinator ?? projectDefaults(this.registry, task.project).roles.coordinator) };
     cx.notify();
+  }
+
+  // The agents for the worker that reached its limit, starting with its own.
+  toggleSwitch(task, cx) {
+    const role = task.limited;
+    if (!this.registry || !this.tasks.includes(task) || !role) return;
+    const own = task.roles?.[role];
+    const usable = Object.hasOwn(AGENTS, own?.agent ?? "") && validModel(own.model ?? "");
+    this.resuming = this.resuming?.task === task && this.resuming.role ? null : { task, role };
+    this.replyTo = null;
+    this.open = null;
+    this.roles.resume = { model: "", effort: "", ...(usable ? own : projectDefaults(this.registry, task.project).roles[role]) };
+    cx.notify();
+  }
+
+  // Tells the coordinator who takes over, and keeps that choice for the role.
+  continueWorker(form, cx) {
+    if (form !== this.resuming) return;
+    const { task, role } = form;
+    const choice = { ...this.roles.resume };
+    if (!this.installed.includes(choice.agent)) return;
+    const note = `${role[0].toUpperCase()}${role.slice(1)} continues with ${AGENTS[choice.agent].label} (${choice.model || "default model"})`;
+    this.answer(task, continued(task, role, choice), note, cx, (record) => ({ roles: { ...record.roles, [role]: choice } }));
   }
 
   resume(form, cx, confirmed = false) {
@@ -1066,7 +1093,7 @@ export default class TaskCenter extends View {
           if (r.code !== 0) throw new Error(`The old agent could not be stopped: ${(r.stderr || r.stdout || "").trim()}`);
         }
         this.starting = task.file;
-        const record = { ...JSON.parse(text), ...fields, state: "running", note: `Resumed with ${AGENTS[coordinator.agent].label}`, options: [], terminal: null, ...(elsewhere ? { machine: shared(MACHINE), moved: new Date().toISOString() } : {}) };
+        const record = { ...JSON.parse(text), ...fields, state: "running", note: `Resumed with ${AGENTS[coordinator.agent].label}`, options: [], limited: undefined, terminal: null, ...(elsewhere ? { machine: shared(MACHINE), moved: new Date().toISOString() } : {}) };
         // A concurrent change must cancel this launch, not be overwritten by a retry.
         const saved = `${JSON.stringify(record, null, 2)}\n`;
         await writeTextFile(task.file, saved, text);
@@ -1090,7 +1117,7 @@ export default class TaskCenter extends View {
 
   // Sends the person's answer to the agent, once, and moves the task on.
   // `task` as it was shown: the answer is not sent when the file asks something else by now.
-  answer(task, text, note, cx) {
+  answer(task, text, note, cx, more = () => ({})) {
     if (this.answering) return;
     this.answering = true;
     this.attempt(cx, async () => {
@@ -1107,7 +1134,7 @@ export default class TaskCenter extends View {
         const r = await hc(["send", task.terminal, text]);
         if (r.code) throw new Error(`The answer was not sent: ${(r.stderr || r.stdout).trim()}`);
         this.replyTo = null;
-        await this.update(task.file, { state: "running", note, options: [] });
+        await this.update(task.file, (record) => ({ ...more(record), state: "running", note, options: [], limited: undefined }));
         delete this.choice[task.id];
         await this.loadTasks();
       } finally {
@@ -1511,12 +1538,25 @@ export default class TaskCenter extends View {
     })), ...older];
   }
 
+  // Why there may be nothing else to choose, or what to type.
+  agentHint(agent) {
+    const { label, models, list } = AGENTS[agent];
+    if (!this.installed.includes(agent)) return `${label} is not installed. Choose an installed agent.`;
+    const typed = !models && (!list || this.models[agent]?.length === 0);
+    if (this.installed.length === 1) return `Only ${label} is installed. ${typed ? "Type a model name in the model field" : "Choose another model"}, or install another agent to switch.`;
+    if (typed) return `${label} lists no models: a model name can be typed in the model field.`;
+  }
+
+  // The agent, model, and effort form, to resume the coordinator or, with a
+  // `role`, to continue the worker that reached its limit.
   resumeForm(t, form) {
-    const { task, mode } = form;
+    const { task, mode, role } = form;
     const recover = mode === "recover";
     const { agent, model, effort } = this.roles.resume;
     const { efforts, label: name } = AGENTS[agent];
-    const fallback = projectDefaults(this.registry, task.project).fallbacks.coordinator;
+    const fallback = projectDefaults(this.registry, task.project).fallbacks[role ?? "coordinator"];
+    const hint = this.agentHint(agent);
+    const installed = this.installed.includes(agent);
     const fields = [
       this.field(t, "resume.agent", this.installed.includes(agent) ? name : `${name} (not installed)`, true, this.agentIcon(agent)),
       this.field(t, "resume.model", model || "Default"),
@@ -1525,13 +1565,18 @@ export default class TaskCenter extends View {
     return v_flex().py(7).gap(6)
       .child(h_flex().px(5).gap(2).children(fields.map((el, i) => el.flex_grow([5, 4, 3][i]).flex_basis(0).justify_between())))
       .children(this.panel(t, "resume"))
-      .child(div().px(12).text_size(11.5).text_color(t.muted).child(recover
+      .child(div().px(12).text_size(11.5).text_color(t.muted).child(role
+        ? `The ${role} continues from its checkpoint with this choice, and keeps it for the rest of the task.`
+        : recover
         ? "Check Herdr first. Only continue if you have confirmed that the previous agent and its workers have stopped."
         : this.elsewhere(task) ? `Stop its agent on ${this.elsewhere(task)} first, and push its branch there: sync does not send code.`
         : `Continues from the last checkpoint.${mode === "replace" ? " The current agent and its workers are stopped first." : ""}`))
+      .children(hint ? [div().px(12).text_size(11.5).text_color(t.muted).child(hint)] : [])
       .child(h_flex().px(8).gap(6).justify_end()
         .children(fallback ? [this.button(t, `tc-fallback-${task.id}`, "Use Fallback", (_e, cx) => { this.roles.resume = { ...fallback }; this.open = null; cx.notify(); })] : [])
-        .child(this.button(t, `tc-${recover ? "recover" : "resume"}-go-${task.id}`, recover ? "I checked, resume" : "Resume", (_e, cx) => this.resume(form, cx, recover), { primary: true, enabled: !this.starting && this.installed.includes(agent) })));
+        .child(role
+          ? this.button(t, `tc-continue-${task.id}`, "Continue", (_e, cx) => this.continueWorker(form, cx), { primary: true, enabled: !this.answering && installed })
+          : this.button(t, `tc-${recover ? "recover" : "resume"}-go-${task.id}`, recover ? "I checked, resume" : "Resume", (_e, cx) => this.resume(form, cx, recover), { primary: true, enabled: !this.starting && installed })));
   }
 
   // A task with everything it says, and what can be done about it.
@@ -1547,6 +1592,9 @@ export default class TaskCenter extends View {
     const free = !this.answering;
     const choice = this.chosenOption(task);
     const choosing = canReply && task.options.length > 0;
+    // A worker reached its limit: Approve would not say who continues.
+    const limited = canReply && Boolean(task.limited);
+    const advice = mode ? " Resume… can continue with another agent or model, for example after a usage limit." : "";
     const canFinish = this.canFinish(placed);
     const hasActions = canFinish || mode || canReply;
     const detail = task.note || (canReply ? "The agent is waiting for you. Open it to see why." : label);
@@ -1566,7 +1614,7 @@ export default class TaskCenter extends View {
         .when(label === "Unknown" && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(live ? "Open the terminal to check what the agent is doing." : "The agent may still be running. Check its terminal and workers in Herdr before recovering.")))
         .when(waiting && (elsewhere || stopped), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
         .when(waiting && live && !canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)
-          .child(label === "Agent error" ? "The agent reported an error. Open it, or resume with another agent." : "The agent shows a prompt. Answer it in its terminal."))),
+          .child(`${label === "Agent error" ? "The agent reported an error. Open it." : "The agent shows a prompt. Answer it in its terminal."}${advice}`))),
       ...(choosing ? [v_flex().p(5).gap(1).children(task.options.map((option, i) =>
         h_flex().id(`tc-option-${task.id}-${i}`).px(7).py(6).gap(8).items_center().rounded(6).text_size(12.5).cursor_pointer()
           .hover((s) => s.bg(t.hover)).when(choice === option, (el) => el.bg(t.selected))
@@ -1581,15 +1629,16 @@ export default class TaskCenter extends View {
         .children(canReply ? [
           this.button(t, `tc-reply-${task.id}`, "Reply…", (_e, cx) => this.toggleReply(task, cx)),
           // Nothing to approve unless the agent said what it wants.
-          choosing ? this.button(t, `tc-choose-${task.id}`, "Send Choice", (_e, cx) => this.answer(task, chosen(task, choice), `Chosen: ${choice}`, cx), { primary: true, enabled: Boolean(choice) && free })
-          : this.button(t, `tc-approve-${task.id}`, "Approve", (_e, cx) => this.answer(task, approval(task), "Approved, continuing", cx), { primary: true, enabled: Boolean(task.note) && free }),
+          ...(choosing ? [this.button(t, `tc-choose-${task.id}`, "Send Choice", (_e, cx) => this.answer(task, chosen(task, choice), `Chosen: ${choice}`, cx), { primary: !limited, enabled: Boolean(choice) && free })]
+          : limited ? [] : [this.button(t, `tc-approve-${task.id}`, "Approve", (_e, cx) => this.answer(task, approval(task), "Approved, continuing", cx), { primary: true, enabled: Boolean(task.note) && free })]),
+          ...(limited ? [this.button(t, `tc-switch-${task.id}`, "Choose Agent…", (_e, cx) => this.toggleSwitch(task, cx), { primary: true })] : []),
         ] : [])] : []),
       ...(replying && this.replyTo.stale ? [div().px(12).py(7).text_size(11.5).line_height("16px").text_color(t.blocked)
         .child("The question changed while you were typing. Press Reply… to answer this one with your text.")] : []),
       ...(replying ? [h_flex().px(8).py(7).gap(6).items_center()
         .child(Input.new(this.reply).flex_1().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
         .child(this.button(t, `tc-send-${task.id}`, "Send", (_e, cx) => this.sendReply(cx), { primary: true, enabled: Boolean(this.reply.value().trim()) && free && !this.replyTo.stale }))] : []),
-      ...(mode && form?.task === task && form.mode === mode ? [this.resumeForm(t, form)] : []),
+      ...(form?.task === task && (form.role ? limited : mode && form.mode === mode) ? [this.resumeForm(t, form)] : []),
     ]);
   }
 

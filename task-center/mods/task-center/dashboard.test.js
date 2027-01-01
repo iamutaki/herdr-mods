@@ -1729,3 +1729,147 @@ test("a public removal is remembered when sync gains the name during the confirm
   assert.doesNotMatch(body(v), /No folder on this computer/);
   assert.doesNotMatch(body(v), /alpha/);
 });
+
+const limitedTask = (extra = {}) => ({ ...waiting("The developer reached its usage limit."), limited: "developer", roles: { coordinator: { agent: "claude", model: "", effort: "" }, developer: { agent: "claude", model: "opus", effort: "high" } }, ...extra });
+const saved = () => JSON.parse(readFileSync(`${G.home}/coord/tasks/2-a.json`));
+const limitedBoot = async (extra, { bins = ["opencode", "codex"], terminals = idleTerminal() } = {}) => {
+  const v = await boot({ terminals, tasks: { "2-a": limitedTask(extra) } });
+  writeFileSync(`${G.home}/coord/projects.yaml`, yaml(["alpha"]).replace("  developer:\n    agent: claude\n", "  developer:\n    agent: claude\n    fallback:\n      agent: opencode\n"));
+  await withBins(v, bins);
+  await click(v, "tc-page-approval");
+  return v;
+};
+
+test("a limited worker offers Choose Agent instead of Approve, starting with its own choice", async () => {
+  const v = await limitedBoot();
+  assert.equal(byId(v, "tc-approve-2-a"), undefined);
+  assert.ok(byId(v, "tc-reply-2-a").a.on_click);
+  assert.equal(byId(v, "tc-switch-2-a").a.bg, "accent");
+  await click(v, "tc-switch-2-a");
+  assert.equal(text(byId(v, "tc-resume.agent")), "Claude Code");
+  assert.equal(text(byId(v, "tc-resume.model")), "opus");
+  assert.equal(text(byId(v, "tc-resume.effort")), "high");
+  assert.match(body(v), /The developer continues from its checkpoint.*rest of the task/);
+  assert.doesNotMatch(body(v), /is installed/);
+  await click(v, "tc-switch-2-a");
+  assert.equal(byId(v, "tc-continue-2-a"), undefined);
+
+  // Without the role's own choice, the project default.
+  const w = await limitedBoot({ roles: undefined });
+  await click(w, "tc-switch-2-a");
+  assert.equal(text(byId(w, "tc-resume.agent")), "Claude Code");
+  assert.equal(text(byId(w, "tc-resume.model")), "Default");
+});
+
+test("Continue sends the chosen command once and saves the choice for the role", async () => {
+  const v = await limitedBoot();
+  await click(v, "tc-switch-2-a");
+  await click(v, "tc-fallback-2-a");
+  assert.equal(text(byId(v, "tc-resume.agent")), "OpenCode");
+  // Any other installed agent and model, not only the fallback.
+  await pickCodex(v, "resume", "other-model");
+  // What the coordinator wrote meanwhile stays.
+  put("The developer reached its usage limit.", { ...limitedTask(), extra: "kept" });
+  await v.loadTasks();
+  await click(v, "tc-switch-2-a");
+  await pickCodex(v, "resume", "other-model");
+  const go = byId(v, "tc-continue-2-a");
+  go.a.on_click({}, cx);
+  go.a.on_click({}, cx);
+  await idle();
+  assert.equal(v.error, null);
+  assert.equal(sent().length, 1);
+  assert.match(sent()[0], /\(2-a\)\. The developer reached its limit\. Continue with Codex, other-model\./);
+  assert.ok(sent()[0].endsWith(`: codex --no-daemon --model other-model "<brief>"`));
+  const record = saved();
+  assert.deepEqual([record.state, record.note, record.options, "limited" in record, record.extra], ["running", "Developer continues with Codex (other-model)", [], false, "kept"]);
+  assert.deepEqual(record.roles, { ...limitedTask().roles, developer: { agent: "codex", model: "other-model", effort: "" } });
+  assert.equal(byId(v, "tc-continue-2-a"), undefined);
+});
+
+test("Continue sends nothing after the question changed, and a failed send keeps the form", async () => {
+  for (const next of [{ limited: "tester" }, { limited: undefined }, { note: "Another question" }]) {
+    const v = await limitedBoot();
+    await click(v, "tc-switch-2-a");
+    put("The developer reached its usage limit.", { ...limitedTask(), ...next });
+    const before = saved();
+    await click(v, "tc-continue-2-a");
+    assert.deepEqual(sent(), []);
+    assert.match(v.error, /changed before your answer/);
+    assert.deepEqual(saved(), before);
+    assert.equal(byId(v, "tc-continue-2-a"), undefined);
+  }
+  const v = await limitedBoot();
+  await click(v, "tc-switch-2-a");
+  const before = saved();
+  G.hcFails = true;
+  await click(v, "tc-continue-2-a");
+  assert.match(v.error, /answer was not sent/);
+  assert.deepEqual(saved(), before);
+  assert.ok(byId(v, "tc-continue-2-a").a.on_click);
+});
+
+test("Reply, Send Choice, and Resume clear limited; options are not the primary action", async () => {
+  const replying = await limitedBoot();
+  await click(replying, "tc-reply-2-a");
+  replying.reply.set_value("wait");
+  await click(replying, "tc-send-2-a");
+  assert.deepEqual([saved().state, "limited" in saved()], ["running", false]);
+
+  const choosing = await limitedBoot({ options: ["Wait"] });
+  assert.equal(byId(choosing, "tc-choose-2-a").a.bg, "raised");
+  await click(choosing, "tc-option-2-a-0");
+  await click(choosing, "tc-choose-2-a");
+  assert.deepEqual([saved().note, "limited" in saved()], ["Chosen: Wait", false]);
+
+  const resuming = await limitedBoot();
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  G.terminals[0].labels = { where: "s / alpha: Same title" };
+  await click(resuming, "tc-switch-2-a");
+  await click(resuming, "tc-resume-2-a");
+  assert.equal(byId(resuming, "tc-continue-2-a"), undefined);
+  await click(resuming, "tc-resume-go-2-a");
+  assert.equal(resuming.error, null);
+  assert.equal("limited" in saved(), false);
+});
+
+test("a task without a valid limited, or on another computer, has no Choose Agent", async () => {
+  for (const extra of [{ limited: undefined }, { limited: "coordinator" }, { limited: 3 }]) {
+    const v = await limitedBoot(extra);
+    assert.equal(byId(v, "tc-switch-2-a"), undefined);
+    assert.ok(byId(v, "tc-approve-2-a").a.on_click);
+  }
+  const v = await limitedBoot({ machine: { id: "o", name: "laptop" } });
+  assert.equal(byId(v, "tc-switch-2-a"), undefined);
+  assert.equal(byId(v, "tc-approve-2-a"), undefined);
+});
+
+test("the agent form says why there is nothing else to choose", async () => {
+  const only = await limitedBoot({}, { bins: [] });
+  await click(only, "tc-switch-2-a");
+  assert.match(body(only), /Only Claude Code is installed\. Choose another model, or install another agent to switch\./);
+  await click(only, "tc-fallback-2-a");
+  assert.match(body(only), /OpenCode is not installed\. Choose an installed agent\./);
+  assert.equal(byId(only, "tc-continue-2-a").a.on_click, undefined);
+
+  const v = await limitedBoot();
+  await click(v, "tc-switch-2-a");
+  await pickCodex(v, "resume");
+  assert.match(body(v), /Codex lists no models: a model name can be typed/);
+
+  const resume = await boot({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
+  await click(resume, "tc-page-running");
+  await click(resume, "tc-resume-1-a");
+  assert.match(body(resume), /Only Claude Code is installed/);
+});
+
+test("a blocked or failed coordinator mentions Resume only when it is offered", async () => {
+  for (const status of ["blocked", "error"]) {
+    for (const parent of [undefined, "t0"]) {
+      const v = await boot({ terminals: [{ address: "t1", state: "live", status, parent, labels: { where: "s / alpha: running task 1" } }], tasks: { "1-a": task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } }) } });
+      await click(v, "tc-page-approval");
+      assert.equal(Boolean(byId(v, "tc-resume-1-a")), !parent);
+      assert.equal(/Resume… can continue with another agent or model, for example after a usage limit/.test(body(v)), !parent);
+    }
+  }
+});

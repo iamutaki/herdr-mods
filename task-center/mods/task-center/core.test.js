@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, archiveMonth, archiveTasks, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage } from "./core.js";
+import { AGENTS, archiveMonth, archiveTasks, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -445,4 +445,38 @@ test("a sync failure after the move leaves the files moved and no stamp", async 
   assert.deepEqual(calls, [false, true]);
   assert.deepEqual(b.list(), ["archive/2026-03/1.json"]);
   assert.equal(existsSync(join(b.root, "state", "x.done")), false);
+});
+
+test("keeps limited only for a worker role, as part of the question", () => {
+  const read = (limited) => parseTasks(`\x1e/t/1.json\n${JSON.stringify({ title: "A", state: "approval", note: "Q", limited })}`)[0];
+  const plain = { state: "approval", note: "Q", options: [] };
+  for (const role of ["developer", "tester", "reviewer"]) {
+    assert.equal(read(role).limited, role);
+    assert.notEqual(question(read(role)), question(plain));
+  }
+  for (const bad of ["coordinator", "Developer", "", 1, ["tester"], null, { role: "tester" }]) {
+    assert.ok(!("limited" in read(bad)), JSON.stringify(bad));
+    assert.equal(question({ ...plain, limited: bad }), question(plain));
+  }
+  assert.equal(question(plain), '["approval","Q",[]]');
+});
+
+test("the text for a limited worker names the task, role, choice, and exact command", () => {
+  const task = { id: "1-a", title: "Same" };
+  const say = continued(task, "tester", { agent: "claude", model: "opus", effort: "high" });
+  assert.match(say, /^Task: "Same" \(1-a\)\. The tester reached its limit\. Continue with Claude Code, opus, effort high\./);
+  assert.ok(say.endsWith(`: claude --model opus --effort high "<brief>"`));
+  const other = continued(task, "developer", { agent: "opencode", model: "", effort: "high" });
+  assert.match(other, /Continue with OpenCode, default model\./);
+  assert.ok(other.endsWith(`: opencode mini --prompt "<brief>"`));
+});
+
+test("the coordinator is told to report a worker's limit and not to offer only the fallback", () => {
+  const c = { agent: "claude", model: "", effort: "" };
+  const m = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, fallbacks: { developer: { agent: "opencode" } }, workers: 1, file: "/t/1.json" });
+  assert.match(m, /Change only "state", "note", "options", "limited", and "finished"/);
+  assert.match(m, /"limited" to "developer", "tester", or "reviewer"/);
+  assert.match(m, /Do not offer only the fallback/);
+  assert.match(m, /Never switch a worker .* unless the user chose it/);
+  assert.match(m, /^Developer fallback: opencode mini --prompt "<brief>"$/m);
 });
