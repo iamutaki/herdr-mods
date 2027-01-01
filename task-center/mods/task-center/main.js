@@ -513,9 +513,9 @@ export default class TaskCenter extends View {
         .child(div().truncate().text_size(12).line_height("16px").child(name))
         .children(state ? [h_flex().min_w(0).gap(4).items_center().text_size(11).line_height("14px").text_color(t.muted)
           .child(this.statusMark(t, state))
-          // The status stays whole: the icon also says which agent it is.
-          .children(who ? [div().min_w(0).truncate().child(who), div().flex_none().child("·")] : [])
-          .child(div().flex_none().max_w("75%").truncate().child(state.label))] : []));
+          // The agent gets only the room the status leaves: the icon names it too.
+          .child(div().min_w(0).truncate().child(state.label))
+          .children(who ? [div().flex_1().flex_basis(0).min_w(0).truncate().child(`· ${who}`)] : [])] : []));
   }
 
   // Nodes hung from one vertical line, drawn with 1 px boxes. The line comes from

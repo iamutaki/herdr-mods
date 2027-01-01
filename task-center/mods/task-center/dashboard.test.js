@@ -2373,14 +2373,14 @@ test("the Dashboard graph links the coordinator, agents, projects, and workers, 
     v.width = width;
     assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "worker-t2", "agent-1-b", "project-1-b-0"]);
     assert.equal(text(byId(v, "tc-graph-root")), "Coordinator");
-    assert.equal(text(byId(v, "tc-graph-agent-2-a")), "running task 1|Claude Code|·|Working");
+    assert.equal(text(byId(v, "tc-graph-agent-2-a")), "running task 1|Working|· Claude Code");
     assert.equal(text(byId(v, "tc-graph-project-2-a-0")), "alpha");
-    assert.equal(text(byId(v, "tc-graph-worker-t2")), "builder|Claude Code|·|Working");
+    assert.equal(text(byId(v, "tc-graph-worker-t2")), "builder|Working|· Claude Code");
     assert.equal(text(byId(v, "tc-graph-agent-1-b")), "running task 2|On laptop");
     G.terminals[1].status = "blocked";
-    assert.match(text(byId(v, "tc-graph-worker-t2")), /Waiting for you$/);
+    assert.match(text(byId(v, "tc-graph-worker-t2")), /\|Waiting for you\|/);
     G.terminals.push(working("t3", { parent: "t1", report: undefined, program: { key: "codex", agent: true } }));
-    assert.equal(text(byId(v, "tc-graph-worker-t3")), "Codex|Codex|·|Working");
+    assert.equal(text(byId(v, "tc-graph-worker-t3")), "Codex|Working|· Codex");
     G.terminals.splice(1);
     assert.deepEqual(ids(v, "tc-graph-worker-"), []);
   }
@@ -2413,10 +2413,23 @@ test("the Dashboard graph follows task files: a shared terminal, a finished task
   };
   await write("1-b", task("approval", 2, { terminal: "t1", project: "beta" }));
   assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "project-2-a-1", "worker-t2"]);
-  assert.equal(text(byId(v, "tc-graph-agent-2-a")), "2 tasks|Claude Code|·|Needs approval");
+  assert.equal(text(byId(v, "tc-graph-agent-2-a")), "2 tasks|Needs approval|· Claude Code");
   await write("1-b", task("done", 2, { terminal: "t1" }));
   assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "worker-t2"]);
   await write("2-a", task("done", 1, { terminal: "t1" }));
   assert.deepEqual(graphIds(v), []);
   assert.match(body(v), /Agents\|No unfinished tasks\./);
+});
+
+test("the Dashboard graph shows a waiting worker on its agent, at any depth", async () => {
+  for (const depth of [1, 2]) {
+    const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1", name: "builder" }), working("t3", { parent: "t2", name: "helper" })],
+      tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
+    G.terminals[depth].status = "blocked";
+    assert.equal(text(byId(v, "tc-graph-agent-1-a")), "running task 1|Worker waiting for you|· Claude Code");
+    assert.deepEqual(ids(v, "tc-graph-worker-"), ["tc-graph-worker-t2"]);
+    assert.equal(text(byId(v, "tc-graph-worker-t2")), `builder|${depth === 1 ? "Waiting for you" : "Working"}|· Claude Code`);
+    await click(v, "tc-graph-agent-1-a");
+    assert.equal(v.page, "approval");
+  }
 });
