@@ -38,6 +38,10 @@ And replace the `sheet` children, `main` and `panel`, with these two. The first 
 
 Without the panel, the button opens Task Center as a window.
 
+## The dashboard's graph
+
+Under **Agents**, the dashboard links the coordinator to the agent of each unfinished task, and each agent to its project and to the workers it started that are still running. Tasks that share a terminal share one agent. A task from another computer says where it runs and shows no workers. Click an agent to open its task's page. In a narrow window or panel the graph runs from top to bottom.
+
 ## Images
 
 In **New**, paste an image, drop image files on the text, or press **Add Image…** (PNG, JPEG, GIF, or WebP, up to 10). They are copied into the task's folder, so they stay with the task, and the coordinator is told to open them first. Sync does not send images. Pasting on Linux needs `wl-paste` or `xclip`.

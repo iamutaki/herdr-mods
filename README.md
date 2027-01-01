@@ -9,6 +9,7 @@ Give a coding task to a team of AI agents, answer their questions, and follow th
 - **You choose who does what.** Pick the agent, model, and effort for the coordinator, developer, tester, and reviewer.
 - **Each project remembers its agents.** Choose the project, describe the work, and start.
 - **You see when you are needed.** The dashboard lists tasks that wait for you first, then running ones.
+- **You see who does what.** A graph on the dashboard links each unfinished task's agent to its project and workers, with their status.
 - **Work can continue after an agent stops.** Resume from the last checkpoint, with the same agent or another one.
 - **You see your limits.** 5-hour and weekly use of Claude Code and Codex, and when they reset.
 - **Your tasks can follow you.** Optional sync between computers through your own private repository.
