@@ -90,7 +90,7 @@ const WHY = `why() { if [ -d "$1" ]; then echo folder; elif [ ! -e "$1" ]; then 
 const REFUSED = {
   folder: "is a folder. Only files can be attached.",
   special: "is not a regular file and can't be attached.",
-  unreadable: "can't be read. Remove it or add it again.",
+  unreadable: "can't be read.",
   large: `is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
 };
 const baseName = (path) => path.replace(/\/+$/, "").split("/").at(-1);

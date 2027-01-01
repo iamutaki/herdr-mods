@@ -3830,6 +3830,7 @@ test("what can't be attached is named, when added and at Start", async () => {
   truncateSync(big, 100 * 1024 * 1024 + 1);
   await drop(v, [`${G.home}/dir/`, good, `${G.home}/gone.txt`, "/dev/null", locked, big]);
   assert.deepEqual(v.attached.map((a) => a.path), [good]);
+  assert.doesNotMatch(v.error, /Remove it/);
   for (const said of [/dir is a folder/, /gone\.txt can't be read/, /null is not a regular file/, /locked\.txt can't be read/, /big\.bin is larger than 100 MB/]) assert.match(v.error, said);
   // Exactly the limit is fine.
   truncateSync(big, 100 * 1024 * 1024);
