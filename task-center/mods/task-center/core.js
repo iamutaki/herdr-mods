@@ -373,6 +373,9 @@ export function blockedWorker(address, terminals) {
   }
 }
 
+// What a terminal's status is called.
+export const statusLabel = (status) => ({ working: "Working", idle: "Idle", done: "Idle", blocked: "Waiting for you", error: "Agent error" })[status] ?? "Unknown";
+
 // Where a task belongs, from its file and its terminal (undefined when unverified).
 // `elsewhere`: the name of the other computer the task runs on.
 // `together`: other unfinished tasks run in the same terminal.
@@ -389,14 +392,14 @@ export function placeTask(task, terminal, elsewhere, together = false, starting 
     if (terminal?.state === "finished") return { page, label: "Stopped", stopped: true };
     return { page, label: "Unknown" };
   }
-  if (terminal.status === "error") return { page: "approval", label: "Agent error" };
-  if (terminal.status === "blocked") return { page: "approval", label: "Waiting for you" };
+  const label = statusLabel(terminal.status);
+  if (terminal.status === "error" || terminal.status === "blocked") return { page: "approval", label };
   // The agent works again after an answer, whether or not it updated the file.
   // With several tasks in one terminal it may work on another one, so this one still waits.
   if (task.state === "approval" && (together || terminal.status !== "working")) return { page, label: "Needs approval", canReply: true };
   if (worker) return { page: "approval", label: "Worker waiting for you", worker };
-  if (terminal.status === "working") return { page: "running", label: "Working" };
-  return { page, label: ["idle", "done"].includes(terminal.status) ? "Idle" : "Unknown" };
+  if (terminal.status === "working") return { page: "running", label };
+  return { page, label };
 }
 
 export const MAX_IMAGES = 10;
