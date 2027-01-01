@@ -1541,6 +1541,7 @@ export default class TaskCenter extends View {
   // Why there may be nothing else to choose, or what to type.
   agentHint(agent) {
     const { label, models, list } = AGENTS[agent];
+    if (!this.installed.length) return "No supported agent is installed. Install one to continue.";
     if (!this.installed.includes(agent)) return `${label} is not installed. Choose an installed agent.`;
     const typed = !models && (!list || this.models[agent]?.length === 0);
     if (this.installed.length === 1) return `Only ${label} is installed. ${typed ? "Type a model name in the model field" : "Choose another model"}, or install another agent to switch.`;

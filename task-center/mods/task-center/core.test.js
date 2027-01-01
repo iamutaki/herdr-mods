@@ -309,6 +309,13 @@ test("names the agents of a task once, coordinator first", () => {
   assert.deepEqual(["claude-code", "cursor-agent", "opencode", "vim", "toString", null, undefined].map((app) => taskAgents({}, app)[0]?.agent), ["claude", "cursor", "opencode", undefined, undefined, undefined, undefined]);
   // What was chosen counts, not what runs in the terminal by now.
   assert.equal(taskAgents({ roles }, "cursor")[0].agent, "claude");
+  // Without a valid coordinator the terminal's app is it, also beside workers.
+  for (const coordinator of [undefined, { agent: "vim" }]) {
+    const workers = { coordinator, developer: { agent: "opencode" } };
+    assert.deepEqual(taskAgents({ roles: workers }, "claude-code"), [{ agent: "claude", roles: ["Coordinator"] }, { agent: "opencode", roles: ["Developer"] }]);
+    assert.deepEqual(taskAgents({ roles: workers }, "opencode"), [{ agent: "opencode", roles: ["Coordinator", "Developer"] }]);
+    assert.deepEqual(taskAgents({ roles: workers }, "vim"), [{ agent: "opencode", roles: ["Developer"] }]);
+  }
 });
 
 const NOW = Date.parse("2026-06-15T00:00:00Z");
@@ -477,6 +484,7 @@ test("the coordinator is told to report a worker's limit and not to offer only t
   assert.match(m, /Change only "state", "note", "options", "limited", and "finished"/);
   assert.match(m, /"limited" to "developer", "tester", or "reviewer"/);
   assert.match(m, /Do not offer only the fallback/);
+  assert.match(m, /If a worker stops early, except on a usage limit, start a new one/);
   assert.match(m, /Never switch a worker .* unless the user chose it/);
   assert.match(m, /^Developer fallback: opencode mini --prompt "<brief>"$/m);
 });

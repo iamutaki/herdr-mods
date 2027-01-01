@@ -1916,3 +1916,26 @@ test("Continue sends nothing after the task moved to another terminal", async ()
   assert.deepEqual(sent(), []);
   assert.match(v.error, /changed before your answer/);
 });
+
+test("the agent form says when no supported agent is installed", async () => {
+  const v = await limitedBoot({}, { bins: [] });
+  rmSync(`${G.home}/bin/claude`);
+  await v.load(cx);
+  await click(v, "tc-switch-2-a");
+  assert.match(body(v), /No supported agent is installed\. Install one to continue\./);
+  assert.doesNotMatch(body(v), /Choose an installed agent/);
+  assert.equal(byId(v, "tc-continue-2-a").a.on_click, undefined);
+});
+
+test("Continue on a task without roles keeps the terminal's Coordinator icon and writes no coordinator", async () => {
+  const v = await limitedBoot({ roles: undefined }, { terminals: [{ ...idleTerminal()[0], app: "claude-code" }] });
+  const agents = () => byId(v, "tc-agents-of-2-a")?.a.tooltip;
+  assert.equal(agents(), "Claude Code: Coordinator");
+  await click(v, "tc-switch-2-a");
+  await click(v, "tc-fallback-2-a");
+  await click(v, "tc-continue-2-a");
+  assert.equal(v.error, null);
+  await click(v, "tc-page-running");
+  assert.equal(agents(), "Claude Code: Coordinator. OpenCode: Developer");
+  assert.deepEqual(Object.keys(saved().roles), ["developer"]);
+});

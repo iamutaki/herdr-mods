@@ -395,20 +395,22 @@ export const isTaskImage = (name, id) => [`${id}.image-`, `${id}/image-`].some((
 export const taskImages = (images, id) => (Array.isArray(images) ? images.filter((n) => typeof n === "string" && isTaskImage(n, id)) : []);
 
 // The agents chosen for a task, coordinator first: [{ agent, roles }], `roles`
-// naming who does what. A task without choices was made by an agent itself:
-// `app` is what runs in its terminal.
+// naming who does what. A task without a chosen coordinator was made by an agent
+// itself: `app`, what runs in its terminal, is that coordinator.
 export function taskAgents(task, app) {
+  const own = app?.replace(/-(code|agent|cli)$/, "");
+  const roles = Object.hasOwn(AGENTS, task.roles?.coordinator?.agent ?? "") || !Object.hasOwn(AGENTS, own ?? "")
+    ? task.roles : { ...task.roles, coordinator: { agent: own } };
   const found = [];
   for (const role of ROLE_KEYS) {
-    const { agent, model } = task.roles?.[role] ?? {};
+    const { agent, model } = roles?.[role] ?? {};
     if (!Object.hasOwn(AGENTS, agent ?? "")) continue;
     const text = `${role[0].toUpperCase()}${role.slice(1)}${model ? ` (${model})` : ""}`;
     const same = found.find((f) => f.agent === agent);
     if (same) same.roles.push(text);
     else found.push({ agent, roles: [text] });
   }
-  const own = app?.replace(/-(code|agent|cli)$/, "");
-  return found.length || !Object.hasOwn(AGENTS, own ?? "") ? found : [{ agent: own, roles: ["Coordinator"] }];
+  return found;
 }
 
 // `flat`: a task from before tasks had folders keeps its files beside its record.
@@ -442,7 +444,7 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     'Keep the task file current. Change only "state", "note", "options", "limited", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, or "done" when the task is finished. "note" says in one or two sentences what you need or what the result is. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
     `Checkpoint file: ${checkpoint}`,
     ...(flat ? [] : [`Worker briefs: ${base}/brief-<worker>.md`]),
-    `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, start a new one from its checkpoint. Never switch a worker to another agent or command unless the user chose it.`,
+    `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, except on a usage limit, start a new one from its checkpoint. Never switch a worker to another agent or command unless the user chose it.`,
     'When a worker reaches a usage limit, set "state" to "approval", "limited" to "developer", "tester", or "reviewer", and "note" to what happened. "options" may hold choices that do not switch agents, such as waiting. Do not offer only the fallback command, because Task Center shows agent and model selectors and sends you the exact command. Then end the old worker, start the replacement with exactly that command from its checkpoint in the same worktree, and use it for that role from then on. Remove "limited" when you no longer ask about that limit.',
     "",
     "Task:",
