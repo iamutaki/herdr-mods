@@ -836,3 +836,13 @@ test("saving defaults writes, changes and removes the account", () => {
   assert.equal(after.roles.coordinator.account, "work");
   assert.equal(after.fallbacks.tester.account, "spare");
 });
+
+test("what sync sends of projects.local.yaml has no account folder", () => {
+  const account = "codex_accounts:\n  work: ~/.codex-work\n";
+  const project = "projects:\n  secret:\n    path: /srv/secret\n    defaults:\n      developer:\n        agent: codex\n        account: work\n";
+  for (const text of [account + project, project + account]) {
+    const sent = addBlocks("", new Map([...projectBlocks(text)].map(([name, block]) => [name, withoutPath(block)])));
+    assert.match(sent, /account: work/);
+    assert.doesNotMatch(sent, /codex_accounts|codex-work|\/srv/);
+  }
+});
