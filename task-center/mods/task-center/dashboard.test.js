@@ -2401,6 +2401,15 @@ test("a failed task has a red dot that does not pulse", async () => {
 
 const working = (address, extra) => ({ address, parent: null, state: "live", status: "working", report: { app: "claude-code" }, labels: {}, ...extra });
 const graphIds = (v) => ids(v, "tc-graph-").map((id) => id.slice("tc-graph-".length));
+const graphNodes = (v) => walk(v.render()).filter((n) => n.a?.id?.startsWith("tc-graph-"));
+const centre = (n) => [n.a.left + n.a.w / 2, n.a.top + n.a.h / 2];
+const places = (v) => Object.fromEntries(graphNodes(v).map((n) => [n.a.id.slice(9), [n.a.left, n.a.top]]));
+// The painted lines, each as the two nodes whose centres it joins.
+const graphLines = (v) => {
+  const at = graphNodes(v).map((n) => [n.a.id.slice(9), ...centre(n)]);
+  const end = ([, x, y]) => at.find((n) => Math.abs(n[1] - x) < 0.01 && Math.abs(n[2] - y) < 0.01)[0];
+  return walk(v.render()).filter((n) => n.kind === "path").flatMap(({ arg }) => arg.path.points.flatMap((p, i, all) => (i % 2 ? [[end(all[i - 1]), end(p)].sort().join(" ")] : []))).sort();
+};
 
 test("the Dashboard graph links the coordinator, agents, projects, and workers, and follows terminals()", async () => {
   for (const width of [720, 560, 450]) {
@@ -2409,10 +2418,11 @@ test("the Dashboard graph links the coordinator, agents, projects, and workers, 
       "1-b": task("running", 2, { terminal: "t1", machine: { id: "o", name: "laptop" } }),
     } });
     v.width = width;
-    assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "worker-t2", "agent-1-b", "project-1-b-0"]);
+    assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-alpha", "worker-t2", "agent-1-b"]);
+    assert.deepEqual(graphLines(v), ["agent-1-b project-alpha", "agent-1-b root", "agent-2-a project-alpha", "agent-2-a root", "agent-2-a worker-t2", "project-alpha worker-t2"]);
     assert.equal(text(byId(v, "tc-graph-root")), "Coordinator");
     assert.equal(text(byId(v, "tc-graph-agent-2-a")), "running task 1|Working|· Claude Code");
-    assert.equal(text(byId(v, "tc-graph-project-2-a-0")), "alpha");
+    assert.equal(text(byId(v, "tc-graph-project-alpha")), "alpha");
     assert.equal(text(byId(v, "tc-graph-worker-t2")), "builder|Working|· Claude Code");
     assert.equal(text(byId(v, "tc-graph-agent-1-b")), "running task 2|On laptop");
     G.terminals[1].status = "blocked";
@@ -2433,7 +2443,7 @@ test("the Dashboard graph's agents open their task's page; other nodes do nothin
     assert.equal(v.page, page);
   }
   v.page = "dashboard";
-  for (const id of ["tc-graph-root", "tc-graph-project-2-a-0", "tc-graph-worker-t3"]) assert.equal(byId(v, id).a.on_click, undefined, id);
+  for (const id of ["tc-graph-root", "tc-graph-project-alpha", "tc-graph-worker-t3"]) assert.equal(byId(v, id).a.on_click, undefined, id);
 });
 
 test("the Dashboard graph is a short text when nothing is running or needs approval", async () => {
@@ -2445,9 +2455,9 @@ test("the Dashboard graph is a short text when nothing is running or needs appro
 test("the Dashboard graph leaves failed tasks out, also one that shares a running agent's terminal", async () => {
   const failed = task("failed", 1, { terminal: "t1", project: "beta" });
   const v = await boot({ terminals: [working("t1")], tasks: { "2-a": failed, "1-b": task("running", 2, { terminal: "t1" }) } });
-  assert.deepEqual(graphIds(v), ["root", "agent-1-b", "project-1-b-0"]);
+  assert.deepEqual(graphIds(v), ["root", "agent-1-b", "project-alpha"]);
   assert.equal(text(byId(v, "tc-graph-agent-1-b")), "running task 2|Working|· Claude Code");
-  assert.equal(text(byId(v, "tc-graph-project-1-b-0")), "alpha");
+  assert.equal(text(byId(v, "tc-graph-project-alpha")), "alpha");
   const only = await boot({ terminals: [working("t1")], tasks: { "2-a": failed } });
   assert.deepEqual(graphIds(only), []);
   assert.match(body(only), /Agents\|Nothing is running or needs approval\./);
@@ -2466,10 +2476,12 @@ test("the Dashboard graph follows task files: a shared terminal, a finished task
     await idle();
   };
   await write("1-b", task("approval", 2, { terminal: "t1", project: "beta" }));
-  assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "project-2-a-1", "worker-t2"]);
+  assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-alpha", "project-beta", "worker-t2"]);
   assert.equal(text(byId(v, "tc-graph-agent-2-a")), "2 tasks|Needs approval|· Claude Code");
+  // With two projects it is unknown which one a worker is on.
+  assert.deepEqual(graphLines(v), ["agent-2-a project-alpha", "agent-2-a project-beta", "agent-2-a root", "agent-2-a worker-t2"]);
   await write("1-b", task("done", 2, { terminal: "t1" }));
-  assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "worker-t2"]);
+  assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-alpha", "worker-t2"]);
   await write("2-a", task("done", 1, { terminal: "t1" }));
   assert.deepEqual(graphIds(v), []);
   assert.match(body(v), /Agents\|Nothing is running or needs approval\./);
@@ -2488,14 +2500,42 @@ test("the Dashboard graph shows a waiting worker on its agent, at any depth", as
   }
 });
 
-test("the Dashboard graph has three columns from 672 px at 100% zoom, and is a tree below", async () => {
-  const v = await boot({ terminals: [working("t1")], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
-  for (const [width, zoom, columns] of [[720, 1, true], [672, 1, true], [671, 1, false], [640, 1, false], [840, 1.25, true], [839, 1.25, false]]) {
+// Two agents with a worker each on alpha, and one on beta.
+const shared = () => boot({
+  terminals: [working("t1"), working("t2"), working("t3"), working("t4", { parent: "t1" }), working("t5", { parent: "t2" })],
+  tasks: { "1-a": task("running", 1, { terminal: "t1" }), "2-b": task("running", 2, { terminal: "t2" }), "3-c": task("running", 3, { terminal: "t3", project: "beta" }) },
+});
+
+test("the Dashboard graph has one node for a project, shared by its agents and their workers", async () => {
+  const v = await shared();
+  assert.deepEqual(ids(v, "tc-graph-project-").sort(), ["tc-graph-project-alpha", "tc-graph-project-beta"]);
+  assert.deepEqual(graphLines(v), [
+    "agent-1-a project-alpha", "agent-1-a root", "agent-1-a worker-t4", "agent-2-b project-alpha", "agent-2-b root", "agent-2-b worker-t5",
+    "agent-3-c project-beta", "agent-3-c root", "project-alpha worker-t4", "project-alpha worker-t5",
+  ]);
+  assert.equal(byId(v, "tc-graph-project-alpha").a.border_color, "accent");
+});
+
+test("a status change or another order of terminals() moves no node of the Dashboard graph", async () => {
+  const v = await shared();
+  const before = places(v);
+  G.terminals.reverse();
+  assert.deepEqual(places(v), before);
+  for (const t of G.terminals) t.status = "blocked";
+  assert.match(text(byId(v, "tc-graph-agent-1-a")), /Needs approval|Waiting for you/);
+  assert.deepEqual(places(v), before);
+  for (const t of G.terminals) t.status = "idle";
+  assert.deepEqual(places(v), before);
+});
+
+test("the Dashboard graph keeps its nodes inside the page, around the Coordinator, at each width", async () => {
+  const v = await shared();
+  for (const [width, zoom] of [[900, 1], [720, 1], [560, 1], [450, 1], [900, 1.25]]) {
     v.width = width;
     G.zoom = zoom;
-    assert.equal(byId(v, "tc-graph-root").a.w === 104, columns, `${width} at ${zoom}`);
-    // Only the graph moves: the counts stay in one row down to 470 px.
-    assert.equal(byId(v, "tc-stat-done").kids[1].kids[0], "Completed", `${width}`);
+    const room = width / zoom - 176 - 2 * (width < 640 ? 12 : 16);
+    for (const n of graphNodes(v)) assert.ok(n.a.left >= 0 && n.a.left + n.a.w <= room + 0.01, `${n.a.id} at ${width} ${zoom}`);
+    assert.ok(Math.abs(centre(byId(v, "tc-graph-root"))[0] - room / 2) < 0.01, `${width} at ${zoom}`);
   }
 });
 
