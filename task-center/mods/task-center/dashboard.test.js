@@ -1708,3 +1708,24 @@ test("removing a project leaves the task and checkpoint files as they were", asy
   assert.equal(readFileSync(file, "utf8"), taskBefore);
   assert.equal(readFileSync(checkpoint, "utf8"), checkpointBefore);
 });
+
+test("a public removal is remembered when sync gains the name during the confirmation", async () => {
+  const v = await boot({ names: ["alpha", "beta"] });
+  const shared = `${G.home}/coord/tasks/projects.yaml`;
+  Object.assign(G.shared, { "task-center.sync": { folder: `${G.home}/coord`, repo: "me/repo" } });
+  await click(v, "tc-page-projects");
+  await click(v, "tc-remove-alpha");
+  // Sync on: it can come back even before the shared file lists it.
+  assert.match(body(v), /It won't come back through sync on this computer\./);
+  // The shared list arrives while the confirmation is open.
+  writeFileSync(shared, "projects:\n  alpha:\n    type: repository\n");
+  await click(v, "tc-confirm-go-alpha");
+  assert.equal(v.error, null);
+  assert.equal(readFileSync(`${G.home}/coord/projects.yaml`, "utf8"), yaml(["beta"]));
+  assert.equal(readFileSync(`${G.home}/coord/projects.local.yaml`, "utf8"), "removed:\n  alpha:\n");
+  // The next sync lists it again; the marker written before it existed keeps it out.
+  await click(v, "tc-page-projects");
+  assert.equal(byId(v, "tc-place-alpha"), undefined);
+  assert.doesNotMatch(body(v), /No folder on this computer/);
+  assert.doesNotMatch(body(v), /alpha/);
+});

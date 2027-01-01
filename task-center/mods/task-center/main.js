@@ -99,7 +99,6 @@ export default class TaskCenter extends View {
     this.page = "dashboard";
     this.registry = null;
     this.unplaced = new Map(); // synced projects without a folder here
-    this.synced = new Map(); // the synced list in tasks/projects.yaml, as of the last load
     this.installed = [];
     this.models = {}; // agent -> string[], or "loading"
     this.roles = {};
@@ -226,7 +225,6 @@ export default class TaskCenter extends View {
     // removed here stays out, even when sync brings its entry back.
     const removed = new Set(Object.keys(local.removed ?? {}));
     const synced = this.syncOn() ? projectBlocks((await readTextFile(`${this.tasksDir()}/projects.yaml`)) ?? "") : new Map();
-    this.synced = synced;
     this.unplaced = new Map([...synced].filter(([name]) => !registry.projects[name] && !removed.has(name)));
     if (!Object.keys(this.roles).length) this.roles = projectDefaults(registry, null).roles;
     if (!registry.projects[this.project]) this.setProject(Object.keys(registry.projects)[0] ?? null);
@@ -671,10 +669,10 @@ export default class TaskCenter extends View {
     cx.notify();
   }
 
-  // Sync can only bring back a project with an entry of its own here, or one
-  // it already listed in tasks/projects.yaml.
+  // A project with an entry of its own here can come back through sync, and
+  // with sync on, so can any name the shared registry gains later.
   removeRemembered(name) {
-    return this.localProjects.includes(name) || this.synced.has(name);
+    return this.localProjects.includes(name) || Boolean(this.syncOn());
   }
 
   removeProject(name, cx) {
