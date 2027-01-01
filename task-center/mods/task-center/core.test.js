@@ -100,6 +100,43 @@ test("reads task files, newest first, and shows broken ones", () => {
   assert.deepEqual(parseTasks('\x1e/t/3.json\n{"title":"C","options":["Red",2," ","Blue"]}')[0].options, ["Red", "Blue"]);
 });
 
+test("a non-text note is unreadable and cannot match a question with no note", () => {
+  const task = { title: "A", state: "approval", terminal: "t", options: ["Yes"] };
+  for (const note of [null, false, 0, 7, ["Approve?"], { text: "Approve?" }]) {
+    const raw = { ...task, note };
+    const [parsed] = parseTasks(`\x1e/t/1.json\n${JSON.stringify(raw)}`);
+    assert.equal(parsed.broken, true);
+    assert.equal(typeof parsed.note, "string");
+    assert.equal(parsed.terminal, undefined);
+    assert.notEqual(question(raw), question(task));
+    assert.notEqual(question(raw), question(parsed));
+  }
+});
+
+test("uses empty text for a non-text project without losing the task or its question", () => {
+  for (const project of [null, false, 0, 7, ["app"], { name: "app" }]) {
+    const raw = { title: "A", project, state: "approval", note: "Proceed?" };
+    const [parsed] = parseTasks(`\x1e/t/1.json\n${JSON.stringify(raw)}`);
+    assert.equal(parsed.project, "");
+    assert.equal(parsed.title, raw.title);
+    assert.equal(question(parsed), question(raw));
+  }
+});
+
+test("keeps text and missing fields intact beside an unreadable task", () => {
+  const [legacy, empty, valid, bad] = parseTasks(
+    '\x1e/t/1.json\n{"title":"A","note":{}}' +
+    '\x1e/t/2.json\n{"title":"B","note":" Q? ","project":" My app "}' +
+    '\x1e/t/3.json\n{"title":"C","note":"","project":""}' +
+    '\x1e/t/4.json\n{"title":"D"}'
+  );
+  assert.equal(bad.broken, true);
+  assert.deepEqual([valid.note, valid.project], [" Q? ", " My app "]);
+  assert.deepEqual([empty.note, empty.project], ["", ""]);
+  assert.deepEqual([legacy.title, legacy.note, legacy.project], ["D", undefined, undefined]);
+  assert.equal(question(legacy), question(empty));
+});
+
 test("orders completed tasks by finish time and labels it", () => {
   const a = { id: "a", created: "2026-01-01T00:00:00Z", finished: "2026-01-05T00:00:00Z" };
   const b = { id: "b", created: "2026-01-02T00:00:00Z", finished: "2026-01-03T00:00:00Z" };
