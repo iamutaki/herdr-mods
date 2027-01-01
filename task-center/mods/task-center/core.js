@@ -552,7 +552,9 @@ export function placeTask(task, terminal, elsewhere, together = false, starting 
   return { page, label };
 }
 
-export const MAX_IMAGES = 10;
+// What a new task can have: images and other files together, and each one's size.
+export const MAX_ATTACHMENTS = 10;
+export const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const imageType = (path) => path.match(/\.(png|jpe?g|gif|webp)$/i)?.[1].toLowerCase();
 export const isImage = (path) => Boolean(imageType(path));
 // The name of a task's nth image, beside the task file.
@@ -563,6 +565,32 @@ export const isTaskImage = (name, id) => [`${id}.image-`, `${id}/image-`].some((
 // The image names of a task file. An agent writes that file too, so only names
 // of that task's own images count.
 export const taskImages = (images, id) => (Array.isArray(images) ? images.filter((n) => typeof n === "string" && isTaskImage(n, id)) : []);
+
+const byteLength = (s) => [...s].reduce((n, c) => { const p = c.codePointAt(0); return n + (p < 0x80 ? 1 : p < 0x800 ? 2 : p < 0x10000 ? 3 : 4); }, 0);
+const cut = (s, bytes) => { let out = ""; for (const c of s) { if (byteLength(out + c) > bytes) break; out += c; } return out; };
+// A file system allows 255 bytes in a name; the number before it takes a few.
+const SAFE_BYTES = 200;
+
+// A file's name with nothing a path or a list line can trip over, short enough
+// to store, with its extension.
+export function safeName(name) {
+  const safe = name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-") || "file";
+  if (byteLength(safe) <= SAFE_BYTES) return safe;
+  const dot = safe.lastIndexOf(".");
+  // A very long "extension" is just part of the name.
+  const ext = dot > 0 && byteLength(safe.slice(dot)) <= 32 ? safe.slice(dot) : "";
+  return cut(safe.slice(0, safe.length - ext.length), SAFE_BYTES - byteLength(ext)) + ext;
+}
+// The name of a task's nth file that is not an image. In a folder of its own, so
+// that no name can be a task file, checkpoint, or brief, which sync would send.
+export const fileName = (id, n, path) => `${id}/files/${n}-${safeName(path.slice(path.lastIndexOf("/") + 1))}`;
+const isTaskFile = (name, id) => {
+  const start = `${id}/files/`;
+  const rest = name.startsWith(start) ? name.slice(start.length) : "";
+  return /^[1-9]\d*-[\p{L}\p{M}\p{N}._-]+$/u.test(rest) && byteLength(rest) <= 255;
+};
+// The file names of a task file, checked like its image names.
+export const taskAttachments = (files, id) => (Array.isArray(files) ? files.filter((n) => typeof n === "string" && isTaskFile(n, id)) : []);
 
 // The agents chosen for a task, coordinator first: [{ agent, roles }], `roles`
 // naming who does what. A task without a chosen coordinator was made by an agent
@@ -607,11 +635,14 @@ export const MODES = {
 export const modeOf = (mode) => (typeof mode === "string" && Object.hasOwn(MODES, mode) ? mode : "task");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere, flat = false, mode, accounts }) {
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, files, resumed = false, elsewhere, flat = false, mode, accounts }) {
   const { rule } = MODES[modeOf(mode)];
   const checkpoint = checkpointFile(file, flat);
   const base = file.replace(/\.json$/, "");
-  const attached = taskImages(images, base.slice(base.lastIndexOf("/") + 1));
+  const id = base.slice(base.lastIndexOf("/") + 1);
+  const dir = file.slice(0, file.lastIndexOf("/"));
+  const missing = elsewhere ? " They were not synced from the other computer: if they are missing here and you need them, ask the user." : "";
+  const list = (heading, names) => (names.length ? ["", heading + missing, ...names.map((name) => `- ${dir}/${name}`)] : []);
   const perWorker = `${base}${flat ? "." : "/"}<worker>.md`;
   const role = (label, choice, fallback) => [
     `${label} command: ${workerCommand(choice, accounts)}`,
@@ -642,11 +673,8 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     ...(rule ? [rule, ""] : []),
     "Task:",
     task.trim(),
-    ...(attached.length ? [
-      "",
-      `Images that belong to the task. Open each one first, and give a worker the paths it needs.${elsewhere ? " They were not synced from the other computer: if they are missing here and you need them, ask the user." : ""}`,
-      ...attached.map((name) => `- ${file.slice(0, file.lastIndexOf("/"))}/${name}`),
-    ] : []),
+    ...list("Images that belong to the task. Open each one first, and give a worker the paths it needs.", taskImages(images, id)),
+    ...list("Files that belong to the task. Read those you need, and give a worker the paths it needs.", taskAttachments(files, id)),
   ].join("\n");
 }
 
@@ -676,7 +704,7 @@ export const archivedRecords = (paths) => new Map([...paths].filter((p) => TASK.
 export const beside = (path, archived) => path.replace("tasks/", archived.slice(0, archived.lastIndexOf("/") + 1));
 // Every file in the tasks folder, as "tasks/…". Linked folders are not entered.
 export async function taskFiles(io, folder) {
-  const r = await io.exec("sh", ["-c", 'cd "$1/tasks" && find . -mindepth 1 -maxdepth 4 \\( -type f -print \\) -o \\( -type l -exec test -f {} \\; -print \\)', "sh", folder]);
+  const r = await io.exec("sh", ["-c", 'cd "$1/tasks" && find . -mindepth 1 -maxdepth 5 \\( -type f -print \\) -o \\( -type l -exec test -f {} \\; -print \\)', "sh", folder]);
   if (r.code) throw new Error(r.stderr.trim().split("\n").at(-1) || "The tasks folder can't be read");
   return r.stdout.split("\n").filter(Boolean).map((p) => `tasks/${p.slice(2)}`);
 }

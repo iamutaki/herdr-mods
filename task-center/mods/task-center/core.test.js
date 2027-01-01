@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued, CHOICE_KEYS, codexAccounts, accountFolder } from "./core.js";
+import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued, CHOICE_KEYS, codexAccounts, accountFolder, safeName, fileName, taskAttachments, TASK, recordOf } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -850,4 +850,38 @@ test("what sync sends of projects.local.yaml has no account folder", () => {
     assert.match(sent, /account: work/);
     assert.doesNotMatch(sent, /codex_accounts|codex-work|\/srv/);
   }
+});
+
+test("stored file names are safe, short enough, and keep their extension", () => {
+  assert.equal(fileName("1-fix", 2, "/a/b c/My  report (1).final.pdf"), "1-fix/files/2-My-report-1-.final.pdf");
+  assert.deepEqual(["données été.csv", "e\u0301.txt", "रिपोर्ट.txt", "a\\b:c*?.log", "line\nbreak", "..", ".env", "-rf", "???", ""].map(safeName),
+    ["données-été.csv", "é.txt", "रिपोर्ट.txt", "a-b-c-.log", "line-break", "..", ".env", "-rf", "-", "file"]);
+  const bytes = (s) => Buffer.byteLength(s);
+  for (const name of [`${"a".repeat(300)}.tar.gz`, `${"é".repeat(200)}.pdf`, `${"𠜎".repeat(100)}.json`, `a.${"b".repeat(300)}`, `.${"a".repeat(300)}`]) {
+    const safe = safeName(name);
+    assert.ok(bytes(safe) <= 200 && bytes(safe) > 190, `${safe.length} ${bytes(safe)}`);
+    assert.ok(!safe.includes("\ufffd") && safe.isWellFormed());
+    if (/\.(gz|pdf|json)$/.test(name)) assert.ok(safe.endsWith(name.slice(name.lastIndexOf("."))));
+    // What is stored is accepted again.
+    assert.equal(taskAttachments([fileName("1", 10, name)], "1").length, 1);
+  }
+});
+
+test("attached files belong to their task, and are not task files to sync", () => {
+  for (const name of ["1-notes.md", "2-checkpoint.md", "3-x.json", "4-brief-dev.md", "5-a.dev.md"]) {
+    for (const path of [`tasks/1-a/files/${name}`, `tasks/archive/2026-01/1-a/files/${name}`]) {
+      assert.ok(!TASK.test(path), path);
+      assert.equal(recordOf(path), path.replace(/\/files\/.*/, ".json"));
+      assert.ok(belongsTo(path, recordOf(path)), path);
+    }
+  }
+});
+
+test("names attached files to the coordinator, only the task's own", () => {
+  const c = { agent: "claude" };
+  const base = { task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1-fix.json" };
+  assert.match(message({ ...base, files: ["1-fix/files/1-a.log"] }), /\nx\n\nFiles that belong[^\n]*needs\.\n- \/t\/1-fix\/files\/1-a\.log$/);
+  assert.match(message({ ...base, images: ["1-fix/image-1.png"], files: ["1-fix/files/1-a.log"], resumed: true, elsewhere: "Studio" }), /Images that[^\n]*were not synced[^\n]*\n- \/t\/1-fix\/image-1\.png\n\nFiles that[^\n]*were not synced[^\n]*\n- \/t\/1-fix\/files\/1-a\.log$/);
+  for (const bad of ["1-fix/files/../1-x", "2/files/1-x", "1-fix/files/x", "1-fix/1-x", "/t/1-fix/files/1-x", "1-fix/files/1-x/y"]) assert.ok(!message({ ...base, files: [bad] }).includes("Files that"), bad);
+  for (const bad of ["1-fix/files/1-x", null, {}]) assert.ok(!message({ ...base, files: bad }).includes("Files that"));
 });

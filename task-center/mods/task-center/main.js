@@ -11,7 +11,7 @@
 import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_IMAGES, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, sameChoice } from "./core.js";
+import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, sameChoice } from "./core.js";
 import { graph, layout as graphLayout } from "./graph.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
@@ -85,6 +85,15 @@ const trace = (path, points) => {
 };
 const flowOf = ({ page, label }) => (page === "approval" ? "waiting" : label === "Working" ? "working" : undefined);
 const KEPT_DAYS = "7"; // how long a pasted image without a draft is kept
+// `why <path>` prints what keeps a file from being attached, or nothing.
+const WHY = `why() { if [ -d "$1" ]; then echo folder; elif [ ! -e "$1" ]; then echo unreadable; elif [ ! -f "$1" ]; then echo special; elif [ ! -r "$1" ]; then echo unreadable; elif [ "$(($(wc -c < "$1")))" -gt ${MAX_FILE_BYTES} ]; then echo large; fi; }`;
+const REFUSED = {
+  folder: "is a folder. Only files can be attached.",
+  special: "is not a regular file and can't be attached.",
+  unreadable: "can't be read. Remove it or add it again.",
+  large: `is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
+};
+const baseName = (path) => path.replace(/\/+$/, "").split("/").at(-1);
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", failed: "No tasks have failed.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
@@ -138,9 +147,9 @@ export default class TaskCenter extends View {
     this.open = null; // the field whose options show, e.g. "developer.model"
     this.task = TextareaState.new({ placeholder: "What needs to be done?", rows: 4 });
     this.task.on("change", (_e, cx) => cx.notify());
-    this.task.on("paste_other", (_e, cx) => this.pasteImage(cx));
-    this.images = []; // of the new task: { path, pasted }, pasted ones being files of ours
-    this.pasting = new Set(); // the pastes still running
+    this.task.on("paste_other", (_e, cx) => this.pasteFiles(cx));
+    this.attached = []; // to the new task: { path, pasted }, pasted ones being files of ours
+    this.adding = new Set(); // the pastes and file checks still running
     this.dropOldPastes(cx);
     this.filter = InputState.new({ placeholder: "Search" });
     this.filter.on("change", (_e, cx) => cx.notify());
@@ -1109,16 +1118,31 @@ export default class TaskCenter extends View {
     return Boolean(this.registry && this.project && this.task.value().trim() && ROLES.every(([r]) => this.installed.includes(this.roles[r].agent)));
   }
 
-  addImages(paths, pasted = false) {
-    const added = paths.filter((path) => isImage(path) && !this.images.some((i) => i.path === path));
-    const room = MAX_IMAGES - this.images.length;
-    this.images.push(...added.slice(0, room).map((path) => ({ path, pasted })));
-    if (paths.some((path) => !isImage(path))) throw new Error("Only PNG, JPEG, GIF, and WebP images can be added.");
-    if (added.length > room) throw new Error(`A task can have up to ${MAX_IMAGES} images.`);
+  // Adds what can be attached, and names what can't.
+  async attach(paths, pasted = false) {
+    const { stdout } = await exec("sh", ["-c", `${WHY}; for f; do echo "$(why "$f")"; done`, "sh", ...paths]);
+    const why = stdout.split("\n");
+    const problems = paths.flatMap((path, i) => (why[i] ? [`${baseName(path)} ${REFUSED[why[i]]}`] : []));
+    const added = [...new Set(paths.filter((path, i) => !why[i]))].filter((path) => !this.attached.some((a) => a.path === path));
+    const room = MAX_ATTACHMENTS - this.attached.length;
+    this.attached.push(...added.slice(0, room).map((path) => ({ path, pasted })));
+    if (added.length > room) problems.push(`A task can have up to ${MAX_ATTACHMENTS} attachments.`);
+    if (problems.length) throw new Error(problems.join(" "));
   }
 
-  pickImages(cx) {
-    this.attempt(cx, async () => this.addImages((await pickFiles({ prompt: "Add", multiple: true })) ?? []));
+  // Start waits for what is still being added, and stops if that fails.
+  track(cx, adding) {
+    this.adding.add(adding);
+    const settled = () => this.adding.delete(adding);
+    adding.then(settled, settled);
+    this.attempt(cx, () => adding);
+  }
+
+  pickAttachments(cx) {
+    this.attempt(cx, async () => {
+      const paths = await pickFiles({ prompt: "Add", multiple: true });
+      if (paths?.length) this.track(cx, this.attach(paths));
+    });
   }
 
   pastedDir() {
@@ -1129,57 +1153,59 @@ export default class TaskCenter extends View {
   // here or in another window, keeps its own ones new.
   dropOldPastes(cx) {
     cx.timer.every(3600000, () => {
-      const mine = this.images.filter((i) => i.pasted).map((i) => i.path);
+      const mine = this.attached.filter((i) => i.pasted).map((i) => i.path);
       if (mine.length) exec("touch", ["-c", ...mine]);
     });
     if (checking()) return;
     cx.spawn(() => exec("sh", ["-c", '[ ! -d "$1" ] || find "$1" -maxdepth 1 -type f -name "*.png" -mtime "+$2" -exec rm -f {} +', "sh", this.pastedDir(), KEPT_DAYS]));
   }
 
-  // The text area reports a paste without text: an image, or a copied file.
-  pasteImage(cx) {
+  // The text area reports a paste without text: an image, or copied files.
+  pasteFiles(cx) {
     const out = `${this.pastedDir()}/${Date.now()}.png`;
     const pasted = exec("sh", [`${appHome()}/mods/task-center/paste-image.sh`, out]).catch(async (e) => {
       // The script did not get to clean up.
       await exec("rm", ["-f", out]).catch(() => {});
       throw e;
     }).then(async ({ stdout }) => {
-      const path = stdout.trim();
-      if (!path) throw new Error("The clipboard has no image that can be read.");
+      // One path a line. A path can contain, and end in, spaces.
+      const paths = stdout.split("\n").filter(Boolean);
+      if (!paths.length) throw new Error("The clipboard has no file or image that can be read.");
       try {
-        this.addImages([path], path === out);
+        await this.attach(paths, paths[0] === out);
       } finally {
         // A copy that was not added has no other use.
-        if (path === out && !this.images.some((i) => i.path === out)) await exec("rm", ["-f", out]);
+        if (paths[0] === out && !this.attached.some((a) => a.path === out)) await exec("rm", ["-f", out]);
       }
     });
-    this.pasting.add(pasted);
-    const settled = () => this.pasting.delete(pasted);
-    pasted.then(settled, settled);
-    this.attempt(cx, () => pasted);
+    this.track(cx, pasted);
   }
 
-  removeImage(image, cx) {
-    this.images = this.images.filter((i) => i !== image);
-    if (image.pasted) exec("rm", ["-f", image.path]);
+  removeAttached(item, cx) {
+    this.attached = this.attached.filter((a) => a !== item);
+    if (item.pasted) exec("rm", ["-f", item.path]);
     cx.notify();
   }
 
-  // Copies the images beside the task file, so they stay with the task. Returns
-  // their names, and adds every file it may have made to `copies`.
-  async keepImages(id, images, copies) {
-    const names = [];
-    for (const { path } of images) {
-      const name = imageName(id, names.length + 1, path);
+  // Copies the attachments into the task's folder, so they stay with the task.
+  // Returns their names, and adds every file it may have made to `copies`.
+  async keepFiles(id, attached, copies) {
+    const images = [];
+    const files = [];
+    for (const { path } of attached) {
+      const image = isImage(path);
+      const name = image ? imageName(id, images.length + 1, path) : fileName(id, files.length + 1, path);
       const to = `${this.tasksDir()}/${name}`;
+      const source = `The ${image ? "image" : "file"} ${baseName(path)}`;
       copies.push(to);
-      const r = await exec("sh", ["-c", '[ -f "$1" ] && [ -r "$1" ] || exit 3; cp "$1" "$2"', "sh", path, to]);
-      const source = path.split("/").at(-1);
-      if (r.code === 3) throw new Error(`The image ${source} can't be read. Remove it or add it again.`);
-      if (r.code) throw new Error(`The image ${source} can't be saved in the tasks folder: ${r.stderr.trim()}`);
-      names.push(name);
+      // A large file on a slow disk needs longer than exec's usual 30 seconds.
+      const r = await exec("sh", ["-c", `${WHY}; w=$(why "$1"); [ -z "$w" ] || { echo "$w"; exit 3; }; mkdir -p "\${2%/*}" && cp "$1" "$2"`, "sh", path, to], { timeout: 600000 })
+        .catch((e) => { throw new Error(`${source} can't be saved in the tasks folder: ${e?.message ?? e}`); });
+      if (r.code === 3) throw new Error(`${source} ${REFUSED[r.stdout.trim()]}`);
+      if (r.code) throw new Error(`${source} can't be saved in the tasks folder: ${r.stderr.trim()}`);
+      (image ? images : files).push(name);
     }
-    return names;
+    return { images, files };
   }
 
   // Fails before anything changes when a choice can't be used here, and
@@ -1226,13 +1252,13 @@ export default class TaskCenter extends View {
     // What the page says now: it can change while the task is being saved.
     const text = this.task.value();
     const { project, workers, mode } = this;
-    const pasting = [...this.pasting];
+    const adding = [...this.adding];
     const roles = Object.fromEntries(ROLES.map(([role]) => [role, { ...this.roles[role] }]));
     this.attempt(cx, async (cx) => {
       try {
-        // A failed one stops the start: the task would lack that image.
-        await Promise.all(pasting);
-        const draft = [...this.images];
+        // A failed one stops the start: the task would lack that attachment.
+        await Promise.all(adding);
+        const draft = [...this.attached];
         const checked = await this.requireStart(roles, project, ROLES.map(([role]) => role));
         await this.requireIgnored("tasks/");
         const now = new Date();
@@ -1246,22 +1272,22 @@ export default class TaskCenter extends View {
         const made = await exec("mkdir", [folder]);
         if (made.code) throw new Error(`The task can't be saved in the tasks folder: ${made.stderr.trim()}`);
         try {
-          const images = await this.keepImages(id, draft, copies);
+          const { images, files } = await this.keepFiles(id, draft, copies);
           // What it takes to start the task again later.
-          record = { title: taskTitle(task), project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), mode, workers, roles };
+          record = { title: taskTitle(task), project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), mode, workers, roles };
           await writeTextFile(file, `${JSON.stringify(record, null, 2)}\n`, null).catch((e) => {
             throw new Error(`The task can't be saved in the tasks folder: ${e?.message ?? e}`);
           });
         } catch (e) {
           if (copies.length) await exec("rm", ["-f", ...copies]);
-          await exec("rmdir", [folder]);
+          await exec("rmdir", [`${folder}/files`, folder]);
           throw e;
         }
         if (this.task.value() === text) this.task.set_value("");
         // The next request is not an Ask by accident, unless another mode was picked meanwhile.
         if (this.mode === mode) this.mode = "task";
-        this.images = this.images.filter((i) => !draft.includes(i));
-        for (const image of draft) if (image.pasted) await exec("rm", ["-f", image.path]);
+        this.attached = this.attached.filter((a) => !draft.includes(a));
+        for (const item of draft) if (item.pasted) await exec("rm", ["-f", item.path]);
         await this.launchCoordinator({ ...record, file }, false, checked, cx);
       } finally {
         this.starting = false;
@@ -1271,13 +1297,13 @@ export default class TaskCenter extends View {
 
   // Opens a tab with the coordinator and records its terminal in the task file.
   // `checked`: what requireStart returned.
-  async launchCoordinator({ title, project, task, mode, images, workers, roles, file, elsewhere, flat = false }, resumed, { accounts, fallbacks, isPrivate }, cx) {
+  async launchCoordinator({ title, project, task, mode, images, files, workers, roles, file, elsewhere, flat = false }, resumed, { accounts, fallbacks, isPrivate }, cx) {
     const before = new Set(terminals().map((t) => t.address));
     const name = tabName({ project, title });
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, mode, images, project, workers, file, resumed, elsewhere, flat, isPrivate, fallbacks, accounts }), accounts),
+      ...launch(roles.coordinator, message({ ...roles, task, mode, images, files, project, workers, file, resumed, elsewhere, flat, isPrivate, fallbacks, accounts }), accounts),
     });
     this.page = "running";
     await this.loadTasks();
@@ -1933,19 +1959,22 @@ export default class TaskCenter extends View {
     ];
   }
 
-  // The images of the new task, and the button that adds one.
-  imageStrip(t) {
-    const one = (item, i) => h_flex().id(`tc-image-${i}`).h(24).min_w(0).max_w(this.narrow() ? "100%" : 180).pl(6).pr(5).gap(6).items_center().rounded(6).bg(t.raised).text_size(11.5)
-      .tooltip(item.pasted ? "Pasted image" : tilde(item.path))
-      .child(icon("image").size(13).flex_none().text_color(t.muted))
-      .child(div().min_w(0).truncate().child(item.pasted ? "Pasted image" : item.path.split("/").at(-1)))
-      .child(div().id(`tc-image-remove-${i}`).size(14).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted).cursor_pointer()
-        .accessibility_label("Remove image").hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.removeImage(item, cx)).child("×"));
+  // The attachments of the new task, and the button that adds one.
+  attachStrip(t) {
+    const one = (item, i) => {
+      const name = item.pasted ? "Pasted image" : baseName(item.path);
+      return h_flex().id(`tc-file-${i}`).h(24).min_w(0).max_w(this.narrow() ? "100%" : 180).pl(6).pr(5).gap(6).items_center().rounded(6).bg(t.raised).text_size(11.5)
+        .tooltip(item.pasted ? "Pasted image" : tilde(item.path))
+        .child(icon(isImage(item.path) ? "image" : "file").size(13).flex_none().text_color(t.muted))
+        .child(div().min_w(0).truncate().child(name))
+        .child(div().id(`tc-file-remove-${i}`).size(14).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted).cursor_pointer()
+          .accessibility_label(`Remove ${name}`).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.removeAttached(item, cx)).child("×"));
+    };
     return h_flex().flex_none().px(8).pt(2).gap(6).items_center().flex_wrap()
-      .children(this.images.map(one))
-      .children(this.images.length < MAX_IMAGES ? [h_flex().id("tc-image-add").h(24).px(5).gap(5).items_center().rounded(6).text_size(11.5).text_color(t.muted).cursor_pointer()
-        .tooltip("You can also paste an image or drop files on the text").hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => this.pickImages(cx)).child(icon("image").size(13).flex_none()).child("Add Image…")] : []);
+      .children(this.attached.map(one))
+      .children(this.attached.length < MAX_ATTACHMENTS ? [h_flex().id("tc-file-add").h(24).px(5).gap(5).items_center().rounded(6).text_size(11.5).text_color(t.muted).cursor_pointer()
+        .tooltip("You can also paste an image or a copied file, or drop files on the text").hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => this.pickAttachments(cx)).child(icon("file").size(13).flex_none()).child("Add File…")] : []);
   }
 
   newPage(t) {
@@ -1953,9 +1982,9 @@ export default class TaskCenter extends View {
     const backups = this.accountNames(ROLES.slice(1).map(([key, label]) => [label, fallbacks[key]]));
     return [
       this.card(t, [v_flex()
-        .on_drop((e, cx) => this.attempt(cx, async () => this.addImages(e.paths)))
+        .on_drop((e, cx) => this.track(cx, this.attach(e.paths)))
         .child(Textarea.new(this.task).w_full().h(this.taskHeight()).px(12).py(9).text_size(13))
-        .child(this.imageStrip(t))
+        .child(this.attachStrip(t))
         .child(this.grip(t))]),
       this.card(t, [
         this.row(t, "mode", "Mode", [this.field(t, "mode", MODES[this.mode].label)], chrome("square-pen")),

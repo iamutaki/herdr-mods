@@ -665,3 +665,55 @@ test("sync does not run while archive holds the lock", async (t) => {
   assert.equal(a.get("tasks/1.json"), null);
   assert.ok(a.get(`${MONTH}/1.json`));
 });
+
+const ATTACHED = ["1-notes.md", "2-checkpoint.md", "3-x.json", "4-brief-dev.md"].map((n) => `files/${n}`);
+
+test("attached files are never sent, also from the archive", async (t) => {
+  const { pcs: [a, b], git } = await setup(t);
+  a.put("tasks/1.json", { title: "x", state: "done", files: ATTACHED.map((n) => `1/${n}`) });
+  a.put("tasks/1/checkpoint.md", "done\n");
+  for (const name of ATTACHED) a.put(`tasks/1/${name}`, "private\n");
+  await a.sync();
+  const sentPaths = async () => (await git("log", "--all", "--name-only", "--format=")).split("\n").filter(Boolean);
+  await b.sync();
+  assert.equal(b.get("tasks/1/checkpoint.md"), "done\n");
+  assert.deepEqual(b.task("1").files, ATTACHED.map((n) => `1/${n}`));
+  assert.equal(b.get("tasks/1/files/1-notes.md"), null);
+  archive(a, "1");
+  a.put(`${MONTH}/1/files/5-later.md`, "private\n");
+  await a.sync();
+  await b.sync();
+  assert.equal(b.get(`${MONTH}/1/checkpoint.md`), "done\n");
+  assert.deepEqual((await sentPaths()).filter((p) => p.includes("files")), []);
+});
+
+test("attached files move to the archive, and come back with a takeover", async (t) => {
+  const { pcs: [a, b], root } = await setup(t);
+  const old = new Date(Date.now() - 40 * 86400000).toISOString();
+  a.put("tasks/1.json", { title: "x", state: "done", finished: old });
+  for (const name of ATTACHED) a.put(`tasks/1/${name}`, name);
+  await a.sync();
+  const task = a.task("1");
+  await b.sync();
+  // Offline: the archive is not published yet.
+  assert.equal(await archiveTasks({ exec, read }, { folder: a.folder, state: join(root, "a-state"), me: "a", isLive: () => false }), true);
+  const month = `tasks/archive/${old.slice(0, 7)}`;
+  for (const name of ATTACHED) assert.deepEqual([a.get(`${month}/1/${name}`), a.get(`tasks/1/${name}`)], [name, null]);
+  // Another computer takes the task over from its copy, before it hears of the archive.
+  b.put("tasks/1.json", { ...task, state: "running", machine: { id: "b", name: "PC b" }, moved: new Date().toISOString() });
+  await b.sync();
+  await a.sync();
+  for (const name of ATTACHED) assert.deepEqual([a.get(`tasks/1/${name}`), a.get(`${month}/1/${name}`)], [name, null]);
+});
+
+test("a computer's own copies of attachments follow an archive made elsewhere", async (t) => {
+  const { pcs: [a, b] } = await setup(t);
+  a.put("tasks/1.json", { title: "x", state: "done" });
+  await a.sync();
+  await b.sync();
+  b.put("tasks/1/files/1-mine.md", "here");
+  archive(a, "1");
+  await a.sync();
+  await b.sync();
+  assert.deepEqual([b.get(`${MONTH}/1/files/1-mine.md`), b.get("tasks/1/files/1-mine.md")], ["here", null]);
+});
