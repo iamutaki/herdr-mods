@@ -3581,7 +3581,7 @@ test("a task's accounts are there after a reload, in Resume and in the resumed c
   const [id] = readdirSync(`${G.home}/coord/tasks`).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));
   await click(again, "tc-page-running");
   await click(again, `tc-resume-${id}`);
-  assert.equal(text(byId(again, "tc-resume.account")), "spare account");
+  assert.equal(text(byId(again, "tc-resume.account")), "spare");
   await click(again, `tc-resume-go-${id}`);
   assert.equal(again.error, null);
   assert.equal(tabs()[0].argv[1], `CODEX_HOME=${G.home}/Codex Spare`);
@@ -3612,7 +3612,7 @@ test("changing another field or role, or saving a private project's default, kee
   await click(again, "tc-page-new");
   await click(again, "tc-project");
   await click(again, "tc-project-secret");
-  assert.deepEqual(["coordinator", "developer"].map((r) => text(byId(again, `tc-${r}.account`))), ["work account", "spare account"]);
+  assert.deepEqual(["coordinator", "developer"].map((r) => text(byId(again, `tc-${r}.account`))), ["work", "spare"]);
 });
 
 test("files and tasks without an account stay as they are and use Default", async () => {
@@ -3659,7 +3659,7 @@ test("a folder removed after the choice stops Resume and Choose Agent; another a
   assert.equal(byId(v, "tc-resume.account"), undefined);
   assert.equal(v.roles.resume.account, undefined);
   await click(v, "tc-fallback-2-a");
-  assert.equal(text(byId(v, "tc-resume.account")), "spare account");
+  assert.equal(text(byId(v, "tc-resume.account")), "spare");
   await click(v, "tc-continue-2-a");
   assert.equal(v.error, null);
   assert.ok(sent()[0].endsWith(`: env 'CODEX_HOME=${G.home}/Codex Spare' codex --no-daemon "<brief>"`));
@@ -3675,13 +3675,13 @@ test("the Account field is there in the compact layouts of project defaults, Wor
     await click(v, "tc-agents-alpha");
     await pickCodex(v, "developer");
     await chooseAccount(v, "developer", "spare");
-    assert.equal(text(byId(v, "tc-developer.account")), "spare account", `projects ${width}`);
+    assert.equal(text(byId(v, "tc-developer.account")), "spare", `projects ${width}`);
     await click(v, "tc-page-workers");
     await pickCodex(v, "developer");
     await pickCodex(v, "fallback-reviewer");
     await chooseAccount(v, "developer", "work");
     await chooseAccount(v, "fallback-reviewer", "spare");
-    assert.equal(text(byId(v, "tc-fallback-reviewer.account")), "spare account", `workers ${width}`);
+    assert.equal(text(byId(v, "tc-fallback-reviewer.account")), "spare", `workers ${width}`);
     assert.equal(ids(v, "tc-developer.account").length, 1);
     await click(v, "tc-page-running");
     await click(v, "tc-resume-1-a");
@@ -3717,8 +3717,7 @@ test("Usage with the real script: same plan twice, one account without data, one
   }
 });
 
-// Known gap: the list is read only at load and when Projects opens.
-test("Start uses projects.local.yaml as it is now", { todo: "accounts are cached until the next load" }, async () => {
+test("Start uses projects.local.yaml as it is now", async () => {
   const v = await withAccounts();
   await click(v, "tc-page-new");
   await pickCodex(v, "developer");
@@ -3728,4 +3727,15 @@ test("Start uses projects.local.yaml as it is now", { todo: "accounts are cached
   await click(v, "tc-start");
   assert.match(v.error ?? "", /"work" is not set up/);
   assert.deepEqual(tabs(), []);
+});
+
+test("the account rows change layout at 640 and 700 px, with each Account field once", async () => {
+  const v = await withAccounts();
+  await click(v, "tc-page-new");
+  await pickCodex(v, "all");
+  for (const [width, fixed] of [[639, false], [640, false], [699, false], [700, true]]) {
+    v.width = width;
+    assert.equal(byId(v, "tc-developer.model").a.w !== undefined, fixed, String(width));
+    for (const role of ["all", "coordinator", "developer", "tester", "reviewer"]) assert.equal(ids(v, `tc-${role}.account`).length, 1, `${role} ${width}`);
+  }
 });
