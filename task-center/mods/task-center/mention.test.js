@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { indexFiles, listFiles, matchFiles, mentionAt, replaceMention } from "./mention.js";
+import { hasPath, indexFiles, listFiles, matchFiles, mentionAt, replaceMention } from "./mention.js";
 
 // "|" marks the caret.
 const at = (marked) => {
@@ -44,6 +44,14 @@ test("replaces the mention and leaves the rest of the text", () => {
 
 test("keeps a path with spaces together in quotes", () => {
   assert.equal(picked("Read @no|", "docs/my notes.md"), 'Read "docs/my notes.md" |');
+});
+
+test("keeps a picked path only while it is in the text as a whole", () => {
+  for (const text of ["a.js", "see a.js now", "(a.js)", "Fix a.js.", "a.js, b", "a.js\n"]) assert.ok(hasPath(text, "a.js"), text);
+  for (const text of ["", "data.js", "a.json", "a.js.bak", "src/a.js", "a.js/x", '"my a.js"']) assert.ok(!hasPath(text, "a.js"), text);
+  assert.ok(hasPath('Read "my a.js" first', "my a.js"));
+  assert.ok(!hasPath("Read my a.js first", "my a.js"));
+  assert.ok(hasPath("data.js and a.js", "a.js"));
 });
 
 const names = (files, query, limit) => matchFiles(indexFiles(files), query, limit).map((m) => m.path);
@@ -125,7 +133,7 @@ test("leaves out the half path where the output was cut", async () => {
 test("says in one line that a folder's files can't be listed", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "mention-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const line = /^Error: Git can't list files: [^\n]+$/;
+  const line = /^Error: Can't list files: [^\n]+$/;
   await assert.rejects(listFiles(exec, root), line);
   await assert.rejects(listFiles(exec, join(root, "missing")), line);
   await assert.rejects(listFiles(async () => { throw new Error("git is not installed"); }, root), line);

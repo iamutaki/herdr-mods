@@ -11,8 +11,9 @@
 import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, sameChoice } from "./core.js";
+import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, sameChoice, MAX_MENTIONS } from "./core.js";
 import { graph, layout as graphLayout } from "./graph.js";
+import { hasPath, listFiles, matchFiles, mentionAt, replaceMention } from "./mention.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -146,7 +147,20 @@ export default class TaskCenter extends View {
     this.mode = "task"; // of the new request, a key of MODES
     this.open = null; // the field whose options show, e.g. "developer.model"
     this.task = TextareaState.new({ placeholder: "What needs to be done?", rows: 4 });
-    this.task.on("change", (_e, cx) => cx.notify());
+    this.task.on("change", (_e, cx) => {
+      this.followMention(cx);
+      cx.notify();
+    });
+    // The "@" list under the text: { start, project, query, files, matches, active, error }.
+    this.mention = null;
+    this.dismissed = null; // where the "@" is whose list Escape closed
+    this.mentioned = []; // the picked paths: { project, path }
+    // Only an open list has one of these key contexts. Two, because a bound key
+    // without a handler is lost: with nothing to pick, only Escape is bound.
+    cx.bind_keys([
+      ...["up", "down", "enter", "escape"].map((key) => ({ keystroke: key, action: `tc-mention-${key}`, context: "TaskPick > Input" })),
+      { keystroke: "escape", action: "tc-mention-escape", context: "TaskClose > Input" },
+    ]);
     this.task.on("paste_other", (_e, cx) => this.pasteFiles(cx));
     this.attached = []; // to the new task: { path, pasted }, pasted ones being files of ours
     this.adding = new Set(); // the pastes and file checks still running
@@ -819,6 +833,8 @@ export default class TaskCenter extends View {
   }
 
   setProject(name) {
+    // Its files are another project's.
+    if (name !== this.project) this.mention = null;
     this.project = name;
     this.workers = this.limit();
     this.roles = projectDefaults(this.registry, name).roles;
@@ -952,6 +968,7 @@ export default class TaskCenter extends View {
     if (lost) page = "settings";
     this.page = page;
     this.open = null;
+    this.mention = null;
     this.draft = null;
     if (!lost) this.error = null;
     if (page === "new") this.task.focus();
@@ -1118,6 +1135,118 @@ export default class TaskCenter extends View {
     return Boolean(this.registry && this.project && this.task.value().trim() && ROLES.every(([r]) => this.installed.includes(this.roles[r].agent)));
   }
 
+  // The "@" list
+
+  // Opens, filters, or closes it to match the text and the caret.
+  followMention(cx) {
+    const text = this.task.value();
+    const at = this.project && mentionAt(text, this.task.selected_range());
+    if (!at) {
+      if (text[this.dismissed] !== "@") this.dismissed = null;
+      if (this.mention) cx.notify();
+      this.mention = null;
+      return;
+    }
+    if (at.start === this.dismissed) return;
+    this.dismissed = null;
+    let mention = this.mention;
+    if (mention?.start !== at.start || mention.project !== this.project) {
+      mention = this.mention = { start: at.start, project: this.project, query: at.query, files: null, matches: [], active: 0, error: null };
+      this.listMention(cx, mention);
+    } else if (mention.query !== at.query) {
+      Object.assign(mention, { query: at.query, matches: matchFiles(mention.files ?? [], at.query), active: 0 });
+    } else return;
+    cx.notify();
+  }
+
+  // Reads the files once for a mention. One that has closed meanwhile is ignored.
+  listMention(cx, mention) {
+    const path = String(this.registry.projects[mention.project]?.path ?? "");
+    const folder = /^~(\/|$)/.test(path) ? `${home()}${path.slice(1)}` : path.startsWith("/") ? path : `${this.folder}/${path}`;
+    cx.spawn(async (cx) => {
+      try {
+        const files = await listFiles(exec, folder);
+        Object.assign(mention, { files, matches: matchFiles(files, mention.query) });
+      } catch (e) {
+        mention.error = String(e?.message ?? e);
+      }
+      if (this.mention === mention) cx.notify();
+    });
+  }
+
+  mentionKey(key, cx) {
+    const mention = this.mention;
+    // The caret can have moved without a change.
+    this.followMention(cx);
+    const open = mention && this.mention === mention;
+    // With nothing to pick, Enter still adds its line. The key can't be handed
+    // back to the text area: cx.propagate() reports an unknown command.
+    if (!open || !mention.matches.length) {
+      if (key === "enter") return this.task.replace("\n");
+    }
+    if (!open) return;
+    const { matches, active } = mention;
+    if (key === "escape") {
+      this.dismissed = mention.start;
+      this.mention = null;
+    } else if (!matches.length) return;
+    else if (key === "enter") this.pickMention(matches[active].path, cx);
+    else mention.active = (active + (key === "up" ? matches.length - 1 : 1)) % matches.length;
+    cx.notify();
+  }
+
+  // Puts the path in the place of what was typed, if that is still at the caret.
+  pickMention(path, cx) {
+    const mention = this.mention;
+    this.mention = null;
+    cx.notify();
+    const text = this.task.value();
+    const at = mentionAt(text, this.task.selected_range());
+    if (!mention || at?.start !== mention.start || mention.project !== this.project) return;
+    const { start, end, insert } = replaceMention(text, at, path);
+    // A path that left the text must not give this one its project.
+    this.mentioned = this.mentioned.filter((m) => m.path !== path || (m.project !== mention.project && hasPath(text, path)));
+    this.mentioned.push({ project: mention.project, path });
+    this.task.set_selected_range({ start, end });
+    this.task.replace(insert);
+  }
+
+  mentionList(t) {
+    const mention = this.mention;
+    if (!mention) return [];
+    const line = (text) => div().flex_none().px(12).py(4).text_size(11.5).text_color(t.muted).child(text);
+    if (mention.error) return [line(mention.error)];
+    if (!mention.files) return [line("Listing files…")];
+    if (!mention.matches.length) return [line("No matching files")];
+    return [v_flex().flex_none().px(4).py(2).children(mention.matches.map((match, i) => h_flex().id(`tc-mention-${i}`).flex_none().h(22).px(8).gap(8).items_center().rounded(6).text_size(12).cursor_pointer()
+      .when(i === mention.active, (el) => el.bg(t.hover))
+      .tooltip(match.path)
+      .on_click((_e, cx) => this.pickMention(match.path, cx))
+      .child(div().flex_none().max_w("75%").truncate().child(match.name))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(match.folder))))];
+  }
+
+  // Paths picked in another project stay in the text; say whose they are.
+  otherMentions(t) {
+    const text = this.task.value();
+    const others = this.mentioned.filter((m) => m.project !== this.project && hasPath(text, m.path));
+    if (!others.length) return [];
+    return [div().flex_none().px(12).py(4).text_size(11.5).text_color(t.working).child(`Files of another project: ${others.map((m) => `${m.path} (${m.project})`).join(", ")}`)];
+  }
+
+  // The text, and the keys of its open list.
+  taskText(t) {
+    let box = v_flex().flex_none()
+      .on_key_up((_e, cx) => this.followMention(cx))
+      .on_mouse_up("left", (_e, cx) => this.followMention(cx))
+      .child(Textarea.new(this.task).w_full().h(this.taskHeight()).px(12).py(9).text_size(13));
+    if (this.mention) {
+      box = box.key_context(this.mention.matches.length ? "TaskPick" : "TaskClose");
+      for (const key of ["up", "down", "enter", "escape"]) box = box.on_action(`tc-mention-${key}`, (_e, cx) => this.mentionKey(key, cx));
+    }
+    return box;
+  }
+
   // Adds what can be attached, and names what can't.
   async attach(paths, pasted = false, problems = []) {
     const { stdout } = await exec("sh", ["-c", `${WHY}; for f; do echo "$(why "$f")"; done`, "sh", ...paths]);
@@ -1256,6 +1385,7 @@ export default class TaskCenter extends View {
     const text = this.task.value();
     const { project, workers, mode } = this;
     const adding = [...this.adding];
+    const mentions = this.mentioned.filter((m) => hasPath(text, m.path)).slice(0, MAX_MENTIONS);
     const roles = Object.fromEntries(ROLES.map(([role]) => [role, { ...this.roles[role] }]));
     this.attempt(cx, async (cx) => {
       try {
@@ -1277,7 +1407,7 @@ export default class TaskCenter extends View {
         try {
           const { images, files } = await this.keepFiles(id, draft, copies);
           // What it takes to start the task again later.
-          record = { title: taskTitle(task), project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), mode, workers, roles };
+          record = { title: taskTitle(task), project, created: now.toISOString(), state: "running", note: "", terminal: null, task, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(mentions.length ? { mentions } : {}), mode, workers, roles };
           await writeTextFile(file, `${JSON.stringify(record, null, 2)}\n`, null).catch((e) => {
             throw new Error(`The task can't be saved in the tasks folder: ${e?.message ?? e}`);
           });
@@ -1286,7 +1416,10 @@ export default class TaskCenter extends View {
           await exec("rmdir", [`${folder}/files`, folder]);
           throw e;
         }
-        if (this.task.value() === text) this.task.set_value("");
+        if (this.task.value() === text) {
+          this.task.set_value("");
+          Object.assign(this, { mention: null, dismissed: null, mentioned: [] });
+        }
         // The next request is not an Ask by accident, unless another mode was picked meanwhile.
         if (this.mode === mode) this.mode = "task";
         this.attached = this.attached.filter((a) => !draft.includes(a));
@@ -1300,13 +1433,13 @@ export default class TaskCenter extends View {
 
   // Opens a tab with the coordinator and records its terminal in the task file.
   // `checked`: what requireStart returned.
-  async launchCoordinator({ title, project, task, mode, images, files, workers, roles, file, elsewhere, flat = false }, resumed, { accounts, fallbacks, isPrivate }, cx) {
+  async launchCoordinator({ title, project, task, mode, images, files, mentions, workers, roles, file, elsewhere, flat = false }, resumed, { accounts, fallbacks, isPrivate }, cx) {
     const before = new Set(terminals().map((t) => t.address));
     const name = tabName({ project, title });
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, mode, images, files, project, workers, file, resumed, elsewhere, flat, isPrivate, fallbacks, accounts }), accounts),
+      ...launch(roles.coordinator, message({ ...roles, task, mode, images, files, mentions, privates: this.privates, project, workers, file, resumed, elsewhere, flat, isPrivate, fallbacks, accounts }), accounts),
     });
     this.page = "running";
     await this.loadTasks();
@@ -1987,7 +2120,9 @@ export default class TaskCenter extends View {
     return [
       this.card(t, [v_flex()
         .on_drop((e, cx) => this.track(cx, this.attach(e.paths)))
-        .child(Textarea.new(this.task).w_full().h(this.taskHeight()).px(12).py(9).text_size(13))
+        .child(this.taskText(t))
+        .children(this.mentionList(t))
+        .children(this.otherMentions(t))
         .child(this.attachStrip(t))
         .child(this.grip(t))]),
       this.card(t, [

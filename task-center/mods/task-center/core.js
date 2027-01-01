@@ -592,6 +592,17 @@ const isTaskFile = (name, id) => {
 // The file names of a task file, checked like its image names.
 export const taskAttachments = (files, id) => (Array.isArray(files) ? files.filter((n) => typeof n === "string" && isTaskFile(n, id)) : []);
 
+export const MAX_MENTIONS = 50;
+
+// One line each, and nothing that ends the quotes around a path.
+const oneLine = (s) => typeof s === "string" && s.length > 0 && s.length <= 1024 && !/[\p{Cc}\p{Zl}\p{Zp}"]/u.test(s);
+// The mentioned files of a task file: [{ project, path }]. An agent writes that
+// file too, so only a path that stays inside its project counts. Nothing reads it.
+export const taskMentions = (mentions) => (Array.isArray(mentions) ? mentions : [])
+  .filter((m) => oneLine(m?.project) && oneLine(m.path) && !/^(\/|~\/)/.test(m.path) && !m.path.split("/").includes(".."))
+  .slice(0, MAX_MENTIONS)
+  .map(({ project, path }) => ({ project, path }));
+
 // The agents chosen for a task, coordinator first: [{ agent, roles }], `roles`
 // naming who does what. A task without a chosen coordinator was made by an agent
 // itself: `app`, what runs in its terminal, is that coordinator.
@@ -635,7 +646,7 @@ export const MODES = {
 export const modeOf = (mode) => (typeof mode === "string" && Object.hasOwn(MODES, mode) ? mode : "task");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, files, resumed = false, elsewhere, flat = false, mode, accounts }) {
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, files, mentions, privates = [], resumed = false, elsewhere, flat = false, mode, accounts }) {
   const { rule } = MODES[modeOf(mode)];
   const checkpoint = checkpointFile(file, flat);
   const base = file.replace(/\.json$/, "");
@@ -644,6 +655,7 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
   const missing = elsewhere ? " They were not synced from the other computer: if they are missing here and you need them, ask the user." : "";
   const list = (heading, names) => (names.length ? ["", heading + missing, ...names.map((name) => `- ${dir}/${name}`)] : []);
   const perWorker = `${base}${flat ? "." : "/"}<worker>.md`;
+  const mentioned = taskMentions(mentions);
   const role = (label, choice, fallback) => [
     `${label} command: ${workerCommand(choice, accounts)}`,
     ...(fallback ? [`${label} fallback: ${workerCommand(fallback, accounts)}`] : []),
@@ -675,6 +687,12 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     task.trim(),
     ...list("Images that belong to the task. Open each one first, and give a worker the paths it needs.", taskImages(images, id)),
     ...list("Files that belong to the task. Read those you need, and give a worker the paths it needs.", taskAttachments(files, id)),
+    ...(mentioned.length ? [
+      "",
+      "Project files mentioned in the task. Each path is relative to the folder of the project named before it. Nothing was copied: a worker reads the file in its own worktree.",
+      ...(mentioned.some((m) => privates.includes(m.project)) ? ["A project marked private is defined in projects.local.yaml. Never put its name, path, or details in another repository, issue, or pull request."] : []),
+      ...mentioned.map((m) => `- ${m.project}${privates.includes(m.project) ? " (private)" : ""}: ${m.path}`),
+    ] : []),
   ].join("\n");
 }
 

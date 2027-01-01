@@ -14,7 +14,7 @@ export const timers = [];
 // Work that fails in the background fails the test.
 const failed = [];
 afterEach(() => assert.deepEqual(failed.splice(0), []));
-export const cx = { notify() {}, spawn: (f) => jobs.push(Promise.resolve().then(() => f(cx)).catch((e) => { failed.push(e); })), timer: { every: (ms, f) => timers.push([ms, f]) }, sleep: async () => {}, stop_propagation() {} };
+export const cx = { notify() {}, spawn: (f) => jobs.push(Promise.resolve().then(() => f(cx)).catch((e) => { failed.push(e); })), timer: { every: (ms, f) => timers.push([ms, f]) }, sleep: async () => {}, stop_propagation() {}, bind_keys(bindings) { G.bindings = bindings; return bindings.length; } };
 export const idle = async () => { for (let quiet = 0; quiet < 20; ) { await new Promise((r) => setTimeout(r, 2)); quiet = busy.n ? 0 : quiet + 1; } };
 export async function boot({ tasks = {}, names = ["alpha", "beta"], folder = true, settings, usage, terminals = [], hc, listed, props = {}, layout = null } = {}) {
   const home = mkdtempSync(`${tmpdir()}/tc-`);

@@ -12,19 +12,31 @@ export function mentionAt(text, { start, end }) {
   return found && { start: found.index, end, query: found[1] };
 }
 
+// A path as it stands in the text: in quotes when it has spaces, to stay one path.
+const token = (path) => (/\s/.test(path) ? `"${path}"` : path);
+
 // The edit that puts the path in the mention's place: `insert` replaces
 // start..end, and the caret goes behind it.
 export function replaceMention(text, { start, end }, path) {
-  const quoted = /\s/.test(path) ? `"${path}"` : path;
-  const insert = /^\s/.test(text.slice(end)) ? quoted : `${quoted} `;
+  const insert = /^\s/.test(text.slice(end)) ? token(path) : `${token(path)} `;
   return { start, end, insert, caret: start + insert.length };
+}
+
+// Whether an inserted path is still in the text as a whole: not a part of a
+// longer path. Brackets and punctuation around it do not count.
+export function hasPath(text, path) {
+  const wanted = token(path);
+  for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + 1)) {
+    if (/(^|[\s([{])$/.test(text.slice(Math.max(0, at - 1), at)) && /^([.,;:!?)\]}]*(\s|$))/.test(text.slice(at + wanted.length))) return true;
+  }
+  return false;
 }
 
 // The files Git tracks under the folder, submodules included, ready for
 // matchFiles. Throws one line for the page when Git can't list them.
 export async function listFiles(exec, folder) {
   const listed = await exec("git", ["-C", folder, "ls-files", "-z", "--recurse-submodules", "--format=%(objectmode) %(path)"]).catch(() => null);
-  if (listed?.code !== 0) throw new Error("Git can't list files: the project folder is missing or not a Git repository.");
+  if (listed?.code !== 0) throw new Error("Can't list files: the project folder must be a Git repository, and Git 2.38 or later.");
   const paths = [];
   let last;
   const entries = listed.stdout.split("\0");
