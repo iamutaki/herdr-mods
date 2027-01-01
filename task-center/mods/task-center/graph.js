@@ -210,8 +210,8 @@ function groupsOf(all) {
 
 // Shares the groups among the places around the Coordinator, each time to the
 // lowest one, so that the Coordinator stays in the middle. Each place lists its
-// units from the Coordinator outwards. One project with more than twice the
-// agents of all the others together is split over the places.
+// units from the Coordinator outwards. A group with more than twice the agents of
+// all the others together is split, above and below it.
 function distribute(groups, cols) {
   const places = (cols > 1 ? [[0, -1], [1, 1], [1, -1], [0, 1]] : [[0, -1], [0, 1]]).map(([col, half]) => ({ col, half, units: [], height: 0, group: null }));
   const lowest = (some) => some.reduce((best, p) => (p.height < best.height ? p : best));
@@ -226,14 +226,26 @@ function distribute(groups, cols) {
   const sorted = [...groups].sort((a, b) => total(b) - total(a));
   const most = [...groups].sort((a, b) => agents(b) - agents(a))[0];
   const others = groups.reduce((sum, group) => sum + (group === most ? 0 : agents(group)), 0);
-  const split = most && agents(most) > Math.max(1, 2 * others) && most.filter((n) => n.kind === "project").length === 1 ? most : null;
+  const split = most && agents(most) > Math.max(1, 2 * others) ? most : null;
+  const one = split?.filter((n) => n.kind === "project").length === 1;
+  // With several projects their lanes would meet across the columns: cut the
+  // group in two at the Coordinator's row instead, in its order, in one column.
+  if (split && !one) {
+    const heights = split.map((unit) => heightOf(unit) + GAP);
+    const upTo = (n) => heights.slice(0, n).reduce((sum, h) => sum + h, 0);
+    const uneven = (n) => Math.abs(2 * upTo(n) - upTo(heights.length));
+    const cut = heights.reduce((best, _h, n) => (uneven(n) < uneven(best) ? n : best), 0);
+    const half = (h) => places.find((p) => p.col === 0 && p.half === h);
+    for (const unit of split.slice(0, cut).reverse()) put(half(-1), unit, split);
+    for (const unit of split.slice(cut)) put(half(1), unit, split);
+  }
   for (const group of sorted) {
     if (group === split) continue;
     const place = lowest(places);
     // From the Coordinator outwards, so that the project's node is the farthest.
     for (const unit of [...group].reverse()) put(place, unit, group);
   }
-  if (split) {
+  if (one) {
     for (const unit of split) if (unit.kind === "agent") put(lowest(places), unit, split);
     // The project's node at the far end of a place above.
     put(lowest(places.filter((p) => p.half < 0)), split.find((n) => n.kind === "project"), split);

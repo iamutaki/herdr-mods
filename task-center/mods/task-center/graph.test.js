@@ -196,6 +196,14 @@ test("layout: an agent with two projects stands between them", () => {
   assert.ok(Math.min(web, app) < both && both < Math.max(web, app));
 });
 
+test("layout: one group of two projects is cut at the Coordinator's row", () => {
+  for (const width of [250, 504]) {
+    const at = boxes(sound(linked(MULTI), width, true));
+    const [web, app, root] = ["p-web", "p-app", "tc-graph-root"].map((id) => at.get(id).y);
+    assert.ok(Math.min(web, app) < root && root < Math.max(web, app), `${width}`);
+  }
+});
+
 test("layout: one project with many agents is split around the Coordinator", () => {
   for (const [agents, width] of [[2, 360], [5, 360], [5, 504], [20, 504], [20, 250]]) {
     const result = sound(linked(Array(agents).fill([["web"], 1])), width, true);
