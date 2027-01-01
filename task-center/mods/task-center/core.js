@@ -223,13 +223,14 @@ export const ROLE_KEYS = ["coordinator", "developer", "tester", "reviewer"];
 export function projectDefaults(registry, name) {
   const roles = {};
   const fallbacks = {};
+  const overrides = name == null ? undefined : registry.projects?.[name]?.defaults;
   const choice = (d, where) => {
     if (!AGENTS[d?.agent]) throw new Error(`projects.yaml: ${where}.agent is not valid`);
     return { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
   };
   for (const role of ROLE_KEYS) {
     const general = registry.defaults?.[role];
-    const own = registry.projects?.[name]?.defaults?.[role];
+    const own = overrides?.[role];
     const where = `${own ? `${name}.` : ""}defaults.${role}`;
     // Another agent has other models and efforts, so its entry stands alone.
     roles[role] = choice(own?.agent ? own : { ...general, ...own }, where);
@@ -310,7 +311,7 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
     }
   }
   const next = lines.map((line, i) => line === null ? "" : (breaks[i - 1] ?? "") + line).join("");
-  const after = projectDefaults({ defaults: parseYamlMaps(next).defaults }, null);
+  const after = projectDefaults(parseYamlMaps(next), null);
   if (!sameRoles(after.roles, primary) || !sameRoles(after.fallbacks, backup)) throw invalid();
   return next;
 }

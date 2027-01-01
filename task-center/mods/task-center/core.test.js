@@ -272,6 +272,26 @@ test("removing and marking leave unrelated bytes exactly as they were", () => {
   assert.equal(removeRemoved("removed:\n  gone:\n  keep:", "gone"), "removed:\n  keep:");
 });
 
+test("general worker reads and saves ignore projects named null or undefined", () => {
+  for (const selector of [null, undefined]) {
+    const name = String(selector);
+    const text = `${example}  ${name}:\n    defaults:\n      developer:\n        agent: codex\n        fallback:\n          agent: cursor\n`;
+    const registry = parseYamlMaps(text);
+    const general = projectDefaults(registry, selector);
+    assert.deepEqual(general, projectDefaults(parseYamlMaps(example), null));
+    const project = projectDefaults(registry, name);
+    assert.equal(project.roles.developer.agent, "codex");
+    assert.equal(project.fallbacks.developer.agent, "cursor");
+
+    general.roles.developer.model = "custom";
+    general.fallbacks.developer = { agent: "hermes", model: "", effort: "low" };
+    const saved = parseYamlMaps(saveWorkerDefaults(text, general.roles, general.fallbacks));
+    assert.deepEqual(projectDefaults(saved, selector), general);
+    assert.deepEqual(projectDefaults(saved, name), project);
+    assert.deepEqual(saved.projects, registry.projects);
+  }
+});
+
 test("general worker choices and optional fallbacks roundtrip for all four roles", () => {
   const roles = {
     coordinator: { agent: "codex", model: "custom", effort: "" },
