@@ -576,7 +576,7 @@ export default class TaskCenter extends View {
     };
     return div().relative().flex_none().h(height)
       .children([...lines("worker", t.muted, 1, [3, 3]), ...lines("project", t.accent, 1.25), ...lines("root", t.muted, 2), ...this.graphFlow(t, nodes, links.filter((link) => kindOf(link) !== "project"), routes)])
-      .children([...nodes].map(([id, { kind, node }]) => this.graphNode(t, node)
+      .children([...nodes].map(([id, { kind, node }]) => this.graphNode(t, node, width)
         .absolute().left(at.get(id).x).top(at.get(id).y).w(at.get(id).w).h(nodeHeight)
         .when(kind === "project", (el) => el.border_color(t.accent))));
   }
@@ -606,8 +606,10 @@ export default class TaskCenter extends View {
   }
 
   // One or two short lines: the name, then who it is and how it is doing.
-  graphNode(t, { id, glyph, name, tip = name, who, state, onClick }) {
-    return h_flex().id(id).flex_none().min_w(0).px(8).gap(7).items_center().rounded(8).bg(t.surface).border_1().border_color(t.border)
+  graphNode(t, { id, glyph, name, tip = name, who, state, onClick }, graphWidth) {
+    // Below a full node and its two margins, reserve the second line for the status.
+    const tight = state && graphWidth < 204;
+    return h_flex().id(id).flex_none().min_w(0).px(tight ? 4 : 8).gap(tight ? 4 : 7).items_center().rounded(8).bg(t.surface).border_1().border_color(t.border)
       .tooltip([tip, who, state?.label].filter(Boolean).join(" · "))
       .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
       .child(glyph)
@@ -618,7 +620,7 @@ export default class TaskCenter extends View {
           .child(this.statusMark(t, state))
           // The agent gets only the room the status leaves: the icon names it too.
           .child(div().min_w(0).truncate().child(state.label))
-          .children(who ? [div().flex_1().flex_basis(0).min_w(0).truncate().child(`· ${who}`)] : [])] : []));
+          .children(who && !tight ? [div().flex_1().flex_basis(0).min_w(0).truncate().child(`· ${who}`)] : [])] : []));
   }
 
   // Completed tasks of the last 7 days, one column a day.

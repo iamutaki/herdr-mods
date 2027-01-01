@@ -2786,6 +2786,25 @@ const shared = () => boot({
   tasks: { "1-a": task("running", 1, { terminal: "t1" }), "2-b": task("running", 2, { terminal: "t2" }), "3-c": task("running", 3, { terminal: "t3", project: "beta" }) },
 });
 
+test("the 390px Dashboard graph keeps the waiting status visible and the agent name in the tooltip", async () => {
+  const v = await shared();
+  v.width = 390;
+  const before = places(v);
+  G.terminals.find((t) => t.address === "t4").status = "blocked";
+  const agent = byId(v, "tc-graph-agent-1-a");
+  assert.equal(text(agent), "running task 1|Worker waiting for you");
+  // The native label takes about 113px. The test renderer doesn't truncate text.
+  const [icon, column] = agent.kids;
+  const status = column.kids[1];
+  const room = agent.a.w - 2 * (1 + agent.a.px) - icon.a.size - agent.a.gap - status.kids[0].a.size - status.a.gap;
+  assert.ok(room >= 114);
+  assert.equal(agent.a.tooltip, "running task 1 · Claude Code · Worker waiting for you");
+  assert.equal(text(byId(v, "tc-graph-worker-t4")), "Claude Code|Waiting for you");
+  assert.deepEqual(places(v), before);
+  v.width = 720;
+  assert.equal(text(byId(v, "tc-graph-agent-1-a")), "running task 1|Worker waiting for you|· Claude Code");
+});
+
 test("the Dashboard graph has one node for a project, shared by its agents and their workers", async () => {
   const v = await shared();
   assert.deepEqual(ids(v, "tc-graph-project-").sort(), ["tc-graph-project-alpha", "tc-graph-project-beta"]);
