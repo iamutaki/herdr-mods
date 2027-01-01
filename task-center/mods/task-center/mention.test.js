@@ -47,11 +47,13 @@ test("keeps a path with spaces together in quotes", () => {
 });
 
 test("keeps a picked path only while it is in the text as a whole", () => {
-  for (const text of ["a.js", "see a.js now", "(a.js)", "Fix a.js.", "a.js, b", "a.js\n"]) assert.ok(hasPath(text, "a.js"), text);
-  for (const text of ["", "data.js", "a.json", "a.js.bak", "src/a.js", "a.js/x", '"my a.js"']) assert.ok(!hasPath(text, "a.js"), text);
+  for (const text of ["a.js", "see a.js now", "(a.js)", "Fix a.js.", "a.js, b", "a.js\n", '"my a.js"', '"see a.js"', '"a.js and b"']) assert.ok(hasPath(text, "a.js"), text);
+  for (const text of ["", "data.js", "a.json", "a.js.bak", "src/a.js", "a.js/x"]) assert.ok(!hasPath(text, "a.js"), text);
   assert.ok(hasPath('Read "my a.js" first', "my a.js"));
   assert.ok(!hasPath("Read my a.js first", "my a.js"));
   assert.ok(hasPath("data.js and a.js", "a.js"));
+  assert.ok(hasPath("README.md-nya", "README.md"));
+  assert.ok(hasPath("a.js-old", "a.js"));
 });
 
 const names = (files, query, limit) => matchFiles(indexFiles(files), query, limit).map((m) => m.path);
@@ -142,7 +144,7 @@ test("says in one line that a folder's files can't be listed", async (t) => {
 test("an edit around a picked path keeps it, and only a longer path or word does not", () => {
   for (const after of [":12", "#L3", "'s", "`", "'", "**", ">", "。"]) assert.ok(hasPath(`see a.js${after}`, "a.js"), after);
   for (const text of ["`a.js`", "'a.js'", '"a.js"', "**a.js**", "<a.js>", '`"my a.js"`:3']) assert.ok(hasPath(text, text.includes("my") ? "my a.js" : "a.js"), text);
-  for (const text of ["a.jsx", "a.js-old", "a.js_1", "x-a.js", "@a.js", '"my a.js".bak']) assert.ok(!hasPath(text, text.includes("my") ? "my a.js" : "a.js"), text);
+  for (const text of ["a.jsx", "a.js_1", "x-a.js", "@a.js", '"my a.js".bak']) assert.ok(!hasPath(text, text.includes("my") ? "my a.js" : "a.js"), text);
 });
 
 test("follows the dismissed @ through edits, and forgets it when replaced", () => {

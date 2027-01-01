@@ -24,11 +24,10 @@ export function replaceMention(text, { start, end }, path) {
 
 // Whether an inserted path is still in the text as a whole. Anything may stand
 // around it, such as ":12", "'s", or backticks, except what makes it a longer
-// path or word. In double quotes alone it counts; otherwise a quote beside it
-// can be the end of a longer quoted path.
+// path or word.
 export function hasPath(text, path) {
   const wanted = token(path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<=")${wanted}(?=")|(?<![\\w./@"-])${wanted}(?![\\w/"]|[.-]\\w)`).test(text);
+  return new RegExp(`(?<![\\w./@-])${wanted}(?![\\w/]|\\.\\w)`).test(text);
 }
 
 // Where the "@" at `at` is after an edit that ended at `caret`, so that Escape
