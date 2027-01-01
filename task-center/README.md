@@ -40,7 +40,17 @@ Without the panel, the button opens Task Center as a window.
 
 ## Images
 
-In **New Task**, paste an image, drop image files on the text, or press **Add Image…** (PNG, JPEG, GIF, or WebP, up to 10). They are copied into the task's folder, so they stay with the task, and the coordinator is told to open them first. Sync does not send images. Pasting on Linux needs `wl-paste` or `xclip`.
+In **New**, paste an image, drop image files on the text, or press **Add Image…** (PNG, JPEG, GIF, or WebP, up to 10). They are copied into the task's folder, so they stay with the task, and the coordinator is told to open them first. Sync does not send images. Pasting on Linux needs `wl-paste` or `xclip`.
+
+## Modes
+
+On the **New** page, **Mode** says what you ask for:
+
+- **Task** (default): the work is carried out.
+- **Ask:** the coordinator answers and is told to change no files in any project. The full answer is under "Answer" in `tasks/<id>/checkpoint.md`; the task's note summarizes it.
+- **Plan:** the coordinator writes the plan under "Plan" in that file, and the task waits under **Needs Approval** before anything is changed. A resumed Plan task asks again.
+
+The mode is saved in the task file, and **Resume…** keeps it. Modes are instructions to the agent, not a technical block: they do not stop an agent from changing files.
 
 ## Task files and the archive
 
@@ -64,7 +74,7 @@ Once a day, when Task Center loads, tasks completed more than 30 days ago move t
 
 ## Default agents for a project
 
-Choose a project in **New Task** and its agents, models, and efforts are filled in. To set them for a project, press **Agents…** next to it under **Projects**, or pick others in **New Task** and press **Save as Project Default**. They are saved with the project, in `projects.yaml` or, for a private project, `projects.local.yaml`:
+Choose a project in **New** and its agents, models, and efforts are filled in. To set them for a project, press **Agents…** next to it under **Projects**, or pick others in **New** and press **Save as Project Default**. They are saved with the project, in `projects.yaml` or, for a private project, `projects.local.yaml`:
 
 ```yaml
 projects:

@@ -41,9 +41,15 @@ To keep Task Center at the right of the main window, see [Dock it in the main wi
 
 ![Projects: public projects and a private one with a lock](task-center/screenshots/projects.png)
 
-**2. Start a task.** In **New Task**, describe the work, choose the project and the agents, and press **Start**. The coordinator opens in a new tab and starts the other agents.
+**2. Start a task.** In **New**, describe the work, choose the mode, the project, and the agents, and press **Start**. The coordinator opens in a new tab and starts the other agents.
 
-![New Task: choose a project and an agent, model, and effort for each role](task-center/screenshots/new-task.png)
+- **Task** (default): the agents carry out the work.
+- **Ask:** the coordinator answers your question and is told to change no files. Read the summary on the task, and the full answer under "Answer" in `tasks/<id>/checkpoint.md`.
+- **Plan:** the coordinator writes a plan under "Plan" in that file and waits for your approval before it changes anything.
+
+Modes are instructions to the agent. They do not technically block file changes.
+
+![New: choose a mode, a project, and an agent, model, and effort for each role](task-center/screenshots/new.png)
 
 **3. Answer.** In **Needs Approval**, press **Approve**, pick an option and press **Send Choice**, or write a **Reply…**. **Open** shows the agent's terminal.
 
