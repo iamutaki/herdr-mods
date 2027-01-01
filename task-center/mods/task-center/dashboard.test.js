@@ -1873,3 +1873,46 @@ test("a blocked or failed coordinator mentions Resume only when it is offered", 
     }
   }
 });
+
+test("the chosen worker command stays with the task when the coordinator is replaced", async () => {
+  const v = await limitedBoot({}, { terminals: [{ address: "t1", state: "live", status: "idle", labels: { where: "s / alpha: Same title" } }] });
+  await click(v, "tc-switch-2-a");
+  await pickCodex(v, "resume", "other-model");
+  await click(v, "tc-continue-2-a");
+  G.termFor = (a) => ({ address: "t9", state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  await click(v, "tc-page-running");
+  await click(v, "tc-resume-2-a");
+  await click(v, "tc-resume-go-2-a");
+  assert.equal(v.error, null);
+  const tab = G.runs.find(([name]) => name === "tab.new")[1];
+  assert.match(tab.task, /^Developer command: codex --no-daemon --model other-model "<brief>"$/m);
+});
+
+test("a typed model with shell characters stays one quoted argument", async () => {
+  const model = "a';$(id)`id`|&";
+  const v = await limitedBoot();
+  await click(v, "tc-switch-2-a");
+  await pickCodex(v, "resume", model);
+  await click(v, "tc-continue-2-a");
+  assert.ok(sent()[0].endsWith(`: codex --no-daemon --model 'a'\\'';$(id)\`id\`|&' "<brief>"`), sent()[0]);
+  assert.equal(saved().roles.developer.model, model);
+});
+
+test("Continue in a shared terminal answers only its own task", async () => {
+  const v = await boot({ terminals: idleTerminal(), tasks: { "2-a": limitedTask(), "1-b": limitedTask() } });
+  await click(v, "tc-page-approval");
+  await click(v, "tc-switch-1-b");
+  assert.equal(byId(v, "tc-continue-2-a"), undefined);
+  await click(v, "tc-continue-1-b");
+  assert.match(sent()[0], /\(1-b\)\. The developer reached its limit/);
+  assert.equal(saved().limited, "developer");
+});
+
+test("Continue sends nothing after the task moved to another terminal", async () => {
+  const v = await limitedBoot();
+  await click(v, "tc-switch-2-a");
+  put("The developer reached its usage limit.", { ...limitedTask(), terminal: "t2" });
+  await click(v, "tc-continue-2-a");
+  assert.deepEqual(sent(), []);
+  assert.match(v.error, /changed before your answer/);
+});

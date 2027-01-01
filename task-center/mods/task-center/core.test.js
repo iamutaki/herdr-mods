@@ -454,7 +454,7 @@ test("keeps limited only for a worker role, as part of the question", () => {
     assert.equal(read(role).limited, role);
     assert.notEqual(question(read(role)), question(plain));
   }
-  for (const bad of ["coordinator", "Developer", "", 1, ["tester"], null, { role: "tester" }]) {
+  for (const bad of ["coordinator", "Developer", "", "__proto__", "toString", 1, ["tester"], null, { role: "tester" }]) {
     assert.ok(!("limited" in read(bad)), JSON.stringify(bad));
     assert.equal(question({ ...plain, limited: bad }), question(plain));
   }
