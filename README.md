@@ -61,7 +61,7 @@ A task is also there while one of its workers shows a prompt; **Open** then show
 
 ![Resume: continue a stopped task with another agent](task-center/screenshots/resume.png)
 
-Finished tasks and their results stay under **Completed**.
+Finished tasks and their results stay under **Completed**. A task the agents could not finish is listed under **Failed** with the reason, and you can resume it.
 
 More: [settings, private projects, and limits](task-center/README.md).
 

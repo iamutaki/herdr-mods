@@ -99,6 +99,10 @@ When a developer, tester, or reviewer reaches a usage limit, the coordinator ask
 
 Another agent can mean other costs and another company reading your code, so Task Center never switches by itself.
 
+## Failed tasks
+
+When the coordinator cannot finish a task, and no answer from you would let it go on, it sets the task to `failed`. The task moves to **Failed** with the reason, and the dashboard lists it too. **Resume…** (or **Recover…**) starts it again, and **Mark Done** moves it to **Completed**. Failed tasks are not counted as completed and are never archived.
+
 ## Plan limits
 
 **Usage** shows how much of your 5-hour and weekly limits is used, and the time until they reset. Point at a limit for the exact time and the last update. The dashboard shows them in one line, under a chart of the tasks completed in the last 7 days. Press **Turn On** once: it adds a [status line](https://code.claude.com/docs/en/statusline) to Claude Code's `settings.json`, which shows the limits in Claude Code and saves them in `~/.local/state/task-center/usage/`. **Turn Off** removes it.
