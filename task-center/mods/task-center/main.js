@@ -1119,10 +1119,10 @@ export default class TaskCenter extends View {
   }
 
   // Adds what can be attached, and names what can't.
-  async attach(paths, pasted = false) {
+  async attach(paths, pasted = false, problems = []) {
     const { stdout } = await exec("sh", ["-c", `${WHY}; for f; do echo "$(why "$f")"; done`, "sh", ...paths]);
     const why = stdout.split("\n");
-    const problems = paths.flatMap((path, i) => (why[i] ? [`${baseName(path)} ${REFUSED[why[i]]}`] : []));
+    problems.push(...paths.flatMap((path, i) => (why[i] ? [`${baseName(path)} ${REFUSED[why[i]]}`] : [])));
     const added = [...new Set(paths.filter((path, i) => !why[i]))].filter((path) => !this.attached.some((a) => a.path === path));
     const room = MAX_ATTACHMENTS - this.attached.length;
     this.attached.push(...added.slice(0, room).map((path) => ({ path, pasted })));
@@ -1168,11 +1168,14 @@ export default class TaskCenter extends View {
       await exec("rm", ["-f", out]).catch(() => {});
       throw e;
     }).then(async ({ stdout }) => {
-      // One path a line. A path can contain, and end in, spaces.
-      const paths = stdout.split("\n").filter(Boolean);
-      if (!paths.length) throw new Error("The clipboard has no file or image that can be read.");
+      // One path a line. A path can contain, and end in, spaces. "!" starts
+      // the line of a copied file that is gone.
+      const lines = stdout.split("\n").filter(Boolean);
+      const paths = lines.filter((line) => !line.startsWith("!"));
+      const gone = lines.filter((line) => line.startsWith("!")).map((line) => `${baseName(line.slice(1)) || "A copied file"} can't be found. Copy it again.`);
+      if (!lines.length) throw new Error("The clipboard has no file or image that can be read.");
       try {
-        await this.attach(paths, paths[0] === out);
+        await this.attach(paths, paths[0] === out, gone);
       } finally {
         // A copy that was not added has no other use.
         if (paths[0] === out && !this.attached.some((a) => a.path === out)) await exec("rm", ["-f", out]);

@@ -78,3 +78,32 @@ test("macOS gives every copied file's path", { skip: process.platform !== "darwi
   const printed = execFileSync("/bin/sh", [`${dir}/paste.sh`, `${dir}/out.png`], { encoding: "utf8" });
   assert.deepEqual(printed.split("\n").map((p) => p.normalize("NFC")), [...files, ""]);
 });
+
+test("macOS: a copied file that is gone does not lose the others", { skip: process.platform !== "darwin" }, (t) => {
+  const dir = realpathSync(mkdtempSync(`${tmpdir()}/tc-pasteboard-`));
+  const name = `task-center-test-gone-${process.pid}`;
+  const board = `ObjC.import("AppKit"); const board = $.NSPasteboard.pasteboardWithName("${name}");`;
+  const jxa = (code) => execFileSync("osascript", ["-l", "JavaScript", "-e", `${board} ${code}`], { encoding: "utf8" }).trim();
+  t.after(() => {
+    jxa("board.releaseGlobally;");
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const [good, named, unnamed] = ["good.txt", "named.txt", "unnamed.txt"].map((n) => `${dir}/${n}`);
+  for (const file of [good, named, unnamed]) writeFileSync(file, "x");
+  // By id, as Finder gives them, with the name as text where it is known.
+  const byId = (file) => jxa(`$.NSURL.fileURLWithPath(${JSON.stringify(file)}).fileReferenceURL.absoluteString.js`);
+  const copied = [[byId(named), "named.txt"], [byId(unnamed)], [byId(good), "good.txt"]];
+  assert.ok(copied.every(([url]) => url.startsWith("file:///.file/id=")));
+  rmSync(named);
+  rmSync(unnamed);
+  const own = readFileSync(script, "utf8").replace("$.NSPasteboard.generalPasteboard", `$.NSPasteboard.pasteboardWithName("${name}")`);
+  writeFileSync(`${dir}/paste.sh`, own);
+  const run = (items) => {
+    jxa(`board.clearContents; const items = $.NSMutableArray.alloc.init; ${JSON.stringify(items)}.forEach(([url, text]) => { const item = $.NSPasteboardItem.alloc.init; item.setStringForType(url, "public.file-url"); if (text) item.setStringForType(text, "public.utf8-plain-text"); items.addObject(item); }); board.writeObjects(items);`);
+    return execFileSync("/bin/sh", [`${dir}/paste.sh`, `${dir}/out.png`], { encoding: "utf8" });
+  };
+  assert.equal(run(copied), `!named.txt\n!\n${good}\n`);
+  // Only lost ones: still said, and no image is looked for.
+  assert.equal(run(copied.slice(0, 2)), "!named.txt\n!\n");
+  assert.ok(!existsSync(`${dir}/out.png`));
+});

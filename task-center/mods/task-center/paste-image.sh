@@ -2,7 +2,8 @@
 # Prints the paths of the copied files, one a line. With none, saves the
 # clipboard's image to the file $1 and prints its path. Prints nothing when there
 # is neither. A line break in a file's name is printed as "?", so that it is
-# reported as unreadable instead of being read as another path.
+# reported as unreadable instead of being read as another path. A copied file
+# that is gone is printed as "!" and its name, if the clipboard has one.
 out=$1
 mkdir -p "$(dirname "$out")" || exit 1
 if command -v osascript >/dev/null; then
@@ -12,8 +13,13 @@ const items = $.NSPasteboard.generalPasteboard.pasteboardItems;
 const paths = [];
 for (let i = 0; i < items.count; i++) {
   const url = items.objectAtIndex(i).stringForType("public.file-url");
-  // Finder can give a file by its id; filePathURL gives its path.
-  if (!url.isNil()) paths.push(ObjC.unwrap($.NSURL.URLWithString(url).filePathURL.path).replace(/[\r\n]/g, "?"));
+  if (url.isNil()) continue;
+  // Finder can give a file by its id; filePathURL gives its path, or nothing
+  // when the file is gone.
+  const file = $.NSURL.URLWithString(url).filePathURL;
+  const name = items.objectAtIndex(i).stringForType("public.utf8-plain-text");
+  const line = file.isNil() ? "!" + (name.isNil() ? "" : ObjC.unwrap(name)) : ObjC.unwrap(file.path);
+  paths.push(line.replace(/[\r\n]/g, "?"));
 }
 paths.join("\n");
 SCRIPT

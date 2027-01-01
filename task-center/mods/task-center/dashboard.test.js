@@ -3988,3 +3988,21 @@ test("a start without attachments records none, and a bad files value does not s
     assert.doesNotMatch(saidFirst(), /Files that belong/);
   }
 });
+
+test("a paste adds the files that are there, and names the ones that are gone", async () => {
+  const v = await newTask();
+  const good = source("good.txt");
+  mkdirSync(`${G.home}/apphome/mods/task-center`, { recursive: true });
+  const prints = (lines) => {
+    writeFileSync(`${G.home}/apphome/mods/task-center/paste-image.sh`, `cat <<'END'\n${lines.join("\n")}\nEND\n`);
+    v.task.on_.paste_other({}, cx);
+    return idle();
+  };
+  await prints(["!lost report.pdf", good, "!"]);
+  assert.deepEqual(v.attached.map((a) => a.path), [good]);
+  assert.match(v.error, /lost report\.pdf can't be found/);
+  assert.match(v.error, /A copied file can't be found/);
+  await prints(["!"]);
+  assert.match(v.error, /^A copied file can't be found\. Copy it again\.$/);
+  assert.equal(v.attached.length, 1);
+});
