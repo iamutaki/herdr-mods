@@ -7,7 +7,7 @@ import { statusLabel, taskAgents } from "./core.js";
 // runs. Undefined for a plain program.
 const appOf = (terminal) => terminal?.report?.app ?? (terminal?.program?.agent ? terminal.program.key : undefined);
 
-// `placed`: the unfinished tasks as placeTask placed them, in the order shown.
+// `placed`: the tasks that run or need approval, as placeTask placed them, in the order shown.
 // `terminals`: Herdr's terminals here. `elsewhere`: the name of the other
 // computer a task runs on, or undefined.
 // One entry for each agent: { tasks, lead, agent, elsewhere, projects, workers },

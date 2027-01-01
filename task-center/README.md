@@ -40,7 +40,7 @@ Without the panel, the button opens Task Center as a window.
 
 ## The dashboard's graph
 
-Under **Agents**, the dashboard links the coordinator to the agent of each unfinished task, and each agent to its project and to the workers it started that are still running. Tasks that share a terminal share one agent. A task from another computer says where it runs and shows no workers. Click an agent to open its task's page. In a narrow window or panel the graph runs from top to bottom.
+Under **Agents**, the dashboard links the coordinator to the agent of each task that is running or needs approval, and each agent to its project and to the workers it started that are still running. Tasks that share a terminal share one agent. A task from another computer says where it runs and shows no workers. Click an agent to open its task's page. In a narrow window or panel the graph runs from top to bottom.
 
 ## Images
 

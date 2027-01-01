@@ -2398,10 +2398,21 @@ test("the Dashboard graph's agents open their task's page; other nodes do nothin
   for (const id of ["tc-graph-root", "tc-graph-project-2-a-0", "tc-graph-worker-t3"]) assert.equal(byId(v, id).a.on_click, undefined, id);
 });
 
-test("the Dashboard graph is a short text without unfinished tasks", async () => {
+test("the Dashboard graph is a short text when nothing is running or needs approval", async () => {
   const v = await boot({ tasks: { "1-a": task("done", 1) } });
   assert.deepEqual(graphIds(v), []);
-  assert.match(body(v), /Agents\|No unfinished tasks\./);
+  assert.match(body(v), /Agents\|Nothing is running or needs approval\./);
+});
+
+test("the Dashboard graph leaves failed tasks out, also one that shares a running agent's terminal", async () => {
+  const failed = task("failed", 1, { terminal: "t1", project: "beta" });
+  const v = await boot({ terminals: [working("t1")], tasks: { "2-a": failed, "1-b": task("running", 2, { terminal: "t1" }) } });
+  assert.deepEqual(graphIds(v), ["root", "agent-1-b", "project-1-b-0"]);
+  assert.equal(text(byId(v, "tc-graph-agent-1-b")), "running task 2|Working|· Claude Code");
+  assert.equal(text(byId(v, "tc-graph-project-1-b-0")), "alpha");
+  const only = await boot({ terminals: [working("t1")], tasks: { "2-a": failed } });
+  assert.deepEqual(graphIds(only), []);
+  assert.match(body(only), /Agents\|Nothing is running or needs approval\./);
 });
 
 test("the Dashboard graph follows task files: a shared terminal, a finished task, and none left", async () => {
@@ -2418,7 +2429,7 @@ test("the Dashboard graph follows task files: a shared terminal, a finished task
   assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "worker-t2"]);
   await write("2-a", task("done", 1, { terminal: "t1" }));
   assert.deepEqual(graphIds(v), []);
-  assert.match(body(v), /Agents\|No unfinished tasks\./);
+  assert.match(body(v), /Agents\|Nothing is running or needs approval\./);
 });
 
 test("the Dashboard graph shows a waiting worker on its agent, at any depth", async () => {

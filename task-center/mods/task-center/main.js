@@ -470,7 +470,7 @@ export default class TaskCenter extends View {
   // or indented downwards where there is no room for three columns.
   graphSection(t, placed) {
     const stacked = Boolean(this.width) && this.width / (settings().zoom || 1) < GRAPH_COLUMNS;
-    const agents = graph(placed.filter((p) => p.page !== "done"), terminals(), (task) => this.elsewhere(task));
+    const agents = graph(placed.filter((p) => p.page === "approval" || p.page === "running"), terminals(), (task) => this.elsewhere(task));
     const stub = () => div().w(8).flex_none().h(1).mt(NODE / 2).bg(t.input);
     const column = (child) => v_flex().flex_1().flex_basis(0).min_w(0).child(child);
     const tree = (node, children) => {
@@ -496,7 +496,7 @@ export default class TaskCenter extends View {
     const subtrees = agents.map(subtree);
     return v_flex().flex_none().gap(5)
       .child(h_flex().px(4).text_size(11.5).text_color(t.muted).child("Agents"))
-      .child(!agents.length ? div().px(4).text_size(12).text_color(t.dim).child("No unfinished tasks.")
+      .child(!agents.length ? div().px(4).text_size(12).text_color(t.dim).child("Nothing is running or needs approval.")
         : stacked ? tree(root, subtrees)
         : h_flex().items_start().child(root.w(104).flex_none()).child(stub()).child(column(this.branch(t, subtrees))));
   }
