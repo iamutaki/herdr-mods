@@ -22,14 +22,13 @@ export function replaceMention(text, { start, end }, path) {
   return { start, end, insert, caret: start + insert.length };
 }
 
-// Whether an inserted path is still in the text as a whole: not a part of a
-// longer path. Brackets and punctuation around it do not count.
+// Whether an inserted path is still in the text as a whole. Anything may stand
+// around it, such as ":12", "'s", or backticks, except what makes it a longer
+// path or word. In double quotes alone it counts; otherwise a quote beside it
+// can be the end of a longer quoted path.
 export function hasPath(text, path) {
-  const wanted = token(path);
-  for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + 1)) {
-    if (/(^|[\s([{])$/.test(text.slice(Math.max(0, at - 1), at)) && /^([.,;:!?)\]}]*(\s|$))/.test(text.slice(at + wanted.length))) return true;
-  }
-  return false;
+  const wanted = token(path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<=")${wanted}(?=")|(?<![\\w./@"-])${wanted}(?![\\w/"]|[.-]\\w)`).test(text);
 }
 
 // The files Git tracks under the folder, submodules included, ready for

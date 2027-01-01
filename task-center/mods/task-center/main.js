@@ -1162,6 +1162,11 @@ export default class TaskCenter extends View {
   // Reads the files once for a mention. One that has closed meanwhile is ignored.
   listMention(cx, mention) {
     const path = String(this.registry.projects[mention.project]?.path ?? "");
+    // Not the coordinator folder's files in their place.
+    if (!path) {
+      mention.error = "Can't list files: this project has no folder.";
+      return;
+    }
     const folder = /^~(\/|$)/.test(path) ? `${home()}${path.slice(1)}` : path.startsWith("/") ? path : `${this.folder}/${path}`;
     cx.spawn(async (cx) => {
       try {
@@ -1439,7 +1444,7 @@ export default class TaskCenter extends View {
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, mode, images, files, mentions, privates: this.privates, project, workers, file, resumed, elsewhere, flat, isPrivate, fallbacks, accounts }), accounts),
+      ...launch(roles.coordinator, message({ ...roles, task, mode, images, files, mentions, privates: [...this.privates, ...this.unplaced.keys()], project, workers, file, resumed, elsewhere, flat, isPrivate, fallbacks, accounts }), accounts),
     });
     this.page = "running";
     await this.loadTasks();

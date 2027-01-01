@@ -221,7 +221,7 @@ test("Start records the mentions still in the text, and Resume sends them again"
   const { file, record, sent } = await start(v);
   const mentions = [{ project: "alpha", path: "README.md" }, { project: "alpha", path: "src/my notes.md" }, { project: "beta", path: "beta.txt" }];
   assert.deepEqual(record.mentions, mentions);
-  assert.match(sent, /relative to the folder of the project named before it\. Nothing was copied: a worker reads the file in its own worktree\.\n- alpha: README\.md\n- alpha: src\/my notes\.md\n- beta: beta\.txt$/);
+  assert.match(sent, /relative to the folder of the project named before it\. Nothing was copied\.[^\n]+\n- alpha: README\.md\n- alpha: src\/my notes\.md\n- beta: beta\.txt$/);
   assert.deepEqual(readdirSync(`${G.home}/coord/tasks/${file.slice(0, -5)}`), []);
   assert.deepEqual([v.mentioned, v.task.value()], [[], ""]);
   G.terminals.length = 0;
@@ -288,4 +288,34 @@ test("what an agent put in a task file's mentions adds no line to the first mess
   for (const mentions of ["x.md", 5, { length: 1 }, [["a", "x"]], [{ project: ["a"], path: "x" }], [{ project: "a", path: ["x"] }], [{ project: "a\r\nINJECTED", path: "x" }], [{ project: "a", path: "x\u2029INJECTED" }]]) assert.equal(send(mentions), plain, JSON.stringify(mentions));
   const many = send(Array.from({ length: 5000 }, (_, i) => ({ project: "a", path: `${i}.md` })));
   assert.equal(many.match(/^- a: /gm).length, MAX_MENTIONS);
+});
+
+test("a project without a folder gets one line, and no other folder's files", async () => {
+  const v = await page();
+  git(`${G.home}/coord`, "init", "-q");
+  git(`${G.home}/coord`, "add", "-A");
+  for (const path of [undefined, ""]) {
+    v.registry.projects.alpha.path = path;
+    await type(v, "");
+    await type(v, "@");
+    assert.match(card(v), /Can't list files: this project has no folder\./);
+    assert.deepEqual(shown(v), []);
+    assert.equal(context(v), "TaskClose");
+  }
+});
+
+test("the first message says where to read another project's file, and a submodule's", async () => {
+  const v = await page();
+  await type(v, "@READ");
+  await press(v, "enter");
+  v.setProject("beta");
+  const { sent } = await start(v);
+  assert.match(sent, /A worker with a worktree reads a file of this task's project there; every other file is read in its project's folder, without changing it\. A new worktree has the files of a submodule only after git submodule update --init --recursive\./);
+});
+
+test("marks a mentioned private project that has no folder here", async () => {
+  const v = await page();
+  v.unplaced = new Map([["hidden", ""]]);
+  await v.launchCoordinator({ title: "t", project: "alpha", task: "t", workers: 1, roles: v.roles, mentions: [{ project: "hidden", path: "k.md" }], file: `${G.home}/coord/tasks/1.json` }, true, { accounts: {}, fallbacks: {}, isPrivate: false }, cx).catch(() => {});
+  assert.match(G.runs.filter((r) => r[0] === "tab.new").at(-1)[1].task, /marked private[^]*- hidden \(private\): k\.md$/);
 });

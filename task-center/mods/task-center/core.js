@@ -689,7 +689,7 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     ...list("Files that belong to the task. Read those you need, and give a worker the paths it needs.", taskAttachments(files, id)),
     ...(mentioned.length ? [
       "",
-      "Project files mentioned in the task. Each path is relative to the folder of the project named before it. Nothing was copied: a worker reads the file in its own worktree.",
+      "Project files mentioned in the task. Each path is relative to the folder of the project named before it. Nothing was copied. A worker with a worktree reads a file of this task's project there; every other file is read in its project's folder, without changing it. A new worktree has the files of a submodule only after git submodule update --init --recursive.",
       ...(mentioned.some((m) => privates.includes(m.project)) ? ["A project marked private is defined in projects.local.yaml. Never put its name, path, or details in another repository, issue, or pull request."] : []),
       ...mentioned.map((m) => `- ${m.project}${privates.includes(m.project) ? " (private)" : ""}: ${m.path}`),
     ] : []),

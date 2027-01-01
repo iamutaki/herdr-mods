@@ -52,9 +52,9 @@ In **New**, press **Add File…**, drop files on the text, or paste an image or 
 
 ## Mentioning a project file
 
-In **New**, type `@` at the start of the text or after a space to list the selected project's files, and type on to filter them. Up and Down move, Enter or a click picks, and Escape closes the list until the next `@`. Picking replaces the `@` and what you typed with the file's path inside the project, in quotes when it has spaces. Nothing is copied: the coordinator is told which project each picked path belongs to, and a worker reads the file in its own worktree. This also holds after **Resume…**, for the first 50 paths still in the text. If you change the project afterwards, the paths stay and a line under the text names their project.
+In **New**, type `@` at the start of the text or after a space to list the selected project's files, and type on to filter them. Up and Down move, Enter or a click picks, and Escape closes the list until the next `@`. Picking replaces the `@` and what you typed with the file's path inside the project, in quotes when it has spaces. Nothing is copied: the coordinator is told which project each picked path belongs to. A worker reads a file of the task's project in its own worktree, and a file of another project in that project's folder. This also holds after **Resume…**, for the first 50 paths still in the text. If you change the project afterwards, the paths stay and a line under the text names their project.
 
-The list has the files Git tracks, submodules included. Ignored and untracked files are left out, because a worker's new worktree does not have them: add a new file to Git first, or attach it. Folders can't be mentioned. It needs Git 2.38 or later. In a very large repository, roughly 100,000 files or more, the list is cut off and some files are not offered.
+The list has the files Git tracks, submodules included. Ignored and untracked files are left out, because a worker's new worktree does not have them: commit a new file first, or attach it. Folders can't be mentioned. It needs Git 2.38 or later. In a very large repository, roughly 100,000 files or more, the list is cut off and some files are not offered.
 
 ## Modes
 

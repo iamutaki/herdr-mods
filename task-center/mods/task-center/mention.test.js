@@ -138,3 +138,9 @@ test("says in one line that a folder's files can't be listed", async (t) => {
   await assert.rejects(listFiles(exec, join(root, "missing")), line);
   await assert.rejects(listFiles(async () => { throw new Error("git is not installed"); }, root), line);
 });
+
+test("an edit around a picked path keeps it, and only a longer path or word does not", () => {
+  for (const after of [":12", "#L3", "'s", "`", "'", "**", ">", "。"]) assert.ok(hasPath(`see a.js${after}`, "a.js"), after);
+  for (const text of ["`a.js`", "'a.js'", '"a.js"', "**a.js**", "<a.js>", '`"my a.js"`:3']) assert.ok(hasPath(text, text.includes("my") ? "my a.js" : "a.js"), text);
+  for (const text of ["a.jsx", "a.js-old", "a.js_1", "x-a.js", "@a.js", '"my a.js".bak']) assert.ok(!hasPath(text, text.includes("my") ? "my a.js" : "a.js"), text);
+});
