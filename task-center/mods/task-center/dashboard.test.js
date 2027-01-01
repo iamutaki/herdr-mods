@@ -1659,6 +1659,44 @@ test("Resume checks for shared use after checkpoint preparation without waiting 
   assert.deepEqual([taskRuns(), G.writes], [[], []]);
 });
 
+test("Resume protects a shared terminal when the other note becomes non-text while the form is open", async () => {
+  const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
+  const other = task("done", 2, { terminal: "t1" });
+  const v = await boot({ tasks: { one, other }, terminals: [root("t1", "alpha: running task 1", "idle")] });
+  G.termFor = ({ name }) => root("t2", name);
+  v.page = "running";
+  await click(v, "tc-resume-one");
+  writeFileSync(`${v.tasksDir()}/other.json`, JSON.stringify({ ...other, state: "approval", note: null }));
+  await click(v, "tc-resume-go-one");
+  assert.deepEqual([calls(), launches().length, G.writes.length], [[], 0, 0]);
+  assert.match(v.error, /task or its terminal changed/);
+  assert.equal(byId(v, "tc-resume-one"), undefined);
+});
+
+test("a non-text note protects only unfinished local use and offers no task actions", async () => {
+  const one = task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } });
+  for (const [extra, blocks] of [
+    [{}, true], [{ machine: { id: "here" } }, true],
+    [{ state: "done" }, false], [{ state: "failed" }, false], [{ machine: { id: "away" } }, false],
+  ]) {
+    const other = task("approval", 2, { terminal: "t1", note: { text: "Approve?" }, ...extra });
+    const v = await boot({ tasks: { one, other }, terminals: [root("t1", "alpha: running task 1", "idle")] });
+    G.shared["task-center.machine"] = { id: "here" };
+    v.page = "approval";
+    assert.match(body(v), /This task file can't be read/);
+    assert.deepEqual(ids(v, "tc-").filter((id) => id.endsWith("-other")), []);
+    v.page = "running";
+    assert.equal(Boolean(byId(v, "tc-resume-one")), !blocks, JSON.stringify(extra));
+    assert.deepEqual([taskRuns(), G.writes], [[], []]);
+    if (!blocks) {
+      G.termFor = ({ name }) => root("t2", name);
+      await click(v, "tc-resume-one");
+      await click(v, "tc-resume-go-one");
+      assert.deepEqual([v.error, calls(), launches().length], [null, [["kill", "t1"]], 1]);
+    }
+  }
+});
+
 test("Recovery cancels without rewriting the task if a root appears during checkpoint preparation", async () => {
   const one = task("approval", 1, { note: "Keep this question", options: ["Yes", "No"] });
   const v = await boot({ tasks: { one } });
@@ -2840,19 +2878,56 @@ test("a later question on the task, or another task in the terminal, is answered
   assert.equal(sent().length, 3);
 });
 
-test("saving again does not overwrite what the agent wrote meanwhile", async () => {
-  for (const next of [{ note: "Second?" }, { state: "running", note: "Working" }, { terminal: "t2" }, null]) {
-    const v = await ready(ways.Approve);
-    await failSave(v, ways.Approve);
-    const file = `${G.home}/coord/tasks/2-a.json`;
-    if (next) put("The developer reached its usage limit.", { ...limitedTask(askingTask(ways.Approve)), ...next });
-    else rmSync(file);
-    const before = next && readFileSync(file, "utf8");
-    await click(v, "tc-save-2-a");
-    assert.equal(next ? readFileSync(file, "utf8") : existsSync(file), next ? before : false);
-    assert.match(v.error, /changed after your answer was sent/);
-    assert.deepEqual([sent().length, G.shared["task-center.unsaved"]], [1, {}]);
-  }
+// The agent can update its task before hc returns or cause a write conflict.
+const duringSend = (change) => {
+  G.runs.push = function (run) {
+    if (run[0] === "hc" && run[1][0] === "send") change();
+    return Array.prototype.push.call(this, run);
+  };
+};
+const conflict = (change) => {
+  G.writes.push = function () {
+    delete this.push;
+    change();
+    throw new Error("file changed");
+  };
+};
+
+for (const [when, arrange, again] of [
+  ["during send", duringSend, false],
+  ["on a write retry", conflict, false],
+  ["before Save Again", (change) => change(), true],
+  ["on a Save Again retry", conflict, true],
+]) {
+  test(`answers preserve changes ${when}`, async () => {
+    for (const next of [{ note: "Second?" }, { options: ["New choice"] }, { limited: "tester" }, { state: "running" }, { state: "done", finished: now }, { terminal: "t2" }, null]) {
+      const v = await ready(ways.Approve);
+      if (again) await failSave(v, ways.Approve);
+      const file = `${G.home}/coord/tasks/2-a.json`;
+      const updated = next && JSON.stringify({ ...saved(), ...next });
+      arrange(() => next ? writeFileSync(file, updated) : rmSync(file));
+      if (again) await click(v, "tc-save-2-a");
+      else await ways.Approve.go(v);
+      assert.equal(existsSync(file) ? readFileSync(file, "utf8") : null, updated);
+      assert.match(v.error, /changed after your answer was sent/);
+      assert.deepEqual([sent().length, G.shared["task-center.unsaved"]], [1, {}]);
+    }
+  });
+}
+
+test("Continue merges unrelated changes during send and on a write retry", async () => {
+  const v = await ready(ways.Continue);
+  await pickCodex(v, "resume", "other-model");
+  const file = v.tasks[0].file;
+  duringSend(() => writeFileSync(file, JSON.stringify({ ...saved(), extra: "kept" })));
+  const tester = { agent: "codex", model: "new", effort: "" };
+  conflict(() => {
+    const record = saved();
+    writeFileSync(file, JSON.stringify({ ...record, roles: { ...record.roles, tester } }));
+  });
+  await ways.Continue.go(v);
+  assert.deepEqual([v.error, sent().length, saved().extra, saved().state], [null, 1, "kept", "running"]);
+  assert.deepEqual(saved().roles, { ...limitedTask().roles, tester, developer: { agent: "codex", model: "other-model", effort: "" } });
 });
 
 test("the record of a sent answer outlasts a task file that can't be read for now", async () => {
