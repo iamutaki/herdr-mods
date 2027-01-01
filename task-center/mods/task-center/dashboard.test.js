@@ -2018,3 +2018,12 @@ test("a coordinator's question keeps its actions while a worker waits", async ()
   await click(v, "tc-open-one");
   assert.deepEqual(G.runs.findLast((r) => r[0] === "agent.focus"), ["agent.focus", { terminal: "t1" }]);
 });
+
+test("the docked panel dims the chevron only when the waiting worker is in front", async () => {
+  const v = await boot({ props: { part: "panel" }, terminals: crew("blocked"), tasks: { one: task("running", 1, { terminal: "t1" }) } });
+  await click(v, "tc-page-approval");
+  G.focused = { terminal: "t1" };
+  assert.ok(byId(v, "tc-open-one").a.on_click);
+  G.focused = { terminal: "t2" };
+  assert.equal(byId(v, "tc-open-one").a.on_click, undefined);
+});
