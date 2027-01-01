@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, truncateSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, truncateSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { register } from "node:module";
 import { MODES, parseYamlMaps } from "./core.js";
 register("./test-stubs/hooks.mjs", import.meta.url);
-const { boot, byId, ids, click, body, G, walk, text, cx, idle, timers, yaml } = await import("./test-stubs/lib.js");
+const { boot, render, byId, ids, click, body, G, walk, text, cx, idle, timers, yaml } = await import("./test-stubs/lib.js");
 const { exec } = await import("./test-stubs/stub-herdr.js");
 const { default: TaskCenter } = await import("./main.js");
 
@@ -3883,4 +3884,107 @@ test("resume lists the task's files, and ignores any other name", async () => {
   assert.equal(v.error, null);
   assert.deepEqual(saidFirst().split("\n").filter((l) => l.startsWith("- ")), good.map((n) => `- ${G.home}/coord/tasks/${n}`));
   assert.match(saidFirst(), /Files that belong to the task/);
+});
+
+// Names a user's files can have, and what is stored of each.
+const NAMES = [
+  ["same.txt", "same.txt"], ["Same.txt", "Same.txt"], ["checkpoint.md", "checkpoint.md"], ["brief-dev.md", "brief-dev.md"],
+  ["image-1.png.txt", "image-1.png.txt"], [".env", ".env"], ["-rf", "-rf"], ["  spaced.txt  ", "-spaced.txt-"],
+  [`it's "quoted".txt`, "it-s-quoted-.txt"], ["$(touch pwned) `id`;.sh", "-touch-pwned-id-.sh"], ["party 🎉.txt", "party-.txt"],
+  ["報告 отчёт.pdf", "報告-отчёт.pdf"], ["two\nlines\r.log", "two-lines-.log"], [`${"n".repeat(251)}.txt`, `${"n".repeat(196)}.txt`],
+];
+
+test("files with awkward names are all kept, each with its own content", async () => {
+  for (let from = 0; from < NAMES.length; from += 10) {
+    const v = await newTask();
+    const batch = NAMES.slice(from, from + 10);
+    // A folder each, so that names that differ only in case can both be there.
+    await drop(v, batch.map(([name], i) => source(`in/${i}/${name}`, `content of ${from + i}`)));
+    assert.equal(v.error, null);
+    render(v);
+    G.termFor = started;
+    await click(v, "tc-start");
+    assert.equal(v.error, null);
+    const { files } = startedRecord();
+    const id = taskFiles().find((f) => f.endsWith(".json")).slice(0, -5);
+    assert.deepEqual(files, batch.map(([, stored], i) => `${id}/files/${i + 1}-${stored}`));
+    assert.deepEqual(files.map((n) => readFileSync(`${G.home}/coord/tasks/${n}`, "utf8")), batch.map((_, i) => `content of ${from + i}`));
+    assert.deepEqual(saidFirst().split("\n").filter((l) => l.startsWith("- ")), files.map((n) => `- ${G.home}/coord/tasks/${n}`));
+    assert.ok(!existsSync(`${G.home}/pwned`) && !existsSync("pwned"));
+  }
+});
+
+test("Start takes what is there then: links are followed, empty files kept", async () => {
+  const v = await newTask();
+  const empty = source("empty.txt", "");
+  const edited = source("edited.txt", "before");
+  const link = `${G.home}/link.txt`;
+  symlinkSync(source("target.txt", "through the link"), link);
+  await v.attach([empty, edited, link]);
+  writeFileSync(edited, "after");
+  G.termFor = started;
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  const { files, images } = startedRecord();
+  assert.equal(images, undefined);
+  assert.deepEqual(files.map((n) => n.replace(/.*\//, "")), ["1-empty.txt", "2-edited.txt", "3-link.txt"]);
+  assert.deepEqual(files.map((n) => readFileSync(`${G.home}/coord/tasks/${n}`, "utf8")), ["", "after", "through the link"]);
+  assert.ok(!lstatSync(`${G.home}/coord/tasks/${files[2]}`).isSymbolicLink());
+});
+
+test("a file replaced after it was added stops Start, and the others leave no copies", async () => {
+  const replace = {
+    "is a folder": (p) => mkdirSync(p),
+    "is not a regular file": (p) => execFileSync("mkfifo", [p]),
+    "can't be read": (p) => symlinkSync(`${p}.nowhere`, p),
+  };
+  for (const [said, by] of Object.entries(replace)) {
+    const v = await newTask();
+    const last = source("last.txt");
+    await v.attach([source("a.png"), source("b.txt"), last]);
+    rmSync(last);
+    by(last);
+    await click(v, "tc-start");
+    assert.match(v.error, new RegExp(`The file last\\.txt ${said}`));
+    assert.deepEqual([taskFiles(), v.attached.length, v.task.value()], [[], 3, "x"]);
+    assert.equal(G.runs.some(([n]) => n === "tab.new"), false);
+  }
+});
+
+test("a copy that fails partway, or takes too long, leaves nothing and keeps the draft", async () => {
+  const v = await newTask();
+  await v.attach([source("a.png"), source("b.txt"), source("full.bin")]);
+  writeFileSync(`${G.home}/bin/cp`, '#!/bin/sh\ncase "$1" in */full.bin) printf part > "$2"; echo "No space left on device" >&2; exit 1;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
+  await click(v, "tc-start");
+  assert.match(v.error, /The file full\.bin can't be saved in the tasks folder: No space left on device/);
+  assert.deepEqual([taskFiles(), v.attached.length, v.task.value()], [[], 3, "x"]);
+  rmSync(`${G.home}/bin/cp`);
+  G.execRejects = (_bin, args) => args.some((a) => String(a).endsWith("/full.bin")) && String(args[1]).includes("cp ");
+  await click(v, "tc-start");
+  G.execRejects = null;
+  assert.match(v.error, /The file full\.bin can't be saved in the tasks folder: timed out/);
+  assert.deepEqual([taskFiles(), v.attached.length, v.task.value()], [[], 3, "x"]);
+  // The same draft starts once the cause is gone.
+  G.termFor = started;
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  assert.equal(startedRecord().files.length, 2);
+});
+
+test("a start without attachments records none, and a bad files value does not stop Resume", async () => {
+  const v = await newTask();
+  G.termFor = started;
+  await click(v, "tc-start");
+  assert.deepEqual(["images" in startedRecord(), "files" in startedRecord()], [false, false]);
+  assert.equal(taskFiles().length, 2);
+  assert.deepEqual(readdirSync(`${G.home}/coord/tasks/${taskFiles()[0]}`), []);
+  for (const files of ["1-a/files/1-x", { length: 1 }, 7, null, true, [["1-a/files/1-x"]]]) {
+    const r = await boot({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", task: "go", files }) } });
+    G.termFor = started;
+    r.page = "running";
+    await click(r, "tc-resume-1-a");
+    await click(r, "tc-resume-go-1-a");
+    assert.equal(r.error, null);
+    assert.doesNotMatch(saidFirst(), /Files that belong/);
+  }
 });
