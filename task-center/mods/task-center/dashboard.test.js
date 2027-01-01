@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 import { MODES, parseYamlMaps } from "./core.js";
 register("./test-stubs/hooks.mjs", import.meta.url);
@@ -2616,4 +2616,28 @@ test("saving again stays on offer once the agent works, for each task that faile
   assert.ok(byId(v, "tc-save-3-b"));
   await click(v, "tc-save-3-b");
   assert.deepEqual([v.error, sent().length, saved().state, G.shared["task-center.unsaved"]], [null, 2, "running", {}]);
+});
+
+test("a tasks folder that can't be read for a load or Save Again keeps the record of a sent answer", async () => {
+  const aways = {
+    renamed: [(dir) => renameSync(dir, `${dir}.away`), (dir) => renameSync(`${dir}.away`, dir)],
+    unsearchable: [(dir) => chmodSync(dir, 0o600), (dir) => chmodSync(dir, 0o700)],
+  };
+  for (const [away, [take, restore]] of Object.entries(aways)) {
+    for (const meanwhile of [(v) => v.loadTasks(), (v) => click(v, "tc-save-2-a")]) {
+      const v = await ready(ways.Approve);
+      await failSave(v, ways.Approve);
+      const dir = `${G.home}/coord/tasks`;
+      take(dir);
+      try {
+        await meanwhile(v);
+      } finally {
+        restore(dir);
+      }
+      await v.loadTasks();
+      noAnswerOffered(v);
+      await click(v, "tc-save-2-a");
+      assert.deepEqual([v.error, sent().length, saved().state], [null, 1, "running"], away);
+    }
+  }
 });

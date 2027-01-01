@@ -295,7 +295,7 @@ export default class TaskCenter extends View {
   }
 
   async loadTasks() {
-    const r = await exec("sh", ["-c", '[ -d "$1/archive" ] && echo archive; for f in "$1"/*.json; do [ -f "$f" ] || continue; printf "\\036%s\\n" "$f"; cat "$f"; done; true', "sh", this.tasksDir()]);
+    const r = await exec("sh", ["-c", '[ -r "$1" ] && [ -x "$1" ] || exit 1; [ -d "$1/archive" ] && echo archive; for f in "$1"/*.json; do [ -f "$f" ] || continue; printf "\\036%s\\n" "$f"; cat "$f"; done; true', "sh", this.tasksDir()]);
     this.tasks = parseTasks(r.stdout);
     this.hasArchive = r.stdout.startsWith("archive\n");
     // An answer that was prepared for another question must not come back for a later one.
@@ -303,7 +303,7 @@ export default class TaskCenter extends View {
     for (const [id, { asked }] of Object.entries(this.choice)) if (!asks(id, asked)) delete this.choice[id];
     if (this.replyTo && !asks(this.replyTo.id, this.replyTo.asked)) this.replyTo.stale = true;
     for (const [file, sent] of Object.entries(shared(UNSAVED) ?? {})) {
-      if (!file.startsWith(`${this.tasksDir()}/`)) continue;
+      if (r.code || !file.startsWith(`${this.tasksDir()}/`)) continue;
       const task = this.tasks.find((t) => t.file === file);
       // A file that can't be read for now may still ask the same.
       if (!task?.broken && !answers(sent, task)) this.setUnsaved(file);
@@ -1266,7 +1266,6 @@ export default class TaskCenter extends View {
         } catch (e) {
           throw notSaved(e);
         }
-        this.setUnsaved(task.file);
         delete this.choice[task.id];
         await this.loadTasks();
       } finally {
@@ -1293,7 +1292,6 @@ export default class TaskCenter extends View {
           } catch (e) {
             if (!changed) throw notSaved(e);
           }
-          this.setUnsaved(task.file);
           if (!changed) delete this.choice[task.id];
         }
         await this.loadTasks();
