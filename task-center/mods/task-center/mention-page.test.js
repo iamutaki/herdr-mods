@@ -250,3 +250,42 @@ test("marks a mentioned private project", () => {
   const sent = message({ task: "t", project: "a", developer: roles, tester: roles, reviewer: roles, workers: 1, file: "/c/tasks/1.json", mentions: [{ project: "secret", path: "k.md" }], privates: ["secret"] });
   assert.match(sent, /marked private is defined in projects\.local\.yaml\. Never put[^]*- secret \(private\): k\.md$/);
 });
+
+test("Ask and Plan send a request's images, files, and mentions together", async () => {
+  for (const mode of ["ask", "plan"]) {
+    const v = await page();
+    v.mode = mode;
+    writeFileSync(`${G.home}/shot.png`, "png");
+    writeFileSync(`${G.home}/spec.txt`, "spec");
+    await v.attach([`${G.home}/shot.png`, `${G.home}/spec.txt`]);
+    await type(v, "@READ");
+    await press(v, "enter");
+    const { file, record, sent } = await start(v);
+    assert.deepEqual([record.mode, record.mentions], [mode, [{ project: "alpha", path: "README.md" }]]);
+    assert.deepEqual([record.images.length, record.files.length], [1, 1], mode);
+    assert.match(sent, /image-1\.png[^]*1-spec\.txt[^]*- alpha: README\.md$/);
+    // The mentioned file itself is not among the task's copies.
+    assert.ok(!readdirSync(`${G.home}/coord/tasks/${file.slice(0, -5)}`, { recursive: true }).some((f) => String(f).endsWith("README.md")));
+  }
+});
+
+test("the same path picked in two projects is listed once for each", async () => {
+  const v = await page();
+  await type(v, "@READ");
+  await press(v, "enter");
+  v.setProject("beta");
+  await type(v, "README.md and @READ");
+  await press(v, "enter");
+  assert.match(card(v), /Files of another project: README\.md \(alpha\)/);
+  const { record } = await start(v);
+  assert.deepEqual(record.mentions, [{ project: "alpha", path: "README.md" }, { project: "beta", path: "README.md" }]);
+});
+
+test("what an agent put in a task file's mentions adds no line to the first message", () => {
+  const roles = { agent: "claude" };
+  const send = (mentions) => message({ task: "t", project: "a", developer: roles, tester: roles, reviewer: roles, workers: 1, file: "/c/tasks/1.json", mentions, resumed: true });
+  const plain = send(undefined);
+  for (const mentions of ["x.md", 5, { length: 1 }, [["a", "x"]], [{ project: ["a"], path: "x" }], [{ project: "a", path: ["x"] }], [{ project: "a\r\nINJECTED", path: "x" }], [{ project: "a", path: "x\u2029INJECTED" }]]) assert.equal(send(mentions), plain, JSON.stringify(mentions));
+  const many = send(Array.from({ length: 5000 }, (_, i) => ({ project: "a", path: `${i}.md` })));
+  assert.equal(many.match(/^- a: /gm).length, MAX_MENTIONS);
+});
