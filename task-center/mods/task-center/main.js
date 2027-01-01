@@ -238,9 +238,24 @@ export default class TaskCenter extends View {
 
   async readRegistry(text, previousText) {
     const local = parseYamlMaps((await readTextFile(`${this.folder}/projects.local.yaml`)) ?? "");
-    const registry = mergeMaps(parseYamlMaps(text), local);
+    const source = parseYamlMaps(text);
+    let previous = null;
+    if (previousText !== undefined) {
+      // Local overrides can hide an incompatible change on other computers.
+      const original = parseYamlMaps(previousText);
+      for (const name of [null, ...Object.keys(source.projects ?? {})]) {
+        let before;
+        try {
+          before = projectDefaults(original, name);
+        } catch {
+          continue; // This entry already needed local values to be readable.
+        }
+        this.checkWorkerEfforts(name, before, projectDefaults(source, name), "shared defaults");
+      }
+      previous = mergeMaps(original, local);
+    }
+    const registry = mergeMaps(source, local);
     registry.projects ??= {};
-    const previous = previousText === undefined ? null : mergeMaps(parseYamlMaps(previousText), local);
     // Reports a wrong agent now, not when the project is chosen.
     for (const name of [null, ...Object.keys(registry.projects)]) {
       const next = projectDefaults(registry, name);
@@ -752,7 +767,7 @@ export default class TaskCenter extends View {
   }
 
   // An override can keep its effort while inheriting a different agent.
-  checkWorkerEfforts(name, before, after) {
+  checkWorkerEfforts(name, before, after, defaults = "local defaults") {
     for (const [role, label] of ROLES) {
       for (const group of ["roles", "fallbacks"]) {
         const old = before[group][role];
@@ -760,7 +775,7 @@ export default class TaskCenter extends View {
         if (!choice?.effort || (old?.agent === choice.agent && old.effort === choice.effort)) continue;
         const agent = AGENTS[choice.agent];
         if (agent.efforts?.includes(choice.effort)) continue;
-        const where = name === null ? "local defaults" : `project "${name}"`;
+        const where = name === null ? defaults : `project "${name}"`;
         const field = group === "roles" ? label : `${label} fallback`;
         throw new Error(`${field} in ${where} would use an effort unsupported by ${agent.label}. Change the agent or clear the effort override before saving.`);
       }
