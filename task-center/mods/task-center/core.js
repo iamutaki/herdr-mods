@@ -301,6 +301,9 @@ export function parseTask(file, text) {
   try {
     const t = JSON.parse(text);
     if (typeof t.title !== "string") throw new Error();
+    // Dropping a malformed note could make it look like a question with no note.
+    if (t.note !== undefined && typeof t.note !== "string") throw new Error();
+    if (t.project !== undefined && typeof t.project !== "string") t.project = "";
     const options = Array.isArray(t.options) ? t.options.filter((o) => typeof o === "string" && o.trim()) : [];
     if (!limitedRole(t.limited)) delete t.limited;
     return { ...t, options, id, file };
@@ -358,7 +361,7 @@ export const continued = (task, role, choice) => {
 };
 
 // What a task asks. An answer belongs to one question and to no later one.
-export const question = ({ state, note, options, limited }) => JSON.stringify([state, note ?? "", (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim()), ...(limitedRole(limited) ? [limited] : [])]);
+export const question = ({ state, note = "", options, limited }) => JSON.stringify([state, note, (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o.trim()), ...(limitedRole(limited) ? [limited] : [])]);
 
 // A live terminal started below `address`, at any depth, that waits for a person.
 // `seen` grows while it is walked, and ends a cycle of parents.
