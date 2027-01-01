@@ -4417,6 +4417,22 @@ test("Stop kills once, leaves the file, and the card shows Stopped at once", asy
   assert.deepEqual(calls(), []);
 });
 
+test("Stopping the shell a gone agent left asks first and counts its running workers", async () => {
+  const { v } = await openCard(mine(), { status: null, terminal: { program: { key: "shell", shell: true, agent: false } } });
+  G.terminals.push({ address: "w1", parent: "t1", state: "live", status: "working" }, { address: "w2", parent: "w1", state: "live", status: "idle" });
+  assert.match(body(v), /Its agent is gone; only the shell it left is running\. Mark it done, or stop the shell\./);
+  const before = readFileSync(v.tasks[0].file, "utf8");
+  await click(v, "tc-stop-one");
+  assert.match(body(v), /It and its running workers \(2 now\) are stopped\./);
+  await pressTwice(byId(v, "tc-stop-go-one"));
+  assert.deepEqual([v.error, calls(), G.writes], [null, [["kill", "t1"]], []]);
+  assert.equal(readFileSync(v.tasks[0].file, "utf8"), before);
+  G.terminals.splice(0);
+  assert.match(body(v), /Stopped/);
+  assert.ok(byId(v, "tc-done-one"));
+  assert.equal(byId(v, "tc-stop-one"), undefined);
+});
+
 test("Stop rechecks the task and its terminal, but not a status or note that merely changed", async () => {
   const one = mine();
   const rewrite = (change) => (v) => writeFileSync(v.tasks[0].file, JSON.stringify({ ...one, ...change }));
