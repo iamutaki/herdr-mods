@@ -4006,3 +4006,10 @@ test("a paste adds the files that are there, and names the ones that are gone", 
   assert.match(v.error, /^A copied file can't be found\. Copy it again\.$/);
   assert.equal(v.attached.length, 1);
 });
+
+test("the chip of a name with a line break is one line", async () => {
+  const v = await newTask();
+  await drop(v, [source("two\nlines\r\n.txt")]);
+  assert.match(text(byId(v, "tc-file-0")), /two lines \.txt/);
+  assert.doesNotMatch(text(byId(v, "tc-file-0")), /[\r\n]/);
+});

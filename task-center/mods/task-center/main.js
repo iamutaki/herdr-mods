@@ -1965,7 +1965,8 @@ export default class TaskCenter extends View {
   // The attachments of the new task, and the button that adds one.
   attachStrip(t) {
     const one = (item, i) => {
-      const name = item.pasted ? "Pasted image" : baseName(item.path);
+      // A line break in a name would leave the chip.
+      const name = item.pasted ? "Pasted image" : baseName(item.path).replace(/[\r\n\u2028\u2029]+/g, " ");
       return h_flex().id(`tc-file-${i}`).h(24).min_w(0).max_w(this.narrow() ? "100%" : 180).pl(6).pr(5).gap(6).items_center().rounded(6).bg(t.raised).text_size(11.5)
         .tooltip(item.pasted ? "Pasted image" : tilde(item.path))
         .child(icon(isImage(item.path) ? "image" : "file").size(13).flex_none().text_color(t.muted))
