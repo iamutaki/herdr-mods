@@ -1139,7 +1139,7 @@ export default class TaskCenter extends View {
   }
 
   pickAttachments(cx) {
-    this.attempt(cx, async () => {
+    this.attempt(cx, async (cx) => {
       const paths = await pickFiles({ prompt: "Add", multiple: true });
       if (paths?.length) this.track(cx, this.attach(paths));
     });

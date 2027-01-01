@@ -4013,3 +4013,14 @@ test("the chip of a name with a line break is one line", async () => {
   assert.match(text(byId(v, "tc-file-0")), /two lines \.txt/);
   assert.doesNotMatch(text(byId(v, "tc-file-0")), /[\r\n]/);
 });
+
+test("Add File… uses no event's cx after the dialog, and shows what is refused", async () => {
+  const v = await newTask();
+  G.files = [source("good.txt")];
+  await click(v, "tc-file-add");
+  assert.equal(v.error, null);
+  mkdirSync(`${G.home}/dir`);
+  G.files = [`${G.home}/dir`];
+  await click(v, "tc-file-add");
+  assert.equal(v.error, "dir is a folder. Only files can be attached.");
+});
