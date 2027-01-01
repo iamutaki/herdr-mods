@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued } from "./core.js";
+import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -270,6 +270,90 @@ test("removing and marking leave unrelated bytes exactly as they were", () => {
   assert.equal(removeRemoved(marked, "gone"), "projects:\n  keep:  \n    path: /k\n\nremoved:\n  other:  \n\n");
   assert.equal(removeRemoved("removed:\r\n  gone: # x\r\n  keep:  \r\n", "gone"), "removed:\r\n  keep:  \r\n");
   assert.equal(removeRemoved("removed:\n  gone:\n  keep:", "gone"), "removed:\n  keep:");
+});
+
+test("general worker choices and optional fallbacks roundtrip for all four roles", () => {
+  const roles = {
+    coordinator: { agent: "codex", model: "custom", effort: "" },
+    developer: { agent: "hermes", model: "a/b:free", effort: "ultra" },
+    tester: { agent: "cursor", model: "", effort: "" },
+    reviewer: { agent: "claude", model: "opus[1m]", effort: "max" },
+  };
+  const original = projectDefaults(parseYamlMaps(example), null);
+  const once = saveWorkerDefaults(example, roles, original.roles);
+  assert.deepEqual(projectDefaults(parseYamlMaps(once), null), { roles, fallbacks: original.roles });
+  assert.equal(saveWorkerDefaults(once, roles, original.roles), once);
+
+  const fallbacks = { developer: roles.tester, tester: roles.developer };
+  const changed = saveWorkerDefaults(once, original.roles, fallbacks);
+  assert.deepEqual(projectDefaults(parseYamlMaps(changed), null), { roles: original.roles, fallbacks });
+  const cleared = saveWorkerDefaults(changed, roles, {});
+  assert.deepEqual(projectDefaults(parseYamlMaps(cleared), null), { roles, fallbacks: {} });
+  assert.doesNotMatch(cleared, /^ +$/m);
+  assert.equal(saveWorkerDefaults(saveWorkerDefaults(example, original.roles, roles), original.roles, {}), example);
+});
+
+test("editing workers preserves comments, unrelated defaults and project overrides byte for byte", () => {
+  const text = `version: 1
+defaults: # shared
+   maintainer:
+      agent: claude
+      model: keep # untouched
+   developer:
+      agent: claude # primary
+      model: old # model note
+      effort: high
+      settings:
+         agent: keep
+      fallback: # backup
+         agent: hermes
+         # keep this note
+         effort: low
+   reviewer:
+      agent: codex
+   tester:
+      agent: cursor
+   coordinator:
+      agent: gemini
+   max_parallel_workers: 3
+
+projects:
+  demo:
+    defaults:
+      developer:
+        agent: claude
+        fallback:
+          agent: cursor
+    path: /demo # local
+# end`.replaceAll("\n", "\r\n").replace("projects:\r\n", "projects:\n");
+  const { roles, fallbacks } = projectDefaults(parseYamlMaps(text), null);
+  assert.equal(saveWorkerDefaults(text, roles, fallbacks), text);
+  roles.developer = { agent: "opencode", model: "", effort: "" };
+  const saved = saveWorkerDefaults(text, roles, {});
+  assert.equal(saved, text.replace("claude # primary", '"opencode" # primary').replace("model: old ", "")
+    .replace("      effort: high\r\n", "").replace("fallback: ", "")
+    .replace("         agent: hermes\r\n", "").replace("         effort: low\r\n", ""));
+  const added = saveWorkerDefaults(saved, roles, { reviewer: fallbacks.developer });
+  assert.deepEqual(projectDefaults(parseYamlMaps(added), null), { roles, fallbacks: { reviewer: fallbacks.developer } });
+  assert.equal(saveWorkerDefaults(added, roles, {}), saved);
+});
+
+test("worker saves reject invalid agents, models, efforts and ambiguous YAML", () => {
+  const { roles } = projectDefaults(parseYamlMaps(example), null);
+  for (const bad of [
+    { agent: "missing" }, { agent: "constructor" }, { agent: ["claude"] },
+    { agent: "codex", effort: "high" }, { agent: "claude", effort: "ultra" },
+    ...["--flag", "two words", "x\nother:", 'x"y', "x\\n", "x\0", "\uffff", 1].map((model) => ({ agent: "claude", model })),
+  ]) {
+    assert.throws(() => saveWorkerDefaults(example, { ...roles, tester: bad }, {}), /tester\./);
+    assert.throws(() => saveWorkerDefaults(example, roles, { tester: bad }), /tester\.fallback\./);
+  }
+  assert.throws(() => saveWorkerDefaults(example, {}, {}));
+  assert.throws(() => saveWorkerDefaults(example, roles, null));
+  assert.throws(() => saveWorkerDefaults(example, roles, { typo: roles.tester }));
+  assert.throws(() => saveWorkerDefaults("projects:\n", roles, {}));
+  assert.throws(() => saveWorkerDefaults(example.replace("model: opus", "model: a\n    model: b"), roles, {}));
+  assert.throws(() => saveWorkerDefaults(example.replace("model: opus", "model:\n      keep: yes"), roles, {}));
 });
 
 test("saves project defaults and keeps the rest of the file", () => {
