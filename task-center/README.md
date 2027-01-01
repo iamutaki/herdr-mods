@@ -117,16 +117,16 @@ codex_accounts:
   work: ~/.codex-work
 ```
 
-A name has letters, digits, `.`, `_`, and `-`, and does not start with `-`. A folder is an absolute path or starts with `~/`. The list is read only from `projects.local.yaml`, which is not synced, so each computer has its own. Task Center reads it when it opens, and again when you open **Projects**.
+A name has letters, digits, `.`, `_`, and `-`, and does not start with `-`. A folder is an absolute path or starts with `~/`. The list is read only from `projects.local.yaml`, which is not synced, so each computer has its own. Task Center reads it when it opens, when you open **Projects**, and again at **Start**, **Resume…**, and **Continue** (in **Choose Agent…**), so a change to a folder or a name applies to what you start next.
 
 Wherever you choose Codex for a role, an **Account** field then takes the place of the effort: in **New**, a project's agents, **Workers** and its fallbacks, **Resume…**, **Choose Agent…**, and **All roles**. **Default account** starts Codex as before. A named one starts it with `env CODEX_HOME=<folder>`. Changing the agent clears the account. Task Center never opens the Codex sign-in.
 
-Task files and saved defaults hold only the name. If a name is not set up on this computer, or its folder is missing, Task Center says so and starts nothing; it never uses another account instead. This also covers the accounts of the workers and of their fallbacks. To continue a task from another computer, set up the same names here.
+**Resume…** also names the other accounts of the workers and their fallbacks, and **New** those of the fallbacks. Task files and saved defaults hold only the name. If a name is not set up on this computer, or its folder is missing, Task Center says so and starts nothing; it never uses another account instead. This also covers the accounts of the workers and of their fallbacks. To continue a task from another computer, set up the same names here.
 
 Known limits:
 
 - A new `CODEX_HOME` also has its own Codex settings, MCP servers, and folder trust. Codex asks again whether to trust a folder, and reports nothing to Herdr at that prompt, so the task looks like it is running until you open it.
-- An account name saved in a project's defaults, or in **Workers**, is written to that project's file or to `projects.yaml`, which can be public.
+- An account name saved in a project's defaults, or in **Workers**, is written to that project's file or to `projects.yaml`, which can be public. With sync on, a private project's defaults, account names included, are sent to your private repository.
 
 ## When an agent stops early
 
