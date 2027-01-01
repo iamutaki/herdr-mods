@@ -85,6 +85,8 @@ Agents run out of context or usage, or crash. The coordinator is asked to keep a
 
 To continue a stopped task, choose **Resume…**, then an agent, model, and effort. **Use Fallback** fills in the `fallback` of the coordinator role from `projects.yaml`. If Resume is available for a live coordinator, it stops that coordinator and its workers first. Work done after the last checkpoint can be lost, except what is saved in the worktree.
 
+When a developer, tester, or reviewer reaches a usage limit, the coordinator asks, and the card offers **Choose Agent…**: pick any installed agent, model, and effort (**Use Fallback** fills in that role's `fallback`), then **Continue**. The coordinator replaces the worker, which goes on from its checkpoint, and that choice stays for the rest of the task. When the coordinator itself shows a prompt or an error, **Resume…** can continue with another agent or model.
+
 Another agent can mean other costs and another company reading your code, so Task Center never switches by itself.
 
 ## Plan limits
