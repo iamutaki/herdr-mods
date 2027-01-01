@@ -988,6 +988,33 @@ test("Workers refreshes inherited roles, keeping project overrides, local values
   assert.equal(byId(v, "tc-default"), undefined);
 });
 
+test("Start uses saved Workers defaults after reopening and lists the fallback separately", async () => {
+  const v = await withCodex();
+  await click(v, "tc-page-workers");
+  await pickCodex(v, "coordinator", "lead-model");
+  await click(v, "tc-developer.model");
+  await click(v, "tc-developer.model-sonnet");
+  await click(v, "tc-developer.effort");
+  await click(v, "tc-developer.effort-high");
+  await pickCodex(v, "fallback-developer", "backup-model");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+
+  const reopened = new TaskCenter();
+  reopened.init({}, cx);
+  await idle();
+  await click(reopened, "tc-page-new");
+  reopened.task.set_value("Fix the title");
+  await click(reopened, "tc-start");
+  assert.equal(reopened.error, null);
+  assert.equal(launches().length, 1);
+  const [tab] = launches();
+  assert.deepEqual(tab.argv, ["codex", "--no-daemon", "--model", "lead-model"]);
+  assert.match(tab.task, /^Developer command: claude --model sonnet --effort high "<brief>"$/m);
+  assert.match(tab.task, /^Developer fallback: codex --no-daemon --model backup-model "<brief>"$/m);
+  assert.deepEqual(taskRecord().roles.developer, { agent: "claude", model: "sonnet", effort: "high" });
+});
+
 test("Workers keeps edits after a failed save and refuses to overwrite a changed file", async () => {
   const v = await boot({ names: [] });
   await click(v, "tc-page-workers");
