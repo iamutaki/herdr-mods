@@ -76,7 +76,7 @@ let last; // { key, result }: every render asks, and few renders change the grap
 // Returns { nodeHeight, height, at, lines }: `at` maps an id to its top left and
 // width { x, y, w }; `lines` maps JSON.stringify([from, to]), for each link both
 // ways, to { points }, the corners of the line. A line that carries messages also
-// has `run`, the stretch a message travels, and `held`, where one that waits sits.
+// has `held`, where one that waits sits.
 export function layout(nodes, links, width) {
   const sorted = [...nodes].sort((a, b) => order(a.id, b.id));
   const pairs = [...links].sort((a, b) => order(JSON.stringify(a), JSON.stringify(b)));
@@ -144,9 +144,9 @@ function arrange(nodes, links, width) {
   }
 
   const lines = new Map();
-  const add = (a, b, points, run, held) => {
-    lines.set(JSON.stringify([a.id, b.id]), { points, run, held });
-    lines.set(JSON.stringify([b.id, a.id]), { points: [...points].reverse(), run: run && [run[1], run[0]], held });
+  const add = (a, b, points, held) => {
+    lines.set(JSON.stringify([a.id, b.id]), { points, held });
+    lines.set(JSON.stringify([b.id, a.id]), { points: [...points].reverse(), held });
   };
   for (const [a, b] of links.map((link) => link.map((id) => byId.get(id)))) {
     const { out } = columns[(a === root ? b : a).col];
@@ -157,11 +157,11 @@ function arrange(nodes, links, width) {
       const start = cols > 1
         ? [[trunk, b.y < root.y ? root.y : root.y + NODE_HEIGHT]]
         : [[side(root, -out), root.cy], [trunk, root.cy]];
-      add(a, b, [...start, [trunk, b.cy], [inner, b.cy]], [start.at(-1), [trunk, b.cy]], [(trunk + inner) / 2, b.cy]);
+      add(a, b, [...start, [trunk, b.cy], [inner, b.cy]], [(trunk + inner) / 2, b.cy]);
     } else if (b.kind === "worker") {
       const x = side(a, out) - out * ELBOW;
       const end = side(b, out);
-      add(a, b, [[x, a.y + NODE_HEIGHT], [x, b.cy], [end, b.cy]], [[x, a.y + NODE_HEIGHT], [x, b.cy]], [(x + end) / 2, b.cy]);
+      add(a, b, [[x, a.y + NODE_HEIGHT], [x, b.cy], [end, b.cy]], [(x + end) / 2, b.cy]);
     } else {
       const lane = (col) => side({ x: columns[col].x, w: wide }, columns[col].out) + columns[col].out * (STUB + lanes.at.get(b)[col] * pitch);
       const port = ports.get(a).get(b);

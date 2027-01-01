@@ -3723,37 +3723,77 @@ const onLine = (v, [x, y]) => strokes(v).some((points) => points.slice(1).some((
 }));
 const covered = (v, [x, y]) => graphNodes(v).some((n) => x > n.a.left && x < n.a.left + n.a.w && y > n.a.top && y < n.a.top + n.a.h);
 
-test("the Dashboard graph shows messages both ways on the visible part of a working line", async () => {
+// Where a dot of a working line shows at `time`, a share of its period: its
+// centre, or undefined while the box of its stretch hides it.
+const dotAt = (box, dot, time, zoom) => {
+  const [[property, { from, to }]] = dot.loops;
+  const value = (from + (to - from) * (1 - Math.abs(1 - 2 * time))) / zoom;
+  const x = (property === "left" ? value : dot.a.left) + 2.5, y = (property === "top" ? value : dot.a.top) + 2.5;
+  // The box ends where its stretch does.
+  const on = x >= -1e-6 && x <= box.a.w + 1e-6 && y >= -1e-6 && y <= box.a.h + 1e-6;
+  return on ? [box.a.left + x, box.a.top + y] : undefined;
+};
+const boxesOf = (v, node) => walk(v.render()).filter((n) => n.a?.overflow_hidden && n.kids[0]?.a.id.startsWith(`tc-flow-${node}-`));
+const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+// The painted line between two points, which rounding its corners leaves in place.
+const painted = (v, [first, last]) => strokes(v).find((points) => apart(points[0], first) < 0.01 && apart(points.at(-1), last) < 0.01);
+
+test("the Dashboard graph shows messages both ways along the whole of a working line", async () => {
   const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" }), working("t3", { parent: "t1" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
-  assert.deepEqual(dotIds(v), ["agent-1-a", "worker-t2", "worker-t3"].flatMap((id) => [`${id}-down`, `${id}-up`]));
-  for (const [width, zoom] of [[720, 1], [720, 1.25], [450, 1]]) {
+  const ids = (node, stretches) => Array.from({ length: stretches }, (_, i) => [`${node}-${i}-down`, `${node}-${i}-up`]).flat();
+  // Two columns, also zoomed, and one column, where the Coordinator's line has a third stretch.
+  for (const [width, zoom, columns] of [[720, 1, 2], [900, 1.25, 2], [450, 1, 1], [560, 1.25, 1]]) {
     v.width = width;
     G.zoom = zoom;
+    assert.equal(width / zoom - 176 - 2 * (width < 640 ? 12 : 16) >= 408 ? 2 : 1, columns);
+    assert.deepEqual(dotIds(v), [...ids("agent-1-a", columns === 2 ? 2 : 3), ...ids("worker-t2", 2), ...ids("worker-t3", 2)]);
     for (const node of ["agent-1-a", "worker-t2", "worker-t3"]) {
-      const ends = ["down", "up"].map((name) => {
-        const dot = byId(v, `tc-flow-${node}-${name}`);
-        assert.equal(dot.a.bg, "working");
-        const [[x, left], [y, top]] = dot.loops;
-        assert.deepEqual([x, y, left.period, left.easing], ["left", "top", top.period, "linear"]);
-        const points = [[left.from, top.from], [left.to, top.to]].map((p) => p.map((value) => value / zoom + 2.5));
-        for (const point of points) assert.ok(onLine(v, point) && !covered(v, point), `${node} ${name} at ${width} ${zoom}`);
-        return points;
-      });
-      // The two dots swing between the same ends, opposite ways.
-      assert.deepEqual(ends[0], [...ends[1]].reverse());
+      const boxes = boxesOf(v, node);
+      const periods = new Set(boxes.flatMap((box) => box.kids).map((dot) => dot.loops[0][1].period));
+      assert.equal(periods.size, 1, `${node} at ${width} ${zoom}`);
+      // The line, as its boxes cover it one stretch after another.
+      const route = painted(v, [0, 1].map((end) => dotAt(boxes[0], boxes[0].kids[end], 0, zoom) ?? dotAt(boxes.at(-1), boxes.at(-1).kids[end], 0, zoom)));
+      const length = route?.slice(1).reduce((sum, p, i) => sum + apart(p, route[i]), 0);
+      assert.ok(length, `${node} at ${width} ${zoom}`);
+      assert.equal([...periods][0], Math.round(length * 40));
+      // How far along the line a point is.
+      const along = (p) => {
+        let before = 0;
+        for (let i = 1; i < route.length; i++) {
+          const stretch = apart(route[i - 1], route[i]);
+          if (Math.abs(apart(route[i - 1], p) + apart(p, route[i]) - stretch) < 0.01) return before + apart(route[i - 1], p);
+          before += stretch;
+        }
+        assert.fail(`${node} at ${width} ${zoom}: ${p} is off the line`);
+      };
+      for (const [end, name] of [[0, "down"], [1, "up"]]) {
+        const steps = 400;
+        for (let step = 0; step <= steps; step++) {
+          const time = step / steps;
+          const seen = boxes.map((box) => dotAt(box, box.kids[end], time, zoom)).filter(Boolean);
+          // Two boxes show it only at their corner, and there at the same point.
+          assert.ok(seen.length && seen.every((p) => apart(p, seen[0]) < 0.01), `${node} ${name} at ${width} ${zoom}, ${time}: ${JSON.stringify(seen)}`);
+          assert.ok(!covered(v, seen[0]), `${node} ${name} at ${width} ${zoom}, ${time}`);
+          const share = 1 - Math.abs(1 - 2 * time);
+          assert.ok(Math.abs(along(seen[0]) - length * (end ? 1 - share : share)) < 0.01, `${node} ${name} at ${width} ${zoom}, ${time}`);
+        }
+      }
     }
   }
 });
 
 test("the Dashboard graph holds one pulsing dot on the line to what waits for the person", async () => {
   const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" }), working("t3", { parent: "t1", status: "blocked" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
-  assert.deepEqual(dotIds(v), ["agent-1-a", "worker-t2-down", "worker-t2-up", "worker-t3"]);
-  for (const width of [720, 560, 450]) {
+  assert.deepEqual(dotIds(v), ["agent-1-a", "worker-t2-0-down", "worker-t2-0-up", "worker-t2-1-down", "worker-t2-1-up", "worker-t3"]);
+  for (const [width, zoom] of [[720, 1], [900, 1.25], [560, 1], [450, 1]]) {
     v.width = width;
-    for (const dot of dots(v).filter((n) => n.a.bg === "blocked")) {
+    G.zoom = zoom;
+    const waiting = dots(v).filter((n) => n.a.bg === "blocked");
+    assert.equal(waiting.length, 2); // the worker, and the agent that shows its wait
+    for (const dot of waiting) {
       assert.deepEqual(dot.loops.map(([name]) => name), ["opacity"]);
       const at = [dot.a.left + 2.5, dot.a.top + 2.5];
-      assert.ok(onLine(v, at) && !covered(v, at), `${dot.a.id} at ${width}`);
+      assert.ok(onLine(v, at) && !covered(v, at), `${dot.a.id} at ${width} ${zoom}`);
     }
   }
 });

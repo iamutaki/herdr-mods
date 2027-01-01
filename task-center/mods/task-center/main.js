@@ -68,7 +68,7 @@ const LISTED = 3; // tasks per list on the dashboard
 const SIDEBAR = 176;
 const DOT = 5; // a message on a graph line
 const CORNER = 4; // the radius of a graph line's corners
-const DOT_PACE = 12; // ms per pixel, so that every dot moves at the same speed
+const DOT_PACE = 40; // ms of a dot's way there and back per pixel of its line, so that every dot moves at the same speed
 // What passes on the line to a node: messages both ways, or one held up.
 // A line through `points`, with its corners rounded.
 const trace = (path, points) => {
@@ -673,19 +673,39 @@ export default class TaskCenter extends View {
   // its workers. Each such link ends at the node whose status it shows.
   graphFlow(t, nodes, links, routes) {
     const zoom = settings().zoom || 1;
-    const dot = (id, [x, y], color) => div().id(id).absolute().left(x - DOT / 2).top(y - DOT / 2).size(DOT).rounded(DOT / 2).bg(color);
+    const dot = (id, left, top, color) => div().id(id).absolute().left(left).top(top).size(DOT).rounded(DOT / 2).bg(color);
     return links.flatMap(([a, b]) => {
       const { flow } = nodes.get(b).node;
       if (!flow) return [];
-      const { run: [from, to], held } = routes.get(JSON.stringify([a, b]));
+      const { points, held } = routes.get(JSON.stringify([a, b]));
       const id = `tc-flow-${b.slice("tc-graph-".length)}`;
-      if (flow === "waiting") return [dot(id, held, t.blocked).loop("opacity", { from: 0.3, to: 1, period: 1400 })];
-      const period = Math.max(600, Math.round(Math.hypot(to[0] - from[0], to[1] - from[1]) * DOT_PACE));
-      // Unlike `left` and `top`, the values of a loop are not zoomed.
-      const move = (name, start, end) => dot(`${id}-${name}`, start, t.working)
-        .loop("left", { from: (start[0] - DOT / 2) * zoom, to: (end[0] - DOT / 2) * zoom, period, easing: "linear" })
-        .loop("top", { from: (start[1] - DOT / 2) * zoom, to: (end[1] - DOT / 2) * zoom, period, easing: "linear" });
-      return [move("down", from, to), move("up", to, from)];
+      if (flow === "waiting") return [dot(id, held[0] - DOT / 2, held[1] - DOT / 2, t.blocked).loop("opacity", { from: 0.3, to: 1, period: 1400 })];
+      // A loop swings one property in a straight line, so each stretch has a box
+      // that shows only that stretch, and dots that move along its direction for
+      // the length of the whole line. Loops of one period are in step, so where
+      // one box's dot leaves at a corner, the next one's enters.
+      const lengths = points.slice(1).map(([x, y], i) => Math.hypot(x - points[i][0], y - points[i][1]));
+      const total = lengths.reduce((sum, length) => sum + length, 0);
+      const period = Math.round(total * DOT_PACE);
+      let before = 0;
+      return lengths.map((length, i) => {
+        const [x, y] = points[i], [endX, endY] = points[i + 1];
+        const across = y === endY;
+        const [start, end] = across ? [x, endX] : [y, endY];
+        const sign = Math.sign(end - start);
+        // From the box's corner: where the dot is at the line's two ends.
+        // Unlike `left` and `top`, the values of a loop are not zoomed.
+        const first = (start - Math.min(start, end) - DOT / 2 - sign * before) * zoom;
+        const last = first + sign * total * zoom;
+        before += length;
+        const move = (name, from, to) => dot(`${id}-${i}-${name}`, 0, 0, t.working).loop(across ? "left" : "top", { from, to, period, easing: "linear" });
+        // Half a dot wider than the stretch on both sides, not past its ends: a
+        // dot that has left at a corner would show there as a stray speck.
+        const [side, cap] = across ? [0, DOT / 2] : [DOT / 2, 0];
+        return div().absolute().left(Math.min(x, endX) - side).top(Math.min(y, endY) - cap)
+          .w(Math.abs(endX - x) + 2 * side).h(Math.abs(endY - y) + 2 * cap).overflow_hidden()
+          .children([move("down", first, last), move("up", last, first)]);
+      });
     });
   }
 

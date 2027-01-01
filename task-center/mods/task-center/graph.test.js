@@ -166,6 +166,21 @@ test("layout: no lines cross for a few agents on two projects, or an agent with 
   for (const shape of [TWO, MULTI, [...MULTI, [["app"], 1]]]) for (const width of WIDTHS) sound(linked(shape), width, true);
 });
 
+test("layout: a message waits in the middle of the last stretch, in one and two columns", () => {
+  // The first width lays out two columns, the second one, where the Coordinator's line has one corner more.
+  for (const [width, rootCorners] of [[720, 3], [400, 4]]) {
+    const g = linked([[["web"], 1]]);
+    const { lines } = layout(g.nodes, g.links, width);
+    for (const [from, to, corners] of [["tc-graph-root", "a000", rootCorners], ["a000", "w000", 3]]) {
+      const { points, held } = lines.get(JSON.stringify([from, to]));
+      assert.equal(points.length, corners, `${from} at ${width}`);
+      const [before, end] = points.slice(-2);
+      assert.deepEqual(held, [(before[0] + end[0]) / 2, (before[1] + end[1]) / 2]);
+      assert.deepEqual(lines.get(JSON.stringify([to, from])), { points: [...points].reverse(), held });
+    }
+  }
+});
+
 test("layout: only ids, links, and width count, in any order", () => {
   const { nodes, links } = linked([[["web"], 2], [["web", "app"], 1], [["api"], 0]]);
   const first = layout(nodes, links, 504);
