@@ -699,6 +699,8 @@ export default class TaskCenter extends View {
 
   show(page, cx) {
     this.stopEditing();
+    // Its choice is in this.roles, which other pages replace.
+    this.resuming = null;
     // Without projects these pages are empty: go where that can be fixed.
     const lost = !this.registry && ["dashboard", "new", "approval", "running", "done", "projects"].includes(page);
     if (lost) page = "settings";
@@ -1034,12 +1036,15 @@ export default class TaskCenter extends View {
   toggleSwitch(task, cx) {
     const role = task.limited;
     if (!this.registry || !this.tasks.includes(task) || !role) return;
-    const own = task.roles?.[role];
-    const usable = Object.hasOwn(AGENTS, own?.agent ?? "") && validModel(own.model ?? "");
+    // Agents write the task file: take only a choice that the fields could make.
+    const { agent, model, effort } = task.roles?.[role] ?? {};
+    const own = { agent, model: model ?? "", effort: effort ?? "" };
+    const usable = typeof agent === "string" && Object.hasOwn(AGENTS, agent) && typeof own.model === "string" && validModel(own.model)
+      && (own.effort === "" || Boolean(AGENTS[agent].efforts?.includes(own.effort)));
     this.resuming = this.resuming?.task === task && this.resuming.role ? null : { task, role };
     this.replyTo = null;
     this.open = null;
-    this.roles.resume = { model: "", effort: "", ...(usable ? own : projectDefaults(this.registry, task.project).roles[role]) };
+    this.roles.resume = usable ? own : projectDefaults(this.registry, task.project).roles[role];
     cx.notify();
   }
 
@@ -1049,6 +1054,8 @@ export default class TaskCenter extends View {
     const { task, role } = form;
     const choice = { ...this.roles.resume };
     if (!this.installed.includes(choice.agent)) return;
+    // A fallback can name an effort that its agent does not have.
+    if (!AGENTS[choice.agent].efforts) choice.effort = "";
     const note = `${role[0].toUpperCase()}${role.slice(1)} continues with ${AGENTS[choice.agent].label} (${choice.model || "default model"})`;
     this.answer(task, continued(task, role, choice), note, cx, (record) => ({ roles: { ...record.roles, [role]: choice } }));
   }
