@@ -40,7 +40,9 @@ Without the panel, the button opens Task Center as a window.
 
 ## The dashboard's graph
 
-Under **Agents**, the dashboard links the coordinator to the agent of each task that is running or needs approval, and each agent to its project and to the workers it started that are still running. Tasks that share a terminal share one agent. A task from another computer says where it runs and shows no workers. Click an agent to open its task's page. In a narrow window or panel the graph runs from top to bottom.
+Under **Agents**, the dashboard draws a graph with the coordinator in the middle, linked to the agent of each task that is running or needs approval. Each agent is linked to its project and to the workers it started that are still running. A project has one node, so everyone working on it is connected there. Tasks that share a terminal share one agent. A task from another computer says where it runs and shows no workers. Click an agent to open its task's page.
+
+Dots show the flow between the coordinator, agents, and workers: they travel both ways on the line to one that is working, and one dot pulses in the waiting color on the line to one that waits for you. Other lines are still. The flow comes from the statuses, not from counted messages. Lines may cross, and in a narrow window or panel some run under other nodes. The page scrolls when the graph is taller than the window.
 
 ## Images
 
