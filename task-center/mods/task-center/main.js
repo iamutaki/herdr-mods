@@ -2275,11 +2275,16 @@ export default class TaskCenter extends View {
       this.field(t, "resume.model", model || "Default"),
       this.field(t, "resume.effort", efforts ? effort || "Default" : "–", Boolean(efforts)),
     ];
-    // Codex has no effort: the account takes that place, or a line of its own.
+    // Codex and Cursor have no effort: their account takes that place, and a
+    // line of its own when compact. With an effort, as in Claude Code, the
+    // effort stays in the row and the account gets a line of its own at every
+    // width.
     const accounts = this.accountField(t, "resume", [this.roles.resume], account ?? "");
-    const below = accounts && this.compact();
-    const inRow = accounts ? [fields[0], fields[1], ...(below ? [] : [accounts])] : fields;
-    const grow = accounts ? [4, 4, 4] : [5, 4, 3];
+    const below = accounts && (efforts || this.compact()) ? accounts : null;
+    const inRow = accounts && !efforts
+      ? below ? fields.slice(0, 2) : [fields[0], fields[1], accounts]
+      : fields;
+    const grow = accounts && !efforts ? [4, 4, 4] : [5, 4, 3];
     // The form shows the coordinator only; the others can have accounts too.
     const defaults = role ? null : projectDefaults(this.registry, task.project);
     const others = role ? {} : this.accountNames(ROLES.slice(1).flatMap(([key, label]) => [

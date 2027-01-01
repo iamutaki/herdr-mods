@@ -431,6 +431,59 @@ test("a Claude account is kept by a reload, in Resume and in the resumed command
   assert.equal(tabs()[0].argv[1], `CLAUDE_CONFIG_DIR=${G.home}/Claude Side`);
 });
 
+test("Resume keeps the effort beside a Claude account, and Cursor takes its place", async () => {
+  const v = await withAllAccounts();
+  await click(v, "tc-dash-new");
+  await chooseAccount(v, "coordinator", "side");
+  v.task.set_value("Fix the title");
+  await click(v, "tc-start");
+  G.terminals.splice(0, G.terminals.length, { address: "t9", state: "finished" });
+  G.listed = G.terminals;
+  G.runs.length = 0;
+  ownTerminals();
+  const again = await reload();
+  const [id] = readdirSync(`${G.home}/coord/tasks`).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));
+  for (const width of [840, 340]) {
+    again.width = width;
+    await click(again, "tc-page-running");
+    await click(again, `tc-resume-${id}`);
+    // Claude Code has an effort, so the form shows both it and the account.
+    assert.equal(text(byId(again, "tc-resume.effort")), "Default", String(width));
+    assert.equal(text(byId(again, "tc-resume.account")), "side", String(width));
+    await click(again, `tc-resume-${id}`);
+  }
+  for (const width of [840, 340]) {
+    // Cursor has no effort: the account takes that place, below the row when compact.
+    again.width = width;
+    await click(again, "tc-page-running");
+    await click(again, `tc-resume-${id}`);
+    await pickAgent(again, "resume", "cursor", "Cursor");
+    assert.equal(byId(again, "tc-resume.effort"), undefined, String(width));
+    assert.equal(text(byId(again, "tc-resume.account")), "Default account", String(width));
+    await click(again, `tc-resume-${id}`);
+  }
+});
+
+test("Choose Agent keeps the effort beside a Claude account, and names both", async () => {
+  for (const width of [840, 340]) {
+    const v = await limitedBoot();
+    writeFileSync(`${G.home}/coord/projects.local.yaml`, ALL_ACCOUNTS);
+    for (const f of [".claude-home", "Claude Side"]) mkdirSync(`${G.home}/${f}`, { recursive: true });
+    v.width = width;
+    await v.load(cx);
+    await idle();
+    await click(v, "tc-switch-2-a");
+    assert.equal(text(byId(v, "tc-resume.effort")), "high", String(width));
+    await chooseAccount(v, "resume", "side");
+    assert.equal(text(byId(v, "tc-resume.account")), "side", String(width));
+    G.runs.length = 0;
+    await click(v, "tc-continue-2-a");
+    assert.equal(v.error, null, String(width));
+    assert.match(sent()[0], /Continue with Claude Code, opus, effort high, account side\./);
+    assert.ok(sent()[0].endsWith(`: env 'CLAUDE_CONFIG_DIR=${G.home}/Claude Side' claude --model opus --effort high "<brief>"`));
+  }
+});
+
 test("project and Workers defaults keep accounts after a reload, and projects.yaml can't add one", async () => {
   const v = await withAccounts();
   await click(v, "tc-page-projects");
