@@ -85,7 +85,6 @@ function linked(shape) {
       const worker = `w${String(w++).padStart(3, "0")}`;
       nodes.push({ id: worker, kind: "worker" });
       links.push([agent, worker]);
-      if (projects.length === 1) links.push([worker, `p-${projects[0]}`]);
     }
   });
   return { nodes, links };

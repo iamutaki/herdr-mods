@@ -501,13 +501,10 @@ export default class TaskCenter extends View {
         onClick: (_e, cx) => this.show(lead.page, cx),
       });
       links.push([root, from]);
-      const on = projects.map((name) => add("project", { id: `tc-graph-project-${name}`, glyph: chrome("folder").size(13).flex_none().text_color(t.muted), name }));
-      for (const project of on) links.push([from, project]);
+      for (const name of projects) links.push([from, add("project", { id: `tc-graph-project-${name}`, glyph: chrome("folder").size(13).flex_none().text_color(t.muted), name })]);
       for (const w of workers) {
         const id = add("worker", { id: `tc-graph-worker-${w.address}`, glyph: this.graphIcon(w.agent), name: w.name ?? AGENTS[w.agent]?.label ?? w.address, who: AGENTS[w.agent]?.label, state: w.status, flow: flowOf(w.status) });
         links.push([from, id]);
-        // With several projects it is unknown which one a worker is on.
-        if (on.length === 1) links.push([id, on[0]]);
       }
     }
     // What the sidebar and the page's padding leave, before zoom.
@@ -519,8 +516,7 @@ export default class TaskCenter extends View {
 
   graphView(t, nodes, links, width) {
     const { at, height, nodeHeight } = graphLayout([...nodes].map(([id, { kind }]) => ({ id, kind })), links, width);
-    // The Coordinator's lines are the faintest, an agent's to its workers are
-    // dashed, and lines to a project are solid.
+    // An agent's lines to its workers are dashed, all others solid.
     const kindOf = ([a, b]) => {
       const kinds = [nodes.get(a).kind, nodes.get(b).kind];
       return kinds.includes("root") ? "root" : kinds.includes("project") ? "project" : "worker";
@@ -537,7 +533,7 @@ export default class TaskCenter extends View {
       return [globalThis.window.paint_path(path.build(), color).absolute().top(0).left(0).size_full()];
     };
     return div().relative().flex_none().h(height)
-      .children([...lines("root", t.dim), ...lines("project", t.muted), ...lines("worker", t.muted, [4, 3]), ...this.graphFlow(t, nodes, links.filter((link) => kindOf(link) !== "project"), at, nodeHeight)])
+      .children([...lines("root", t.muted), ...lines("project", t.muted), ...lines("worker", t.muted, [4, 3]), ...this.graphFlow(t, nodes, links.filter((link) => kindOf(link) !== "project"), at, nodeHeight)])
       .children([...nodes].map(([id, { kind, node }]) => this.graphNode(t, node)
         .absolute().left(at.get(id).x).top(at.get(id).y).w(at.get(id).w).h(nodeHeight)
         .when(kind === "project", (el) => el.border_color(t.accent))));

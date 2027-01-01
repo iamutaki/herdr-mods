@@ -2419,7 +2419,7 @@ test("the Dashboard graph links the coordinator, agents, projects, and workers, 
     } });
     v.width = width;
     assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-alpha", "worker-t2", "agent-1-b"]);
-    assert.deepEqual(graphLines(v), ["agent-1-b project-alpha", "agent-1-b root", "agent-2-a project-alpha", "agent-2-a root", "agent-2-a worker-t2", "project-alpha worker-t2"]);
+    assert.deepEqual(graphLines(v), ["agent-1-b project-alpha", "agent-1-b root", "agent-2-a project-alpha", "agent-2-a root", "agent-2-a worker-t2"]);
     assert.equal(text(byId(v, "tc-graph-root")), "Coordinator");
     assert.equal(text(byId(v, "tc-graph-agent-2-a")), "running task 1|Working|· Claude Code");
     assert.equal(text(byId(v, "tc-graph-project-alpha")), "alpha");
@@ -2478,7 +2478,6 @@ test("the Dashboard graph follows task files: a shared terminal, a finished task
   await write("1-b", task("approval", 2, { terminal: "t1", project: "beta" }));
   assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-alpha", "project-beta", "worker-t2"]);
   assert.equal(text(byId(v, "tc-graph-agent-2-a")), "2 tasks|Needs approval|· Claude Code");
-  // With two projects it is unknown which one a worker is on.
   assert.deepEqual(graphLines(v), ["agent-2-a project-alpha", "agent-2-a project-beta", "agent-2-a root", "agent-2-a worker-t2"]);
   await write("1-b", task("done", 2, { terminal: "t1" }));
   assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-alpha", "worker-t2"]);
@@ -2511,7 +2510,7 @@ test("the Dashboard graph has one node for a project, shared by its agents and t
   assert.deepEqual(ids(v, "tc-graph-project-").sort(), ["tc-graph-project-alpha", "tc-graph-project-beta"]);
   assert.deepEqual(graphLines(v), [
     "agent-1-a project-alpha", "agent-1-a root", "agent-1-a worker-t4", "agent-2-b project-alpha", "agent-2-b root", "agent-2-b worker-t5",
-    "agent-3-c project-beta", "agent-3-c root", "project-alpha worker-t4", "project-alpha worker-t5",
+    "agent-3-c project-beta", "agent-3-c root",
   ]);
   assert.equal(byId(v, "tc-graph-project-alpha").a.border_color, "accent");
 });
