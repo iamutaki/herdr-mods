@@ -290,6 +290,55 @@ test("what an agent put in a task file's mentions adds no line to the first mess
   assert.equal(many.match(/^- a: /gm).length, MAX_MENTIONS);
 });
 
+test("Escape stays with its @: a new one gets a list, also at the same place", async () => {
+  const v = await page();
+  // The typed "@" replaces everything, or goes before the old one.
+  for (const next of ["@|", "@Check|", "@|@pa", "@Check| @pa"]) {
+    await type(v, "");
+    await type(v, "@pa");
+    await press(v, "escape");
+    if (next.startsWith("@Check")) await type(v, next.replace("Check|", "|"));
+    await type(v, next);
+    assert.ok(v.mention, next);
+    assert.equal(v.mention.start, 0, next);
+  }
+  await type(v, "@ma");
+  await press(v, "escape");
+  for (const edit of ["x| @ma", "see |x @ma", "see x @mai|", "see x @mai and|"]) {
+    await type(v, edit);
+    assert.equal(v.mention, null, edit);
+  }
+  // Back at the old "@", it is still closed.
+  v.task.set_selected_range({ start: 10, end: 10 });
+  wrapper(v).a.on_key_up({}, cx);
+  assert.equal(v.mention, null);
+  // Arrows away and back change nothing, also past another mention.
+  await type(v, "@ma");
+  await press(v, "escape");
+  await type(v, "@ma @RE|");
+  v.task.set_selected_range({ start: 3, end: 3 });
+  wrapper(v).a.on_key_up({}, cx);
+  assert.equal(v.mention, null);
+});
+
+test("picking a path that starts with @ closes the list", async () => {
+  const v = await page();
+  repository("alpha", ["@types/index.d.ts"]);
+  await type(v, "@types| rest");
+  await press(v, "enter");
+  assert.equal(v.task.value(), "@types/index.d.ts rest");
+  assert.equal(v.mention, null);
+  assert.equal(context(v), undefined);
+});
+
+test("the row that Enter picks is marked like the other option lists", async () => {
+  const v = await page();
+  await type(v, "@");
+  const marked = () => shown(v).map((_, i) => byId(v, `tc-mention-${i}`).a.bg);
+  assert.deepEqual(marked(), ["accent", undefined, undefined, undefined]);
+  assert.equal(byId(v, "tc-mention-0").a.text_color, "accent_foreground");
+});
+
 test("a project without a folder gets one line, and no other folder's files", async () => {
   const v = await page();
   git(`${G.home}/coord`, "init", "-q");

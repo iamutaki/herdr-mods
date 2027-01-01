@@ -31,6 +31,20 @@ export function hasPath(text, path) {
   return new RegExp(`(?<=")${wanted}(?=")|(?<![\\w./@"-])${wanted}(?![\\w/"]|[.-]\\w)`).test(text);
 }
 
+// Where the "@" at `at` is after an edit that ended at `caret`, so that Escape
+// stays with that one "@". null when the edit replaced it, or may have.
+export function movedAt(at, before, after, caret) {
+  const most = Math.min(before.length, after.length);
+  let tail = 0;
+  while (tail < Math.min(most, after.length - caret) && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  let head = 0;
+  while (head < most - tail && before[head] === after[head]) head++;
+  const removed = before.length - tail - head, added = after.length - tail - head;
+  // Text put in place of what followed the "@" may have brought its own.
+  if (at < head && !(removed && added && head === at + 1)) return at;
+  return at >= before.length - tail ? at + after.length - before.length : null;
+}
+
 // The files Git tracks under the folder, submodules included, ready for
 // matchFiles. Throws one line for the page when Git can't list them.
 export async function listFiles(exec, folder) {

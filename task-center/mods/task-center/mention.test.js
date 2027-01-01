@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hasPath, indexFiles, listFiles, matchFiles, mentionAt, replaceMention } from "./mention.js";
+import { hasPath, indexFiles, listFiles, matchFiles, mentionAt, movedAt, replaceMention } from "./mention.js";
 
 // "|" marks the caret.
 const at = (marked) => {
@@ -143,4 +143,19 @@ test("an edit around a picked path keeps it, and only a longer path or word does
   for (const after of [":12", "#L3", "'s", "`", "'", "**", ">", "。"]) assert.ok(hasPath(`see a.js${after}`, "a.js"), after);
   for (const text of ["`a.js`", "'a.js'", '"a.js"', "**a.js**", "<a.js>", '`"my a.js"`:3']) assert.ok(hasPath(text, text.includes("my") ? "my a.js" : "a.js"), text);
   for (const text of ["a.jsx", "a.js-old", "a.js_1", "x-a.js", "@a.js", '"my a.js".bak']) assert.ok(!hasPath(text, text.includes("my") ? "my a.js" : "a.js"), text);
+});
+
+test("follows the dismissed @ through edits, and forgets it when replaced", () => {
+  // before, after, caret after the edit, where the "@" at 0 or `at` is then
+  for (const [at, before, after, caret, moved] of [
+    [0, "@ma", "@mai", 4, 0],
+    [0, "@ma", "@@ma", 1, 1],
+    [0, "@ma", "x @ma", 2, 2],
+    [4, "see @ma", "@ma", 0, 0],
+    [4, "see @ma", "see @ma more", 12, 4],
+    [4, "see @ma", "see ", 4, null],
+    [0, "@pa", "", 0, null],
+    [0, "@pa", "@re", 3, null],
+    [4, "see @pa", "other text", 10, null],
+  ]) assert.equal(movedAt(at, before, after, caret), moved, `${before} -> ${after}`);
 });

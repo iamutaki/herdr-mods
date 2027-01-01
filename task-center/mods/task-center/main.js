@@ -13,7 +13,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, sameChoice, MAX_MENTIONS } from "./core.js";
 import { graph, layout as graphLayout } from "./graph.js";
-import { hasPath, listFiles, matchFiles, mentionAt, replaceMention } from "./mention.js";
+import { hasPath, listFiles, matchFiles, mentionAt, movedAt, replaceMention } from "./mention.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -153,7 +153,7 @@ export default class TaskCenter extends View {
     });
     // The "@" list under the text: { start, project, query, files, matches, active, error }.
     this.mention = null;
-    this.dismissed = null; // where the "@" is whose list Escape closed
+    this.dismissed = null; // the "@" whose list Escape closed: { at, text }, its place in the text last seen
     this.mentioned = []; // the picked paths: { project, path }
     // Only an open list has one of these key contexts. Two, because a bound key
     // without a handler is lost: with nothing to pick, only Escape is bound.
@@ -1140,15 +1140,18 @@ export default class TaskCenter extends View {
   // Opens, filters, or closes it to match the text and the caret.
   followMention(cx) {
     const text = this.task.value();
-    const at = this.project && mentionAt(text, this.task.selected_range());
-    if (!at) {
-      if (text[this.dismissed] !== "@") this.dismissed = null;
+    const range = this.task.selected_range();
+    const at = this.project && mentionAt(text, range);
+    if (this.dismissed && this.dismissed.text !== text) {
+      const moved = movedAt(this.dismissed.at, this.dismissed.text, text, range.end);
+      // After an edit, a bare "@" at the caret can be a new one.
+      this.dismissed = moved === null || (at?.query === "" && at.start === moved) ? null : { at: moved, text };
+    }
+    if (!at || at.start === this.dismissed?.at) {
       if (this.mention) cx.notify();
       this.mention = null;
       return;
     }
-    if (at.start === this.dismissed) return;
-    this.dismissed = null;
     let mention = this.mention;
     if (mention?.start !== at.start || mention.project !== this.project) {
       mention = this.mention = { start: at.start, project: this.project, query: at.query, files: null, matches: [], active: 0, error: null };
@@ -1192,7 +1195,7 @@ export default class TaskCenter extends View {
     if (!open) return;
     const { matches, active } = mention;
     if (key === "escape") {
-      this.dismissed = mention.start;
+      this.dismissed = { at: mention.start, text: this.task.value() };
       this.mention = null;
     } else if (!matches.length) return;
     else if (key === "enter") this.pickMention(matches[active].path, cx);
@@ -1212,6 +1215,10 @@ export default class TaskCenter extends View {
     // A path that left the text must not give this one its project.
     this.mentioned = this.mentioned.filter((m) => m.path !== path || (m.project !== mention.project && hasPath(text, path)));
     this.mentioned.push({ project: mention.project, path });
+    // A path such as "@types/x" before a space is itself a mention at the caret.
+    const next = text.slice(0, start) + insert + text.slice(end);
+    const left = mentionAt(next, { start: start + insert.length, end: start + insert.length });
+    if (left) this.dismissed = { at: left.start, text: next };
     this.task.set_selected_range({ start, end });
     this.task.replace(insert);
   }
@@ -1224,11 +1231,11 @@ export default class TaskCenter extends View {
     if (!mention.files) return [line("Listing files…")];
     if (!mention.matches.length) return [line("No matching files")];
     return [v_flex().flex_none().px(4).py(2).children(mention.matches.map((match, i) => h_flex().id(`tc-mention-${i}`).flex_none().h(22).px(8).gap(8).items_center().rounded(6).text_size(12).cursor_pointer()
-      .when(i === mention.active, (el) => el.bg(t.hover))
+      .when(i === mention.active, (el) => el.bg(t.accent).text_color(t.accent_foreground))
       .tooltip(match.path)
       .on_click((_e, cx) => this.pickMention(match.path, cx))
       .child(div().flex_none().max_w("75%").truncate().child(match.name))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(match.folder))))];
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(i === mention.active ? t.accent_foreground : t.muted).child(match.folder))))];
   }
 
   // Paths picked in another project stay in the text; say whose they are.
