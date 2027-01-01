@@ -1041,8 +1041,10 @@ export default class TaskCenter extends View {
     if (!this.registry || !this.tasks.includes(task) || !role) return;
     // Agents write the task file: take only a choice that the fields could make.
     const { agent, model, effort } = task.roles?.[role] ?? {};
-    const own = { agent, model: model ?? "", effort: effort ?? "" };
-    const usable = typeof agent === "string" && Object.hasOwn(AGENTS, agent) && typeof own.model === "string" && validModel(own.model)
+    const known = typeof agent === "string" && Object.hasOwn(AGENTS, agent);
+    // An agent without efforts ignores a saved one.
+    const own = { agent, model: model ?? "", effort: known && !AGENTS[agent].efforts ? "" : effort ?? "" };
+    const usable = known && typeof own.model === "string" && validModel(own.model)
       && (own.effort === "" || Boolean(AGENTS[agent].efforts?.includes(own.effort)));
     this.resuming = this.resuming?.task === task && this.resuming.role ? null : { task, role };
     this.replyTo = null;
