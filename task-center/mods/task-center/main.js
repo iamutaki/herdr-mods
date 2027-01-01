@@ -21,6 +21,8 @@ const SYNC = "task-center.sync"; // { folder, repo } while sync is on
 const SYNC_STATUS = "task-center.sync-status"; // { at, error }
 const MACHINE = "task-center.machine"; // { id, name } of this computer
 const TASK_SIZE = "task-center.task-size";
+// Task file -> { asked, terminal, note, roles }: answers sent, but not yet saved there.
+const UNSAVED = "task-center.unsaved";
 const icon = (name) => svg(`mods/task-center/${name}.svg`);
 // Herdr's own icons.
 const chrome = (name) => svg(`mods/workspace-chrome/${name}.svg`);
@@ -76,6 +78,14 @@ const modelChoices = (known, typed) => {
   if (!typed) return [["", "Default"], ...list];
   return known.includes(typed) || !validModel(typed) ? list : [...list, [typed, `Use "${typed}"`]];
 };
+
+// Whether the answer is to what the task file, `now`, still asks.
+const answers = (sent, now) => Boolean(sent && now) && question(now) === sent.asked && now.terminal === sent.terminal;
+
+// What an answer changes in the task file.
+const answered = ({ note, roles }) => (record) => ({ ...(roles && { roles: { ...record.roles, ...roles } }), state: "running", note, options: [], limited: undefined });
+
+const notSaved = (e) => new Error(`The answer was sent, but the task file could not be saved: ${e?.message ?? e}`);
 
 export default class TaskCenter extends View {
   init(_props, cx) {
@@ -292,6 +302,12 @@ export default class TaskCenter extends View {
     const asks = (id, asked) => this.tasks.some((task) => task.id === id && question(task) === asked);
     for (const [id, { asked }] of Object.entries(this.choice)) if (!asks(id, asked)) delete this.choice[id];
     if (this.replyTo && !asks(this.replyTo.id, this.replyTo.asked)) this.replyTo.stale = true;
+    for (const [file, sent] of Object.entries(shared(UNSAVED) ?? {})) {
+      if (!file.startsWith(`${this.tasksDir()}/`)) continue;
+      const task = this.tasks.find((t) => t.file === file);
+      // A file that can't be read for now may still ask the same.
+      if (!task?.broken && !answers(sent, task)) this.setUnsaved(file);
+    }
     if (this.resuming) {
       const current = this.tasks.find((task) => task.file === this.resuming.task.file);
       if (JSON.stringify(current) === JSON.stringify(this.resuming.task)) this.resuming.task = current;
@@ -928,6 +944,21 @@ export default class TaskCenter extends View {
     }
   }
 
+  // Shared, so that no other view, or a reopened window, sends the answer again.
+  setUnsaved(file, sent) {
+    const all = { ...shared(UNSAVED) };
+    if (sent) all[file] = sent;
+    else if (file in all) delete all[file];
+    else return;
+    setShared(UNSAVED, all);
+  }
+
+  // The answer sent to what the task asks now, if it is still to be saved.
+  unsaved(task) {
+    const sent = shared(UNSAVED)?.[task.file];
+    return answers(sent, task) ? sent : undefined;
+  }
+
   ready() {
     return Boolean(this.registry && this.project && this.task.value().trim() && ROLES.every(([r]) => this.installed.includes(this.roles[r].agent)));
   }
@@ -1140,7 +1171,7 @@ export default class TaskCenter extends View {
     // A fallback can name an effort that its agent does not have.
     if (!AGENTS[choice.agent].efforts) choice.effort = "";
     const note = `${role[0].toUpperCase()}${role.slice(1)} continues with ${AGENTS[choice.agent].label} (${choice.model || "default model"})`;
-    this.answer(task, continued(task, role, choice), note, cx, (record) => ({ roles: { ...record.roles, [role]: choice } }));
+    this.answer(task, continued(task, role, choice), note, cx, { [role]: choice });
   }
 
   resume(form, cx, confirmed = false) {
@@ -1207,7 +1238,8 @@ export default class TaskCenter extends View {
 
   // Sends the person's answer to the agent, once, and moves the task on.
   // `task` as it was shown: the answer is not sent when the file asks something else by now.
-  answer(task, text, note, cx, more = () => ({})) {
+  // `roles`: the choices to keep with the task.
+  answer(task, text, note, cx, roles) {
     if (this.answering) return;
     this.answering = true;
     this.attempt(cx, async () => {
@@ -1221,12 +1253,51 @@ export default class TaskCenter extends View {
           await this.loadTasks();
           throw new Error(`"${task.title}" changed before your answer was sent. Read it again, then answer.`);
         }
+        // This view may not show yet that another one sent it.
+        if (this.unsaved(task)) throw new Error(`An answer to "${task.title}" was already sent, but the task file could not be saved.`);
         const r = await hc(["send", task.terminal, text]);
         if (r.code) throw new Error(`The answer was not sent: ${(r.stderr || r.stdout).trim()}`);
         this.replyTo = null;
-        await this.update(task.file, (record) => ({ ...more(record), state: "running", note, options: [], limited: undefined }));
+        const sent = { asked: question(task), terminal: task.terminal, note, roles };
+        // Recorded before saving: the window can close, or the save fail.
+        this.setUnsaved(task.file, sent);
+        try {
+          await this.update(task.file, answered(sent));
+        } catch (e) {
+          throw notSaved(e);
+        }
+        this.setUnsaved(task.file);
         delete this.choice[task.id];
         await this.loadTasks();
+      } finally {
+        this.answering = false;
+      }
+    });
+  }
+
+  // Saves an answer that was sent, unless the agent has asked something else since.
+  saveAnswer(task, cx) {
+    if (this.answering) return;
+    this.answering = true;
+    this.attempt(cx, async () => {
+      try {
+        const sent = shared(UNSAVED)?.[task.file];
+        let changed = false;
+        if (sent) {
+          try {
+            await this.update(task.file, (record) => {
+              changed = !answers(sent, record);
+              if (changed) throw new Error();
+              return answered(sent)(record);
+            });
+          } catch (e) {
+            if (!changed) throw notSaved(e);
+          }
+          this.setUnsaved(task.file);
+          if (!changed) delete this.choice[task.id];
+        }
+        await this.loadTasks();
+        if (changed) throw new Error(`"${task.title}" changed after your answer was sent, so it was not saved over. Read it again.`);
       } finally {
         this.answering = false;
       }
@@ -1679,7 +1750,10 @@ export default class TaskCenter extends View {
 
   // A task with everything it says, and what can be done about it.
   taskCard(t, placed) {
-    const { task, page, label, live, stopped, canReply, worker } = placed;
+    const { task, page, label, live, stopped, worker } = placed;
+    // An answer that was sent is only to be saved, not given again.
+    const unsaved = this.unsaved(task);
+    const canReply = placed.canReply && !unsaved;
     const place = () => div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed));
     const waiting = page === "approval";
     const elsewhere = this.elsewhere(task);
@@ -1694,9 +1768,9 @@ export default class TaskCenter extends View {
     const limited = canReply && Boolean(task.limited);
     const advice = mode ? " Resume… can continue with another agent or model, for example after a usage limit." : "";
     const canFinish = this.canFinish(placed);
-    const hasActions = canFinish || mode || canReply;
+    const hasActions = canFinish || mode || canReply || unsaved;
     const failed = page === "failed";
-    const detail = task.note || (failed ? "No reason was given." : canReply ? "The agent is waiting for you. Open it to see why." : label);
+    const detail = task.note || (failed ? "No reason was given." : placed.canReply ? "The agent is waiting for you. Open it to see why." : label);
     return this.card(t, [
       v_flex().px(12).py(10).gap(4)
         .child(h_flex().gap(8).items_center()
@@ -1712,7 +1786,8 @@ export default class TaskCenter extends View {
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
         .when(label === "Unknown" && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(live ? "Open the terminal to check what the agent is doing." : "The agent may still be running. Check its terminal and workers in Herdr before recovering.")))
         .when(waiting && (elsewhere || stopped), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(elsewhere ? `Answer it on ${elsewhere}, or resume it here.` : "Its terminal is closed. Resume it to continue.")))
-        .when(waiting && live && !canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)
+        .when(Boolean(unsaved), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child("Your answer was sent, but the task file could not be saved. Saving again does not send it.")))
+        .when(waiting && live && !placed.canReply, (el) => el.child(div().text_size(11.5).text_color(t.dim)
           .child(`${label === "Agent error" ? "The agent reported an error. Open it." : `${worker ? "A worker" : "The agent"} shows a prompt. Answer it in its terminal.`}${advice}`))),
       ...(choosing ? [v_flex().p(5).gap(1).children(task.options.map((option, i) =>
         h_flex().id(`tc-option-${task.id}-${i}`).px(7).py(6).gap(8).items_center().rounded(6).text_size(12.5).cursor_pointer()
@@ -1731,7 +1806,8 @@ export default class TaskCenter extends View {
           ...(choosing ? [this.button(t, `tc-choose-${task.id}`, "Send Choice", (_e, cx) => this.answer(task, chosen(task, choice), `Chosen: ${choice}`, cx), { primary: !limited, enabled: Boolean(choice) && free })]
           : limited ? [] : [this.button(t, `tc-approve-${task.id}`, "Approve", (_e, cx) => this.answer(task, approval(task), "Approved, continuing", cx), { primary: true, enabled: Boolean(task.note) && free })]),
           ...(limited ? [this.button(t, `tc-switch-${task.id}`, "Choose Agent…", (_e, cx) => this.toggleSwitch(task, cx), { primary: true })] : []),
-        ] : [])] : []),
+        ] : [])
+        .children(unsaved ? [this.button(t, `tc-save-${task.id}`, "Save Again", (_e, cx) => this.saveAnswer(task, cx), { primary: true, enabled: free })] : [])] : []),
       ...(replying && this.replyTo.stale ? [div().px(12).py(7).text_size(11.5).line_height("16px").text_color(t.blocked)
         .child("The question changed while you were typing. Press Reply… to answer this one with your text.")] : []),
       ...(replying ? [h_flex().px(8).py(7).gap(6).items_center()

@@ -2460,3 +2460,143 @@ test("the Dashboard graph has three columns from 672 px at 100% zoom, and is a t
     assert.equal(byId(v, "tc-stat-done").kids[1].kids[0], "Completed", `${width}`);
   }
 });
+
+const notSavedYet = /answer was sent, but the task file could not be saved/;
+const ways = {
+  Approve: { go: (v) => click(v, "tc-approve-2-a"), id: "tc-approve-2-a", note: "Approved, continuing" },
+  "Send Choice": { extra: { options: ["Wait"] }, prepare: (v) => click(v, "tc-option-2-a-0"), go: (v) => click(v, "tc-choose-2-a"), id: "tc-choose-2-a", note: "Chosen: Wait" },
+  Reply: { prepare: async (v) => { await click(v, "tc-reply-2-a"); v.reply.set_value("yes"); }, go: (v) => click(v, "tc-send-2-a"), id: "tc-send-2-a", note: "Answered, continuing" },
+  Continue: { prepare: (v) => click(v, "tc-switch-2-a"), go: (v) => click(v, "tc-continue-2-a"), id: "tc-continue-2-a", note: "Developer continues with Claude Code (opus)" },
+};
+const askingTask = (way, extra) => ({ ...(way === ways.Continue ? {} : { limited: undefined }), ...way.extra, ...extra });
+// A view of the task with the answer of `way` ready to press.
+const ready = async (way, extra) => {
+  const v = await limitedBoot(askingTask(way, extra));
+  await way.prepare?.(v);
+  return v;
+};
+const secondView = async () => {
+  const v = new TaskCenter();
+  v.init({}, cx);
+  await idle();
+  await click(v, "tc-page-approval");
+  return v;
+};
+const failSave = async (v, way) => {
+  G.writeFails = true;
+  await way.go(v);
+  G.writeFails = false;
+};
+const noAnswerOffered = (v) => assert.deepEqual(ids(v, "tc-").filter((id) => /^tc-(approve|choose|option|reply|send|switch|continue)-2-a/.test(id)), []);
+
+for (const [name, way] of Object.entries(ways)) {
+  test(`${name}: an answer that was sent is not sent again after a failed save`, async () => {
+    const v = await ready(way);
+    const stale = await secondView();
+    await way.prepare?.(stale);
+    const pressed = byId(v, way.id);
+    const other = byId(stale, way.id);
+    await failSave(v, way);
+    assert.match(v.error, notSavedYet);
+    assert.match(v.error, /disk full/);
+    // Buttons drawn before the failure, in this view and another.
+    for (const button of [pressed, other]) {
+      button.a.on_click({}, cx);
+      await idle();
+    }
+    if (name === "Reply") for (const view of [v, stale]) await submit(view);
+    assert.equal(sent().length, 1);
+    assert.match(stale.error, /already sent/);
+    for (const view of [v, stale, await secondView()]) {
+      noAnswerOffered(view);
+      assert.match(body(view), notSavedYet);
+      assert.ok(byId(view, "tc-save-2-a").a.on_click);
+    }
+  });
+
+  test(`${name}: saving again sends nothing and saves what the answer would have`, async () => {
+    const v = await ready(way);
+    await failSave(v, way);
+    // A reopened window, after the agent added a field.
+    put("The developer reached its usage limit.", { ...limitedTask(askingTask(way)), extra: "kept" });
+    const reopened = await secondView();
+    G.writeFails = true;
+    await click(reopened, "tc-save-2-a");
+    G.writeFails = false;
+    assert.match(reopened.error, /could not be saved: disk full/);
+    await click(reopened, "tc-save-2-a");
+    assert.equal(reopened.error, null);
+    assert.equal(sent().length, 1);
+    const record = saved();
+    assert.deepEqual([record.state, record.note, record.options, "limited" in record, record.extra], ["running", way.note, [], false, "kept"]);
+    assert.deepEqual(record.roles, limitedTask().roles);
+    assert.equal(byId(reopened, "tc-save-2-a"), undefined);
+    assert.deepEqual(G.shared["task-center.unsaved"], {});
+  });
+}
+
+test("Continue saves the chosen role when saving again", async () => {
+  const v = await limitedBoot();
+  await click(v, "tc-switch-2-a");
+  await pickCodex(v, "resume", "other-model");
+  await failSave(v, ways.Continue);
+  await click(v, "tc-save-2-a");
+  assert.equal(v.error, null);
+  assert.equal(sent().length, 1);
+  assert.deepEqual(saved().roles, { ...limitedTask().roles, developer: { agent: "codex", model: "other-model", effort: "" } });
+});
+
+test("a failed send can be tried again", async () => {
+  const v = await ready(ways.Approve);
+  G.hcFails = true;
+  await ways.Approve.go(v);
+  G.hcFails = false;
+  assert.match(v.error, /answer was not sent/);
+  await ways.Approve.go(v);
+  assert.deepEqual([v.error, sent().length, saved().state], [null, 2, "running"]);
+});
+
+test("a later question on the task, or another task in the terminal, is answered as usual", async () => {
+  const v = await boot({ terminals: idleTerminal(), tasks: { "2-a": waiting("First?"), "3-b": waiting("First?") } });
+  await click(v, "tc-page-approval");
+  await failSave(v, ways.Approve);
+  assert.ok(byId(v, "tc-approve-3-b").a.on_click);
+  await click(v, "tc-approve-3-b");
+  assert.equal(v.error, null);
+  put("Second?");
+  await v.loadTasks();
+  assert.deepEqual(G.shared["task-center.unsaved"], {});
+  await click(v, "tc-approve-2-a");
+  assert.equal(v.error, null);
+  assert.equal(sent().length, 3);
+});
+
+test("saving again does not overwrite what the agent wrote meanwhile", async () => {
+  for (const next of [{ note: "Second?" }, { state: "running", note: "Working" }, { terminal: "t2" }, null]) {
+    const v = await ready(ways.Approve);
+    await failSave(v, ways.Approve);
+    const file = `${G.home}/coord/tasks/2-a.json`;
+    if (next) put("The developer reached its usage limit.", { ...limitedTask(askingTask(ways.Approve)), ...next });
+    else rmSync(file);
+    const before = next && readFileSync(file, "utf8");
+    await click(v, "tc-save-2-a");
+    assert.equal(next ? readFileSync(file, "utf8") : existsSync(file), next ? before : false);
+    assert.match(v.error, /changed after your answer was sent/);
+    assert.deepEqual([sent().length, G.shared["task-center.unsaved"]], [1, {}]);
+  }
+});
+
+test("the record of a sent answer outlasts a task file that can't be read for now", async () => {
+  const v = await ready(ways.Approve);
+  await failSave(v, ways.Approve);
+  const file = `${G.home}/coord/tasks/2-a.json`;
+  const text = readFileSync(file, "utf8");
+  writeFileSync(file, "{half");
+  await v.loadTasks();
+  writeFileSync(file, text);
+  await v.loadTasks();
+  noAnswerOffered(v);
+  rmSync(file);
+  await v.loadTasks();
+  assert.deepEqual(G.shared["task-center.unsaved"], {});
+});
