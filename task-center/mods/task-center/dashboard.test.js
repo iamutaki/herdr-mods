@@ -2360,3 +2360,46 @@ test("a failed task has a red dot that does not pulse", async () => {
     assert.deepEqual([dot.a.bg, dot.a.loop], ["blocked", undefined]);
   }
 });
+
+const working = (address, extra) => ({ address, parent: null, state: "live", status: "working", report: { app: "claude-code" }, labels: {}, ...extra });
+const graphIds = (v) => ids(v, "tc-graph-").map((id) => id.slice("tc-graph-".length));
+
+test("the Dashboard graph links the coordinator, agents, projects, and workers, and follows terminals()", async () => {
+  for (const width of [720, 560, 450]) {
+    const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1", name: "builder" })], tasks: {
+      "2-a": task("running", 1, { terminal: "t1" }),
+      "1-b": task("running", 2, { terminal: "t1", machine: { id: "o", name: "laptop" } }),
+    } });
+    v.width = width;
+    assert.deepEqual(graphIds(v), ["root", "agent-2-a", "project-2-a-0", "worker-t2", "agent-1-b", "project-1-b-0"]);
+    assert.equal(text(byId(v, "tc-graph-root")), "Coordinator");
+    assert.equal(text(byId(v, "tc-graph-agent-2-a")), "running task 1|Claude Code|·|Working");
+    assert.equal(text(byId(v, "tc-graph-project-2-a-0")), "alpha");
+    assert.equal(text(byId(v, "tc-graph-worker-t2")), "builder|Claude Code|·|Working");
+    assert.equal(text(byId(v, "tc-graph-agent-1-b")), "running task 2|On laptop");
+    G.terminals[1].status = "blocked";
+    assert.match(text(byId(v, "tc-graph-worker-t2")), /Waiting for you$/);
+    G.terminals.push(working("t3", { parent: "t1", report: undefined, program: { key: "codex", agent: true } }));
+    assert.equal(text(byId(v, "tc-graph-worker-t3")), "Codex|Codex|·|Working");
+    G.terminals.splice(1);
+    assert.deepEqual(ids(v, "tc-graph-worker-"), []);
+  }
+});
+
+test("the Dashboard graph's agents open their task's page; other nodes do nothing", async () => {
+  const v = await boot({ terminals: [working("t1"), working("t2", { status: "blocked" }), working("t3", { parent: "t1" })],
+    tasks: { "2-a": task("running", 1, { terminal: "t1" }), "1-b": task("running", 2, { terminal: "t2" }) } });
+  for (const [id, page] of [["tc-graph-agent-2-a", "running"], ["tc-graph-agent-1-b", "approval"]]) {
+    v.page = "dashboard";
+    await click(v, id);
+    assert.equal(v.page, page);
+  }
+  v.page = "dashboard";
+  for (const id of ["tc-graph-root", "tc-graph-project-2-a-0", "tc-graph-worker-t3"]) assert.equal(byId(v, id).a.on_click, undefined, id);
+});
+
+test("the Dashboard graph is a short text without unfinished tasks", async () => {
+  const v = await boot({ tasks: { "1-a": task("done", 1) } });
+  assert.deepEqual(graphIds(v), []);
+  assert.match(body(v), /Agents\|No unfinished tasks\./);
+});

@@ -12,6 +12,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MAX_IMAGES, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, imageName, isImage, checkpointFile, archiveTasks, continued } from "./core.js";
+import { graph } from "./graph.js";
 import { repoName, sync } from "./sync.js";
 import { readCodex, readCount, readHermes, readOpenCode, readUsage, setUsage, short, timeUntil, usageState } from "./usage.js";
 
@@ -31,7 +32,7 @@ const ROLES = [
 ];
 // Page, label, icon, and the theme color of its tile.
 const PAGES = [
-  ["dashboard", "Dashboard", () => icon("dashboard"), "muted"],
+  ["dashboard", "Dashboard", () => icon("home"), "muted"],
   ["usage", "Usage", () => icon("usage"), "ansi6"],
   ["new", "New", () => chrome("square-pen"), "ansi4"],
   ["approval", "Needs Approval", () => icon("bell"), "ansi1"],
@@ -60,6 +61,8 @@ const RECENT = {
 };
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LISTED = 3; // tasks per list on the dashboard
+const NODE = 38; // height of a graph node: lines meet it halfway
+const GAP = 6; // between graph nodes
 const KEPT_DAYS = "7"; // how long a pasted image without a draft is kept
 const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", failed: "No tasks have failed.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
@@ -451,6 +454,7 @@ export default class TaskCenter extends View {
       list("approval", "Needs Approval", approval),
       list("running", "Running", running),
       ...(failed.length ? [list("failed", "Failed", failed)] : []),
+      this.graphSection(t, placed),
       this.doneChart(t, done.map((p) => p.task)),
       ...(limits.length ? [(narrow ? v_flex().gap(4) : h_flex().gap(10).items_center()).flex_none().px(4).text_size(11.5).text_color(t.muted)
         .child(div().when(!narrow, (el) => el.flex_1().min_w(0)).truncate().child("Plan limits"))
@@ -458,6 +462,75 @@ export default class TaskCenter extends View {
           .child(this.agentIcon("claude"))
           .children(limits.map((l) => div().text_color(this.usageColor(t, l.used) ?? t.muted).child(`${narrow ? { "5-hour": "5h", Weekly: "Wk" }[l.label] : l.label} ${Math.floor(l.used)}%`)))] : [])] : []),
     ];
+  }
+
+  // Coordinator, agents, then each one's projects and workers: left to right,
+  // or indented downwards where there is no room for three columns.
+  graphSection(t, placed) {
+    const compact = this.compact();
+    const agents = graph(placed.filter((p) => p.page !== "done"), terminals(), (task) => this.elsewhere(task));
+    const stub = () => div().w(8).flex_none().h(1).mt(NODE / 2).bg(t.input);
+    const column = (child) => v_flex().flex_1().flex_basis(0).min_w(0).child(child);
+    const tree = (node, children) => {
+      if (compact) return v_flex().flex_none().child(node).child(v_flex().pl(10).child(this.branch(t, children, true)));
+      return h_flex().items_start().child(column(node)).child(children.length ? stub() : div().w(8).flex_none()).child(column(this.branch(t, children)));
+    };
+    const subtree = ({ tasks, lead, agent, projects, workers }) => {
+      const id = tasks[0].task.id;
+      return tree(this.graphNode(t, {
+        id: `tc-graph-agent-${id}`,
+        glyph: this.graphIcon(agent),
+        name: tasks.length > 1 ? `${tasks.length} tasks` : lead.task.title,
+        tip: tasks.map((p) => p.task.title).join(", "),
+        who: AGENTS[agent]?.label,
+        state: lead,
+        onClick: (_e, cx) => this.show(lead.page, cx),
+      }), [
+        ...projects.map((name, i) => this.graphNode(t, { id: `tc-graph-project-${id}-${i}`, glyph: chrome("folder").size(13).flex_none().text_color(t.muted), name })),
+        ...workers.map((w) => this.graphNode(t, { id: `tc-graph-worker-${w.address}`, glyph: this.graphIcon(w.agent), name: w.name ?? AGENTS[w.agent]?.label ?? w.address, who: AGENTS[w.agent]?.label, state: w.status })),
+      ]);
+    };
+    const root = this.graphNode(t, { id: "tc-graph-root", glyph: chrome("layers").size(13).flex_none().text_color(t.muted), name: "Coordinator", tip: this.folder ? tilde(this.folder) : undefined });
+    const subtrees = agents.map(subtree);
+    return v_flex().flex_none().gap(5)
+      .child(h_flex().px(4).text_size(11.5).text_color(t.muted).child("Agents"))
+      .child(!agents.length ? div().px(4).text_size(12).text_color(t.dim).child("No unfinished tasks.")
+        : compact ? tree(root, subtrees)
+        : h_flex().items_start().child(root.w(104).flex_none()).child(stub()).child(column(this.branch(t, subtrees))));
+  }
+
+  graphIcon(agent) {
+    return agent ? this.agentIcon(agent) : chrome("terminal").size(13).flex_none();
+  }
+
+  // One or two short lines: the name, then who it is and how it is doing.
+  graphNode(t, { id, glyph, name, tip = name, who, state, onClick }) {
+    return h_flex().id(id).h(NODE).flex_none().min_w(0).px(8).gap(7).items_center().rounded(8).bg(t.surface).border_1().border_color(t.border)
+      .tooltip([tip, who, state?.label].filter(Boolean).join(" · "))
+      .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
+      .child(glyph)
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().truncate().text_size(12).line_height("16px").child(name))
+        .children(state ? [h_flex().min_w(0).gap(4).items_center().text_size(11).line_height("14px").text_color(t.muted)
+          .child(this.statusMark(t, state))
+          // The status stays whole: the icon also says which agent it is.
+          .children(who ? [div().min_w(0).truncate().child(who), div().flex_none().child("·")] : [])
+          .child(div().flex_none().max_w("75%").truncate().child(state.label))] : []));
+  }
+
+  // Nodes hung from one vertical line, drawn with 1 px boxes. The line comes from
+  // a node `above` them, or from one beside the first.
+  branch(t, nodes, above = false) {
+    return v_flex().flex_none().children(nodes.map((node, i) => {
+      const gap = above || i ? GAP : 0;
+      return h_flex().flex_none().items_stretch()
+        .child(v_flex().w(1).flex_none()
+          .child(div().h(gap + NODE / 2).flex_none().when(above || i > 0, (el) => el.bg(t.input)))
+          .child(div().h(1).flex_none().bg(t.input))
+          .child(div().flex_1().when(i < nodes.length - 1, (el) => el.bg(t.input))))
+        .child(div().w(10).flex_none().h(1).mt(gap + NODE / 2).bg(t.input))
+        .child(v_flex().flex_1().min_w(0).pt(gap).child(node));
+    }));
   }
 
   // Completed tasks of the last 7 days, one column a day.
