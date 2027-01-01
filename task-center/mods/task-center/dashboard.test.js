@@ -4514,3 +4514,24 @@ test("Add Context keeps the text after a failed send, and takes it to a new term
   await click(v, "tc-context-send-one");
   assert.deepEqual([v.error, sends().at(-1).slice(0, 2)], [null, ["send", "t2"]]);
 });
+
+test("Add Context hands shell syntax, a leading dash and emoji to hc as one unchanged argument", async () => {
+  const { v } = await openCard(mine(), { status: "working" });
+  const said = "--force \"a\" 'b' $(touch x) `y` ${HOME}; z | cat && é 🚀";
+  await addContext(v, said);
+  await click(v, "tc-context-send-one");
+  const [[, , message, ...more]] = sends();
+  assert.deepEqual([v.error, more], [null, []]);
+  assert.ok(message.endsWith(`: ${said}`), message);
+});
+
+test("Mark Done takes a stopped task off Running", async () => {
+  const { v } = await openCard(mine(), { status: "working" });
+  await click(v, "tc-stop-one");
+  await click(v, "tc-stop-go-one");
+  G.terminals.splice(0);
+  G.listed = [{ address: "t1", state: "finished" }];
+  await click(v, "tc-done-one");
+  assert.deepEqual([v.error, JSON.parse(readFileSync(`${v.tasksDir()}/one.json`, "utf8")).state], [null, "done"]);
+  assert.equal(byId(v, "tc-done-one"), undefined);
+});
