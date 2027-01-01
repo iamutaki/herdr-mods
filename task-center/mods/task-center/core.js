@@ -381,6 +381,8 @@ export function placeTask(task, terminal, elsewhere, together = false, starting 
   const live = terminal?.state === "live";
   const page = task.state === "approval" ? "approval" : "running";
   if (task.state === "done") return { page: "done", label: "Completed" };
+  // Only the file says a task failed, and no terminal state moves it.
+  if (task.state === "failed") return { page: "failed", label: elsewhere ? `On ${elsewhere}` : "Failed" };
   if (elsewhere) return { page, label: `On ${elsewhere}` };
   if (!live) {
     if (starting) return { page, label: "Starting" };
@@ -477,7 +479,7 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     ...role("Reviewer", reviewer, fallbacks.reviewer),
     `Max parallel workers: ${workers}`,
     `Task file: ${file}`,
-    'Keep the task file current. Change only "state", "note", "options", "limited", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, or "done" when the task is finished. "note" says in one or two sentences what you need or what the result is. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
+    'Keep the task file current. Change only "state", "note", "options", "limited", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, "done" when the task is finished, or "failed" when you cannot finish it and no answer from the user would let it go on. "note" says in one or two sentences what you need or what the result is. For "failed", it says why; write that in the checkpoint too, because Resume replaces the note. A question to the user, a worker\'s usage limit, or a stopped worker is not a failure. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
     `Checkpoint file: ${checkpoint}`,
     ...(flat ? [] : [`Worker briefs: ${base}/brief-<worker>.md`]),
     `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, except on a usage limit, start a new one from its checkpoint. Never switch a worker to another agent or command unless the user chose it.`,

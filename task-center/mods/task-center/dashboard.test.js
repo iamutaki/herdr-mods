@@ -17,7 +17,7 @@ const usage = (a, b, at = Math.floor(Date.now() / 1000)) => ({ at, rate_limits: 
 test("sidebar order and first page", async () => {
   const v = await boot();
   assert.equal(v.page, "dashboard");
-  assert.deepEqual(ids(v, "tc-page-").map((i) => i.slice(8)), ["dashboard", "usage", "new", "approval", "running", "done", "projects", "settings"]);
+  assert.deepEqual(ids(v, "tc-page-").map((i) => i.slice(8)), ["dashboard", "usage", "new", "approval", "running", "failed", "done", "projects", "settings"]);
   assert.equal(v.task.focused, 0);
 });
 test("no folder opens Settings", async () => {
@@ -2152,4 +2152,77 @@ test("the docked panel dims the chevron only when the waiting worker is in front
   assert.ok(byId(v, "tc-open-one").a.on_click);
   G.focused = { terminal: "t2" };
   assert.equal(byId(v, "tc-open-one").a.on_click, undefined);
+});
+
+const failedTask = (extra) => task("failed", 1, { terminal: "t1", task: "go", note: "The build tool is gone", project: "alpha", options: ["Wait"], limited: "developer", ...extra });
+const live = (status, name = "alpha: failed task 1") => ({ address: "t1", state: "live", status, labels: { where: `s / ${name}` } });
+const roles = { coordinator: { agent: "claude" } };
+
+test("a failed task is listed only under Failed, with its project and reason", async () => {
+  for (const terminals of [exited(), [live("working")], [live("blocked")], [live("error")], []]) {
+    const v = await boot({ terminals, tasks: { "1-a": failedTask(), "0-b": failedTask({ note: "", terminal: null }) } });
+    assert.deepEqual(nums(v), [0, 0, 0, 2]);
+    assert.deepEqual(ids(v, "tc-dash-1"), ["tc-dash-1-a"]);
+    assert.equal(byId(v, "tc-dash-1-a").kids[2].kids.join(""), "alpha");
+    assert.equal(text(byId(v, "tc-page-failed")), "Failed|2");
+    for (const page of ["approval", "running", "done"]) {
+      await click(v, `tc-page-${page}`);
+      assert.doesNotMatch(body(v), /failed task/);
+    }
+    v.page = "dashboard";
+    await click(v, "tc-dash-1-a");
+    assert.equal(v.page, "failed");
+    assert.match(body(v), /failed task 1\|.*alpha.*The build tool is gone/);
+    assert.match(body(v), /No reason was given\./);
+    assert.doesNotMatch(body(v), /alpha · Failed|Wait/);
+    for (const id of ["reply", "approve", "choose", "switch", "option"]) assert.deepEqual(ids(v, `tc-${id}-`), [], id);
+    assert.ok(byId(v, "tc-done-1-a"));
+  }
+});
+
+test("the Dashboard has no Failed list when nothing failed", async () => {
+  const v = await boot();
+  assert.doesNotMatch(body(v), /Failed|No tasks have failed/);
+  await click(v, "tc-page-failed");
+  assert.match(body(v), /No tasks have failed\./);
+});
+
+test("a failed task can be resumed in every mode, and then runs", async () => {
+  const cases = {
+    stopped: [{ listed: exited() }, {}, "resume"],
+    replace: [{ terminals: [live("idle")] }, { roles }, "resume"],
+    recover: [{}, {}, "recover"],
+    remote: [{}, { machine: { id: "o", name: "laptop" } }, "resume"],
+  };
+  for (const [mode, [options, extra, button]] of Object.entries(cases)) {
+    // A failed task in the same terminal does not hold back the replacement.
+    const v = await boot({ ...options, tasks: { "1-a": failedTask(extra), ...(mode === "replace" ? { "0-b": failedTask() } : {}) } });
+    G.termFor = ({ name }) => root("t2", name);
+    await click(v, "tc-page-failed");
+    assert.equal(v.resumeMode(v.tasks[0]), mode);
+    assert.equal(byId(v, `tc-${button}-1-a`).a.bg, "accent", mode);
+    await click(v, `tc-${button}-1-a`);
+    await click(v, `tc-${button}-go-1-a`);
+    assert.equal(v.error, null, mode);
+    const saved = JSON.parse(readFileSync(`${G.home}/coord/tasks/1-a.json`));
+    assert.deepEqual([saved.state, saved.terminal, "limited" in saved], ["running", "t2", false], mode);
+    assert.equal(v.page, "running");
+    assert.ok(byId(v, "tc-open-1-a"), mode);
+  }
+});
+
+test("a failed task can be marked done, and then is completed", async () => {
+  for (const options of [{ listed: exited() }, { terminals: [live("working")] }, {}]) {
+    const v = await boot({ ...options, tasks: { "1-a": failedTask() } });
+    assert.match(body(v), /last 7 days\|0\|/);
+    await click(v, "tc-page-failed");
+    await click(v, "tc-done-1-a");
+    assert.equal(v.error, null);
+    assert.equal(JSON.parse(readFileSync(`${G.home}/coord/tasks/1-a.json`)).state, "done");
+    v.page = "dashboard";
+    assert.deepEqual(nums(v), [0, 0, 1, 2]);
+    assert.match(body(v), /last 7 days\|1\|/);
+    await click(v, "tc-page-done");
+    assert.match(body(v), /failed task 1/);
+  }
 });

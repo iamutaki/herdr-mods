@@ -36,6 +36,7 @@ const PAGES = [
   ["new", "New", () => chrome("square-pen"), "ansi4"],
   ["approval", "Needs Approval", () => icon("bell"), "ansi1"],
   ["running", "Running", () => icon("play"), "ansi3"],
+  ["failed", "Failed", () => chrome("x"), "ansi1"],
   ["done", "Completed", () => chrome("check"), "ansi2"],
   ["projects", "Projects", () => chrome("folder"), "ansi5"],
   ["settings", "Settings", () => chrome("settings"), "muted"],
@@ -60,7 +61,7 @@ const RECENT = {
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LISTED = 3; // tasks per list on the dashboard
 const KEPT_DAYS = "7"; // how long a pasted image without a draft is kept
-const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", done: "No completed tasks yet." };
+const EMPTY = { approval: "Nothing needs your approval.", running: "No tasks are running.", failed: "No tasks have failed.", done: "No completed tasks yet." };
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
 // The model list of a pop-up, filtered by what was typed; any one-word model
@@ -419,7 +420,7 @@ export default class TaskCenter extends View {
     const compact = this.compact();
     const narrow = this.narrow();
     const of = (page) => placed.filter((p) => p.page === page);
-    const [approval, running, done] = ["approval", "running", "done"].map(of);
+    const [approval, running, failed, done] = ["approval", "running", "failed", "done"].map(of);
     const stat = ([page, label, n, color]) => v_flex().id(`tc-stat-${page}`).flex_1().flex_basis(0).min_w(0).px(compact ? 6 : 10).py(8).gap(1).rounded(10).bg(t.surface).border_1().border_color(t.border)
       .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.show(page, cx))
       .child(div().text_size(17).font_semibold().text_color(n && color ? color : t.foreground).child(String(n)))
@@ -449,6 +450,7 @@ export default class TaskCenter extends View {
       ...(narrow ? [v_flex().flex_none().gap(6).child(row(stats.slice(0, 2))).child(row(stats.slice(2)))] : [row(stats)]),
       list("approval", "Needs Approval", approval),
       list("running", "Running", running),
+      ...(failed.length ? [list("failed", "Failed", failed)] : []),
       this.doneChart(t, done.map((p) => p.task)),
       ...(limits.length ? [(narrow ? v_flex().gap(4) : h_flex().gap(10).items_center()).flex_none().px(4).text_size(11.5).text_color(t.muted)
         .child(div().when(!narrow, (el) => el.flex_1().min_w(0)).truncate().child("Plan limits"))
@@ -481,13 +483,13 @@ export default class TaskCenter extends View {
   statusMark(t, { page, label, stopped }) {
     if (label === "Working") return this.spinner(t.working);
     const waiting = page === "approval";
-    return div().size(7).flex_none().rounded(4).bg(waiting || stopped ? t.blocked : t.idle)
+    return div().size(7).flex_none().rounded(4).bg(waiting || stopped || page === "failed" ? t.blocked : t.idle)
       .when(waiting, (el) => el.loop("opacity", { from: 0.3, to: 1, period: 1400 }));
   }
 
   // The project, and what the page doesn't already say about the state.
   taskPlace({ task, page, label, live }) {
-    return [task.project, page === "approval" && live ? "" : label].filter(Boolean).join(" · ");
+    return [task.project, (page === "approval" && live) || label === "Failed" ? "" : label].filter(Boolean).join(" · ");
   }
 
   // Sync
@@ -703,7 +705,7 @@ export default class TaskCenter extends View {
     // Its choice is in this.roles, which other pages replace.
     this.resuming = null;
     // Without projects these pages are empty: go where that can be fixed.
-    const lost = !this.registry && ["dashboard", "new", "approval", "running", "done", "projects"].includes(page);
+    const lost = !this.registry && ["dashboard", "new", "approval", "running", "failed", "done", "projects"].includes(page);
     if (lost) page = "settings";
     this.page = page;
     this.open = null;
@@ -1003,7 +1005,7 @@ export default class TaskCenter extends View {
   }
 
   together(task) {
-    return this.tasks.some((other) => other.id !== task.id && other.state !== "done" && task.terminal && other.terminal === task.terminal && !this.elsewhere(other));
+    return this.tasks.some((other) => other.id !== task.id && !["done", "failed"].includes(other.state) && task.terminal && other.terminal === task.terminal && !this.elsewhere(other));
   }
 
   // Never replace a working agent, a shared terminal or a person's own shell.
@@ -1211,7 +1213,7 @@ export default class TaskCenter extends View {
   }
 
   canFinish({ task, page, stopped }) {
-    return !this.starting && !task.broken && !this.elsewhere(task) && (page === "approval" || Boolean(stopped));
+    return !this.starting && !task.broken && !this.elsewhere(task) && (page === "approval" || page === "failed" || Boolean(stopped));
   }
 
   markDone(task, cx) {
@@ -1617,7 +1619,8 @@ export default class TaskCenter extends View {
     const advice = mode ? " Resume… can continue with another agent or model, for example after a usage limit." : "";
     const canFinish = this.canFinish(placed);
     const hasActions = canFinish || mode || canReply;
-    const detail = task.note || (canReply ? "The agent is waiting for you. Open it to see why." : label);
+    const failed = page === "failed";
+    const detail = task.note || (failed ? "No reason was given." : canReply ? "The agent is waiting for you. Open it to see why." : label);
     return this.card(t, [
       v_flex().px(12).py(10).gap(4)
         .child(h_flex().gap(8).items_center()
@@ -1645,7 +1648,7 @@ export default class TaskCenter extends View {
       ...(hasActions ? [h_flex().px(8).py(7).gap(6).items_center().flex_wrap()
         .children(!canFinish ? [] : [this.button(t, `tc-done-${task.id}`, "Mark Done", (_e, cx) => this.markDone(task, cx))])
         .child(div().flex_1())
-        .children(mode ? [this.button(t, `tc-${recover ? "recover" : "resume"}-${task.id}`, recover ? "Recover…" : "Resume…", (_e, cx) => this.toggleResume(task, mode, cx), { primary: Boolean(stopped), enabled: !this.starting })] : [])
+        .children(mode ? [this.button(t, `tc-${recover ? "recover" : "resume"}-${task.id}`, recover ? "Recover…" : "Resume…", (_e, cx) => this.toggleResume(task, mode, cx), { primary: Boolean(stopped) || failed, enabled: !this.starting })] : [])
         .children(canReply ? [
           this.button(t, `tc-reply-${task.id}`, "Reply…", (_e, cx) => this.toggleReply(task, cx)),
           // Nothing to approve unless the agent said what it wants.
@@ -1822,7 +1825,7 @@ export default class TaskCenter extends View {
       .child(h_flex().h(22).mb(8).pl(4).items_center()
         .child(div().id("tc-close").size(12).rounded(6).bg(t.ansi1).cursor_pointer().hover((s) => s.opacity(0.7)).on_click(() => this.close())))
       .children(PAGES.map(([page, label, glyph, color]) => {
-        const n = page === "approval" || page === "running" ? count(page) : 0;
+        const n = ["approval", "running", "failed"].includes(page) ? count(page) : 0;
         const on = this.page === page;
         return h_flex().id(`tc-page-${page}`).h(30).px(6).gap(8).items_center().rounded(6).text_size(13).cursor_pointer()
           .when(on, (el) => el.bg(t.accent).text_color(t.accent_foreground))

@@ -3,6 +3,6 @@
   "title": "Task Center",
   "overlay": { "kind": "window", "key": "task-center", "width": 720, "height": 500 },
   "palette": [
-    { "title": "Task Center", "command": "mod.open", "args": { "name": "task-center" }, "words": "new task project approval running completed agent worker coordinator" }
+    { "title": "Task Center", "command": "mod.open", "args": { "name": "task-center" }, "words": "new task project approval running failed completed agent worker coordinator" }
   ]
 }

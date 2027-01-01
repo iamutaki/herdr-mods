@@ -160,6 +160,20 @@ test("places tasks by file state and live terminal", () => {
   assert.ok(placeTask({ state: "running" }, { state: "finished" }).stopped);
 });
 
+test("a failed task stays failed whatever its terminal does", () => {
+  const terminals = [undefined, { state: "finished" }, { state: "other" }, ...["working", "idle", "done", "blocked", "error"].map((status) => ({ state: "live", status }))];
+  for (const terminal of terminals) {
+    for (const together of [false, true]) {
+      assert.deepEqual(placeTask({ state: "failed" }, terminal, undefined, together, true), { page: "failed", label: "Failed" });
+    }
+    assert.deepEqual(placeTask({ state: "failed" }, terminal, "Studio"), { page: "failed", label: "On Studio" });
+  }
+  const c = { agent: "claude" };
+  const m = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json" });
+  assert.match(m, /"failed" when you cannot finish it and no answer from the user would let it go on/);
+  assert.match(m, /checkpoint too.*usage limit, or a stopped worker is not a failure/);
+});
+
 test("quotes what was approved", () => {
   assert.match(approval({ title: "T", note: "Push fix/1" }), /^Approved: "Push fix\/1"\./);
   assert.match(chosen({ note: "Color?" }, "Red"), /^Chosen: "Red", for: "Color\?"\./);
@@ -379,6 +393,7 @@ test("archives only tasks completed more than 30 days ago, by the UTC month", ()
   assert.equal(month("2026-04-01T01:00:00+02:00"), "2026-03");
   for (const bad of [undefined, "", "soon", 5, null]) assert.equal(month(bad), null);
   assert.equal(month(ago(99), "running"), null);
+  assert.equal(month(ago(99), "failed"), null);
 });
 
 // A real folder, and the same programs the app runs.
