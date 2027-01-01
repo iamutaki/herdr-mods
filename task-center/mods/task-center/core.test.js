@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued, CHOICE_KEYS, codexAccounts } from "./core.js";
+import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued, CHOICE_KEYS, codexAccounts, accountFolder } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -771,6 +771,14 @@ test("a codex account that is not set up here gives no command", () => {
   const base = { task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json", accounts: ACCOUNTS };
   assert.throws(() => message({ ...base, tester: codex("gone") }), /"gone" is not set up/);
   assert.throws(() => message({ ...base, fallbacks: { reviewer: codex("gone") } }), /"gone" is not set up/);
+});
+
+test("an agent that is not one of the agents' names gives no command", () => {
+  for (const agent of [["codex"], ["claude"], "constructor", "__proto__", undefined, null, 1, {}]) {
+    const choice = { agent, account: "work" };
+    for (const build of [() => argv(choice, ACCOUNTS), () => accountFolder(choice, ACCOUNTS), () => workerCommand(choice, ACCOUNTS)]) assert.throws(build, /Unknown agent: /, JSON.stringify(agent));
+  }
+  assert.throws(() => accountFolder(null), /Unknown agent/);
 });
 
 test("worker commands, fallbacks and the switch message each name their account", () => {

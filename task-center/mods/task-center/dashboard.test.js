@@ -441,6 +441,123 @@ test("Choose Agent shows the role's account and names it in what it sends", asyn
   }
 });
 
+const repoint = (local) => writeFileSync(`${G.home}/coord/projects.local.yaml`, local);
+const kills = () => G.runs.filter(([n, a]) => n === "hc" && a[0] === "kill");
+// What a reload does, at the first command `at` matches: no accounts, other fallbacks.
+const reloadAt = (v, at) => {
+  G.execRejects = (bin, args) => {
+    if (at(bin, args)) {
+      delete G.execRejects;
+      const registry = { ...v.registry, defaults: { ...v.registry.defaults, reviewer: { agent: "claude", fallback: { agent: "codex", account: "later" } } } };
+      v.applyRegistry({ registry, local: {}, unplaced: new Map(), accounts: {} });
+    }
+    return false;
+  };
+};
+const REPOINTED = "codex_accounts:\n  work: ~/.codex-new\n";
+const FALLBACK = "defaults:\n  reviewer:\n    fallback:\n      agent: codex\n      account: work\n";
+
+// Each way to use an account: `go` is one attempt, on a page where it can be made.
+const USES = {
+  Start: async () => {
+    const v = await withAccounts();
+    await click(v, "tc-dash-new");
+    await pickCodex(v, "coordinator");
+    await chooseAccount(v, "coordinator", "work");
+    v.task.set_value("Fix the title");
+    return { v, go: () => click(v, "tc-start"), used: () => tabs()[0]?.argv[1], state: () => JSON.stringify(taskRecords()) };
+  },
+  Resume: async () => {
+    const v = await withAccounts({ terminals: [{ address: "t1", state: "live", status: "idle", labels: { where: "s / alpha: running task 1" } }], tasks: { "1-a": task("running", 1, { terminal: "t1", roles: codexRoles("work", "") }) } });
+    await click(v, "tc-page-running");
+    const go = async () => {
+      if (!byId(v, "tc-resume-go-1-a")) await click(v, "tc-resume-1-a");
+      await click(v, "tc-resume-go-1-a");
+    };
+    return { v, go, used: () => tabs()[0]?.argv[1], state: () => JSON.stringify(taskRecords()) };
+  },
+  "Choose Agent": async () => {
+    const v = await limitedBoot({ roles: { developer: { agent: "codex", model: "", effort: "", account: "work" } } });
+    repoint(CODEX_ACCOUNTS);
+    mkdirSync(`${G.home}/.codex-work`, { recursive: true });
+    v.attempt(cx, () => v.load(cx));
+    await idle();
+    await click(v, "tc-page-approval");
+    await click(v, "tc-switch-2-a");
+    return { v, go: () => click(v, "tc-continue-2-a"), used: () => sent()[0]?.match(/CODEX_HOME=\S+/)[0], state: () => JSON.stringify(saved()) };
+  },
+};
+
+for (const [name, setUp] of Object.entries(USES)) {
+  test(`account list: ${name} takes a changed folder and refuses a removed name, then takes it once added`, async () => {
+    let { v, go, used, state } = await setUp();
+    mkdirSync(`${G.home}/.codex-new`);
+    repoint(REPOINTED);
+    await go();
+    assert.equal(v.error, null);
+    assert.equal(used(), `CODEX_HOME=${G.home}/.codex-new`);
+
+    ({ v, go, used, state } = await setUp());
+    for (const [local, said] of [["", /"work" is not set up on this computer\. .* Or choose another account\.$/], ["codex_accounts:\n  work: relative\n", /^projects\.local\.yaml: codex_accounts\.work: /]]) {
+      repoint(local);
+      const before = state();
+      await go();
+      assert.match(v.error, said);
+      assert.deepEqual([used(), kills(), state()], [undefined, [], before]);
+    }
+    mkdirSync(`${G.home}/.codex-new`);
+    repoint(REPOINTED);
+    await go();
+    assert.equal(v.error, null);
+    assert.equal(used(), `CODEX_HOME=${G.home}/.codex-new`);
+  });
+}
+
+test("account list: a reload after the check changes nothing that is launched or sent", async () => {
+  for (const [name, setUp] of Object.entries(USES)) {
+    const { v, go, used } = await setUp();
+    if (name !== "Choose Agent") {
+      repoint(CODEX_ACCOUNTS + FALLBACK);
+      v.attempt(cx, () => v.loadRegistry());
+      await idle();
+    }
+    // Start asks Git, and Resume looks for a flat checkpoint, right after the check.
+    // Choose Agent sends right after it, so there the reload comes during it.
+    reloadAt(v, (bin, args) => (name === "Start" ? bin === "git" : bin === "test" && args[0] === (name === "Resume" ? "-f" : "-d")));
+    await go();
+    assert.equal(G.execRejects, undefined, `${name}: reloaded`);
+    assert.equal(v.error, null, name);
+    assert.equal(used(), `CODEX_HOME=${G.home}/.codex-work`, name);
+    if (name !== "Choose Agent") assert.ok(tabs()[0].task.includes(`Reviewer fallback: env CODEX_HOME=${G.home}/.codex-work codex`), name);
+  }
+});
+
+test("account list: a task file's agent that is not text starts, stops and saves nothing", async () => {
+  for (const agent of [["codex"], "constructor", { codex: 1 }]) {
+    const roles = { ...codexRoles("work", ""), developer: { agent, account: "elsewhere" } };
+    const v = await withAccounts({ terminals: [{ address: "t1", state: "live", status: "idle", labels: { where: "s / alpha: running task 1" } }], tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } });
+    await click(v, "tc-page-running");
+    await click(v, "tc-resume-1-a");
+    const before = JSON.stringify(taskRecords());
+    await click(v, "tc-resume-go-1-a");
+    assert.match(v.error, /^Developer: Unknown agent: /, JSON.stringify(agent));
+    assert.deepEqual([tabs(), kills(), JSON.stringify(taskRecords())], [[], [], before]);
+  }
+});
+
+test("the account error offers only what can be done for that role", async () => {
+  const v = await withAccounts({}, CODEX_ACCOUNTS + FALLBACK.replace("account: work", "account: gone"));
+  await click(v, "tc-dash-new");
+  v.task.set_value("a");
+  await click(v, "tc-start");
+  assert.match(v.error, /^Reviewer fallback: .*projects\.local\.yaml\. Or change this fallback in Workers or in the project's defaults\.$/);
+  const r = await withAccounts({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles: codexRoles("work", "gone") }) } });
+  await click(r, "tc-page-running");
+  await click(r, "tc-resume-1-a");
+  await click(r, "tc-resume-go-1-a");
+  assert.match(r.error, /^Developer: .*projects\.local\.yaml\.$/);
+});
+
 test("Usage reads the default home and each account, and one that fails hides no other", async () => {
   const v = await withAccounts();
   const resets_at = Math.floor(Date.now() / 1000) + 3600;

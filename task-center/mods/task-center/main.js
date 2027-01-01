@@ -1182,28 +1182,37 @@ export default class TaskCenter extends View {
     return names;
   }
 
-  // Fails before anything changes when a chosen Codex account can't be used
-  // here. `choices`: [who it is for, choice].
+  // Fails before anything changes when a choice can't be used here, and
+  // returns the accounts it checked: build the commands from these only.
+  // `choices`: [who it is for, choice, what else the person can do about it].
   async requireAccounts(choices) {
-    for (const [who, choice] of choices) {
+    // Read now: the file can have changed since the projects were loaded.
+    const accounts = codexAccounts((await readTextFile(`${this.folder}/projects.local.yaml`)) ?? "", home());
+    this.accounts = accounts;
+    for (const [who, choice, advice = ""] of choices) {
       let folder;
       try {
-        folder = accountFolder(choice, this.accounts);
+        folder = accountFolder(choice, accounts);
       } catch (e) {
-        throw new Error(`${who}: ${e.message}`);
+        throw new Error(`${who}: ${e.message}${advice}`);
       }
       if (folder && (await exec("test", ["-d", folder])).code) throw new Error(`${who}: the folder of Codex account "${choice.account}" does not exist: ${tilde(folder)}`);
     }
+    return accounts;
   }
 
-  // Every choice that goes into a coordinator's start: its own command, and the
-  // worker and fallback commands of its first message.
-  requireStartAccounts(roles, project) {
+  // What goes into a coordinator's start besides the task, checked: its own
+  // command, and the worker and fallback commands of its first message.
+  // `choosable`: the roles whose account the person can change right there.
+  async requireStart(roles, project, choosable) {
+    // Taken before waiting: a reload can replace them meanwhile.
     const { fallbacks } = projectDefaults(this.registry, project);
-    return this.requireAccounts(ROLES.flatMap(([role, label]) => [
-      [label, roles[role]],
-      ...(role !== "coordinator" && fallbacks[role] ? [[`${label} fallback`, fallbacks[role]]] : []),
+    const isPrivate = this.privates.includes(project);
+    const accounts = await this.requireAccounts(ROLES.flatMap(([role, label]) => [
+      [label, roles[role], choosable.includes(role) ? " Or choose another account." : ""],
+      ...(role !== "coordinator" && fallbacks[role] ? [[`${label} fallback`, fallbacks[role], " Or change this fallback in Workers or in the project's defaults."]] : []),
     ]));
+    return { accounts, fallbacks, isPrivate };
   }
 
   start(cx) {
@@ -1219,7 +1228,7 @@ export default class TaskCenter extends View {
         // A failed one stops the start: the task would lack that image.
         await Promise.all(pasting);
         const draft = [...this.images];
-        await this.requireStartAccounts(roles, project);
+        const checked = await this.requireStart(roles, project, ROLES.map(([role]) => role));
         await this.requireIgnored("tasks/");
         const now = new Date();
         const task = text.trim();
@@ -1248,7 +1257,7 @@ export default class TaskCenter extends View {
         if (this.mode === mode) this.mode = "task";
         this.images = this.images.filter((i) => !draft.includes(i));
         for (const image of draft) if (image.pasted) await exec("rm", ["-f", image.path]);
-        await this.launchCoordinator({ ...record, file }, false, cx);
+        await this.launchCoordinator({ ...record, file }, false, checked, cx);
       } finally {
         this.starting = false;
       }
@@ -1256,13 +1265,14 @@ export default class TaskCenter extends View {
   }
 
   // Opens a tab with the coordinator and records its terminal in the task file.
-  async launchCoordinator({ title, project, task, mode, images, workers, roles, file, elsewhere, flat = false }, resumed, cx) {
+  // `checked`: what requireStart returned.
+  async launchCoordinator({ title, project, task, mode, images, workers, roles, file, elsewhere, flat = false }, resumed, { accounts, fallbacks, isPrivate }, cx) {
     const before = new Set(terminals().map((t) => t.address));
     const name = tabName({ project, title });
     run("tab.new", {
       name,
       folder: this.folder,
-      ...launch(roles.coordinator, message({ ...roles, task, mode, images, project, workers, file, resumed, elsewhere, flat, isPrivate: this.privates.includes(project), fallbacks: projectDefaults(this.registry, project).fallbacks, accounts: this.accounts }), this.accounts),
+      ...launch(roles.coordinator, message({ ...roles, task, mode, images, project, workers, file, resumed, elsewhere, flat, isPrivate, fallbacks, accounts }), accounts),
     });
     this.page = "running";
     await this.loadTasks();
@@ -1348,10 +1358,7 @@ export default class TaskCenter extends View {
     const name = `${role[0].toUpperCase()}${role.slice(1)}`;
     const account = choice.agent === "codex" && choice.account ? `, account ${choice.account}` : "";
     const note = `${name} continues with ${AGENTS[choice.agent].label} (${choice.model || "default model"}${account})`;
-    const said = async () => {
-      await this.requireAccounts([[name, choice]]);
-      return continued(task, role, choice, this.accounts);
-    };
+    const said = async () => continued(task, role, choice, await this.requireAccounts([[name, choice, " Or choose another account."]]));
     this.answer(task, said, note, cx, { [role]: choice });
   }
 
@@ -1372,7 +1379,7 @@ export default class TaskCenter extends View {
         if (!this.registry.projects[task.project]) throw new Error(`Choose a folder for "${task.project}" under Projects first.`);
         const defaults = projectDefaults(this.registry, task.project).roles;
         const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...defaults, ...task.roles, coordinator } };
-        await this.requireStartAccounts(fields.roles, task.project);
+        const checked = await this.requireStart(fields.roles, task.project, ["coordinator"]);
         // Older tasks keep a flat checkpoint. Finish preparing the folder
         // before the final checks or any change to the task.
         const flat = !(await exec("test", ["-f", checkpointFile(task.file, true)])).code;
@@ -1405,7 +1412,7 @@ export default class TaskCenter extends View {
           await writeTextFile(task.file, text, saved);
           throw new Error("A possible coordinator appeared. Check Herdr before recovering.");
         }
-        await this.launchCoordinator({ ...task, ...fields, elsewhere, flat }, true, cx);
+        await this.launchCoordinator({ ...task, ...fields, elsewhere, flat }, true, checked, cx);
       } finally {
         this.starting = false;
       }

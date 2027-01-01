@@ -44,18 +44,21 @@ export function codexAccounts(text, home) {
 }
 
 // The CODEX_HOME of a choice, or "" for Default. Task files name accounts, but
-// folders come only from `accounts`, this computer's own list.
-export function accountFolder({ agent, account }, accounts = {}) {
+// folders come only from `accounts`, this computer's own list. Every command
+// goes through here, and so does the check before a start: an agent that is not
+// one of AGENTS by its name, such as a list in a task file, is refused.
+export function accountFolder(choice, accounts = {}) {
+  const { agent, account } = choice ?? {};
+  if (typeof agent !== "string" || !Object.hasOwn(AGENTS, agent)) throw new Error(`Unknown agent: ${typeof agent === "string" ? agent : JSON.stringify(agent)}`);
   if (agent !== "codex" || (account ?? "") === "") return "";
-  if (typeof account !== "string" || !Object.hasOwn(accounts, account)) throw new Error(`Codex account "${account}" is not set up on this computer. Add it under codex_accounts in projects.local.yaml, or choose another account.`);
+  if (typeof account !== "string" || !Object.hasOwn(accounts, account)) throw new Error(`Codex account "${account}" is not set up on this computer. Add it under codex_accounts in projects.local.yaml.`);
   return accounts[account];
 }
 
 export function argv(choice, accounts) {
+  const folder = accountFolder(choice, accounts);
   const { agent, model, effort } = choice;
   const a = AGENTS[agent];
-  if (!a) throw new Error(`Unknown agent: ${agent}`);
-  const folder = accountFolder(choice, accounts);
   return [...(folder ? ["env", `CODEX_HOME=${folder}`] : []), a.bin, ...a.args, ...(model ? ["--model", model] : []), ...(effort && a.efforts ? [a.effortFlag, effort] : [])];
 }
 
