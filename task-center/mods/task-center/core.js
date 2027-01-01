@@ -220,22 +220,25 @@ export function addBlocks(text, blocks) {
 export const ROLE_KEYS = ["coordinator", "developer", "tester", "reviewer"];
 
 // The roles and fallbacks a project starts with: its own `defaults`, then the general ones.
-export function projectDefaults(registry, name) {
+export function projectDefaults(registry, name, { skipUnreadable = false } = {}) {
   const roles = {};
   const fallbacks = {};
   const overrides = name == null ? undefined : registry.projects?.[name]?.defaults;
-  const choice = (d, where) => {
-    if (!AGENTS[d?.agent]) throw new Error(`projects.yaml: ${where}.agent is not valid`);
-    return { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
+  const setChoice = (target, role, d, where) => {
+    if (!AGENTS[d?.agent]) {
+      if (skipUnreadable) return;
+      throw new Error(`projects.yaml: ${where}.agent is not valid`);
+    }
+    target[role] = { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
   };
   for (const role of ROLE_KEYS) {
     const general = registry.defaults?.[role];
     const own = overrides?.[role];
     const where = `${own ? `${name}.` : ""}defaults.${role}`;
     // Another agent has other models and efforts, so its entry stands alone.
-    roles[role] = choice(own?.agent ? own : { ...general, ...own }, where);
+    setChoice(roles, role, own?.agent ? own : { ...general, ...own }, where);
     const fallback = own?.fallback ?? general?.fallback;
-    if (fallback) fallbacks[role] = choice(fallback, `${where}.fallback`);
+    if (fallback) setChoice(fallbacks, role, fallback, `${where}.fallback`);
   }
   return { roles, fallbacks };
 }

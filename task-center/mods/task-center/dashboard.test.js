@@ -990,13 +990,14 @@ test("Workers blocks a newly incompatible inherited project effort but permits u
   assert.deepEqual(G.writes, [file]);
 });
 
-test("Workers blocks a shared project effort hidden by a local override", async () => {
+test("Workers blocks a masked shared effort even when another role needs a local fallback agent", async () => {
   const v = await boot();
   const file = `${G.home}/coord/projects.yaml`;
   const source = yaml(["alpha", "beta"]).replace("developer:\n    agent: claude", "developer:\n    agent: hermes")
-    + "    defaults:\n      developer:\n        effort: ultra\n";
+    + "    defaults:\n      developer:\n        effort: ultra\n      tester:\n        fallback:\n          effort: low\n";
   writeFileSync(file, source);
-  writeFileSync(`${G.home}/coord/projects.local.yaml`, "projects:\n  beta:\n    defaults:\n      developer:\n        effort: low\n");
+  writeFileSync(`${G.home}/coord/projects.local.yaml`, "projects:\n  beta:\n    defaults:\n      developer:\n        effort: low\n"
+    + "      tester:\n        fallback:\n          agent: hermes\n");
   await withBins(v, ["hermes"]);
   await click(v, "tc-page-workers");
   await click(v, "tc-developer.agent");

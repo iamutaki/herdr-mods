@@ -243,14 +243,10 @@ export default class TaskCenter extends View {
     if (previousText !== undefined) {
       // Local overrides can hide an incompatible change on other computers.
       const original = parseYamlMaps(previousText);
+      const shared = { skipUnreadable: true };
       for (const name of [null, ...Object.keys(source.projects ?? {})]) {
-        let before;
-        try {
-          before = projectDefaults(original, name);
-        } catch {
-          continue; // This entry already needed local values to be readable.
-        }
-        this.checkWorkerEfforts(name, before, projectDefaults(source, name), "shared defaults");
+        const before = projectDefaults(original, name, shared);
+        this.checkWorkerEfforts(name, before, projectDefaults(source, name, shared), "shared defaults");
       }
       previous = mergeMaps(original, local);
     }

@@ -272,6 +272,20 @@ test("removing and marking leave unrelated bytes exactly as they were", () => {
   assert.equal(removeRemoved("removed:\n  gone:\n  keep:", "gone"), "removed:\n  keep:");
 });
 
+test("Workers can read shared roles and fallbacks independently while normal reads stay strict", () => {
+  const registry = parseYamlMaps(example);
+  registry.projects["mobile-app"].defaults = {
+    developer: { agent: "unknown", fallback: { agent: "hermes" } },
+    tester: { fallback: { effort: "low" } },
+  };
+  assert.throws(() => projectDefaults(registry, "mobile-app"), /developer\.agent/);
+  const { roles, fallbacks } = projectDefaults(registry, "mobile-app", { skipUnreadable: true });
+  assert.ok(!Object.hasOwn(roles, "developer"));
+  assert.equal(fallbacks.developer.agent, "hermes");
+  assert.equal(roles.tester.agent, "claude");
+  assert.ok(!Object.hasOwn(fallbacks, "tester"));
+});
+
 test("general worker reads and saves ignore projects named null or undefined", () => {
   for (const selector of [null, undefined]) {
     const name = String(selector);
