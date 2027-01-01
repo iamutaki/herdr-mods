@@ -18,22 +18,57 @@ export const AGENTS = {
   opencode: { label: "OpenCode", icon: "opencode", tint: true, bin: "opencode", args: ["mini"], prompt: "--prompt", list: ["models"] },
 };
 
-export function argv({ agent, model, effort }) {
+// What a role's choice is made of. `account`: a Codex account by name; none is Default.
+export const CHOICE_KEYS = ["agent", "model", "effort", "account"];
+export const sameChoice = (a, b) => CHOICE_KEYS.every((k) => (a?.[k] ?? "") === (b?.[k] ?? ""));
+
+const ACCOUNT_NAME = /^(?!-)(?!__proto__$)[\w.-]+$/;
+
+// The `codex_accounts` of projects.local.yaml: name -> CODEX_HOME folder.
+export function codexAccounts(text, home) {
+  let listed;
+  try {
+    listed = parseYamlMaps(text).codex_accounts ?? {};
+  } catch (e) {
+    throw new Error(e.message.replace("projects.yaml", "projects.local.yaml"));
+  }
+  const invalid = (what) => new Error(`projects.local.yaml: ${what}`);
+  if (typeof listed !== "object") throw invalid("codex_accounts must list a name and a folder on each line");
+  // The parser can't keep this name, so it is looked for in the text.
+  if (/^ +__proto__:/m.test(text)) throw invalid('"__proto__" can\'t be the name of a Codex account');
+  return Object.fromEntries(Object.entries(listed).map(([name, folder]) => {
+    if (!ACCOUNT_NAME.test(name)) throw invalid(`codex_accounts.${name}: a name has letters, digits, ".", "_" and "-", and does not start with "-"`);
+    if (typeof folder !== "string" || !/^(~\/|\/)/.test(folder) || /[\x00-\x1f\x7f-\x9f]/.test(folder)) throw invalid(`codex_accounts.${name}: the folder must be an absolute path or start with "~/"`);
+    return [name, folder.startsWith("~/") ? `${home}${folder.slice(1)}` : folder];
+  }));
+}
+
+// The CODEX_HOME of a choice, or "" for Default. Task files name accounts, but
+// folders come only from `accounts`, this computer's own list.
+export function accountFolder({ agent, account }, accounts = {}) {
+  if (agent !== "codex" || (account ?? "") === "") return "";
+  if (typeof account !== "string" || !Object.hasOwn(accounts, account)) throw new Error(`Codex account "${account}" is not set up on this computer. Add it under codex_accounts in projects.local.yaml, or choose another account.`);
+  return accounts[account];
+}
+
+export function argv(choice, accounts) {
+  const { agent, model, effort } = choice;
   const a = AGENTS[agent];
   if (!a) throw new Error(`Unknown agent: ${agent}`);
-  return [a.bin, ...a.args, ...(model ? ["--model", model] : []), ...(effort && a.efforts ? [a.effortFlag, effort] : [])];
+  const folder = accountFolder(choice, accounts);
+  return [...(folder ? ["env", `CODEX_HOME=${folder}`] : []), a.bin, ...a.args, ...(model ? ["--model", model] : []), ...(effort && a.efforts ? [a.effortFlag, effort] : [])];
 }
 
 const quote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
-export const command = (choice) => argv(choice).map(quote).join(" ");
+export const command = (choice, accounts) => argv(choice, accounts).map(quote).join(" ");
 
 // How to start a worker, with <brief> where its first message goes.
-export const workerCommand = (choice) => [command(choice), AGENTS[choice.agent].prompt, '"<brief>"'].filter(Boolean).join(" ");
+export const workerCommand = (choice, accounts) => [command(choice, accounts), AGENTS[choice.agent].prompt, '"<brief>"'].filter(Boolean).join(" ");
 
 // What `tab.new` needs to start an agent with its first message.
-export function launch(choice, text) {
+export function launch(choice, text, accounts) {
   const { prompt } = AGENTS[choice.agent];
-  return prompt ? { argv: [...argv(choice), prompt, text] } : { argv: argv(choice), task: text };
+  return prompt ? { argv: [...argv(choice, accounts), prompt, text] } : { argv: argv(choice, accounts), task: text };
 }
 
 // A model is one word: it must not become extra arguments.
@@ -229,7 +264,12 @@ export function projectDefaults(registry, name, { skipUnreadable = false } = {})
       if (skipUnreadable) return;
       throw new Error(`projects.yaml: ${where}.agent is not valid`);
     }
-    target[role] = { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "" };
+    const account = d.agent === "codex" ? d.account ?? "" : "";
+    if (typeof account !== "string") {
+      if (skipUnreadable) return;
+      throw new Error(`projects.yaml: ${where}.account is not valid`);
+    }
+    target[role] = { agent: d.agent, model: d.model ?? "", effort: d.effort ?? "", ...(account && { account }) };
   };
   for (const role of ROLE_KEYS) {
     const general = registry.defaults?.[role];
@@ -243,7 +283,7 @@ export function projectDefaults(registry, name, { skipUnreadable = false } = {})
   return { roles, fallbacks };
 }
 
-export const sameRoles = (a, b) => ROLE_KEYS.every((r) => ["agent", "model", "effort"].every((k) => a[r]?.[k] === b[r]?.[k]));
+export const sameRoles = (a, b) => ROLE_KEYS.every((r) => sameChoice(a[r], b[r]));
 
 // Edit only the general choices. Projects and other defaults can have their own
 // settings and comments, even inside a role.
@@ -259,7 +299,7 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
     if (Object.keys(choices).some((key) => !ROLE_KEYS.includes(key))) throw invalid();
   }
   const check = (choice, where, previous) => {
-    const { agent, model = "", effort = "" } = choice ?? {};
+    const { agent, model = "", effort = "", account = "" } = choice ?? {};
     if (typeof agent !== "string" || !Object.hasOwn(AGENTS, agent)) throw new Error(`${where}.agent is not valid`);
     // The reader strips double quotes but does not decode YAML escapes.
     if (typeof model !== "string" || !validModel(model) || /["\\\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]/u.test(model)) throw new Error(`${where}.model is not valid`);
@@ -267,7 +307,8 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
     // A disabled effort field may still contain a value from an older configuration.
     const keep = !efforts && previous?.agent === agent && previous.effort === effort;
     if (effort !== "" && !efforts?.includes(effort) && !keep) throw new Error(`${where}.effort is not valid`);
-    return { agent, model, effort };
+    if (account !== "" && (agent !== "codex" || typeof account !== "string" || !ACCOUNT_NAME.test(account))) throw new Error(`${where}.account is not valid`);
+    return { agent, model, effort, account };
   };
   // Keep the original indices until all edits are done, including removals.
   const remove = (i) => {
@@ -346,7 +387,7 @@ export function saveDefaults(text, name, roles) {
   if (old >= 0) lines.splice(old, blockEnd(old) - old);
   const entry = [`${pad}defaults:`];
   const put = (depth, choice) => {
-    for (const k of ["agent", "model", "effort"]) if (choice[k]) entry.push(`${pad}${"  ".repeat(depth)}${k}: "${choice[k]}"`);
+    for (const k of CHOICE_KEYS) if (choice[k]) entry.push(`${pad}${"  ".repeat(depth)}${k}: "${choice[k]}"`);
   };
   for (const role of ROLE_KEYS) {
     entry.push(`${pad}  ${role}:`);
@@ -456,10 +497,10 @@ export const chosen = (task, option) => `Chosen: "${option}"${task.note ? `, for
 export const replied = (task, text) => `${named(task)} Reply${task.note ? ` to "${task.note}"` : ""}: ${text}`;
 
 // The person's choice of who takes over the worker that reached its limit.
-export const continued = (task, role, choice) => {
+export const continued = (task, role, choice, accounts) => {
   const { label, efforts } = AGENTS[choice.agent];
-  const picked = [label, choice.model || "default model", ...(efforts && choice.effort ? [`effort ${choice.effort}`] : [])].join(", ");
-  return `${named(task)} The ${role} reached its limit. Continue with ${picked}. End the old worker, then start the replacement from its checkpoint, in the same worktree, with exactly this command, and use it for the ${role} from now on: ${workerCommand(choice)}`;
+  const picked = [label, choice.model || "default model", ...(efforts && choice.effort ? [`effort ${choice.effort}`] : []), ...(accountFolder(choice, accounts) ? [`account ${choice.account}`] : [])].join(", ");
+  return `${named(task)} The ${role} reached its limit. Continue with ${picked}. End the old worker, then start the replacement from its checkpoint, in the same worktree, with exactly this command, and use it for the ${role} from now on: ${workerCommand(choice, accounts)}`;
 };
 
 // What a task asks. An answer belongs to one question and to no later one.
@@ -561,15 +602,15 @@ export const MODES = {
 export const modeOf = (mode) => (typeof mode === "string" && Object.hasOwn(MODES, mode) ? mode : "task");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere, flat = false, mode }) {
+export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, resumed = false, elsewhere, flat = false, mode, accounts }) {
   const { rule } = MODES[modeOf(mode)];
   const checkpoint = checkpointFile(file, flat);
   const base = file.replace(/\.json$/, "");
   const attached = taskImages(images, base.slice(base.lastIndexOf("/") + 1));
   const perWorker = `${base}${flat ? "." : "/"}<worker>.md`;
   const role = (label, choice, fallback) => [
-    `${label} command: ${workerCommand(choice)}`,
-    ...(fallback ? [`${label} fallback: ${workerCommand(fallback)}`] : []),
+    `${label} command: ${workerCommand(choice, accounts)}`,
+    ...(fallback ? [`${label} fallback: ${workerCommand(fallback, accounts)}`] : []),
   ];
   return [
     ...(resumed ? [

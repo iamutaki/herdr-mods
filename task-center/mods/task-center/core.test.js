@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued } from "./core.js";
+import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued, CHOICE_KEYS, codexAccounts } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -737,4 +737,89 @@ test("the coordinator is told to report a worker's limit and not to offer only t
   assert.match(m, /If a worker stops early, except on a usage limit, start a new one/);
   assert.match(m, /Never switch a worker .* unless the user chose it/);
   assert.match(m, /^Developer fallback: opencode mini --prompt "<brief>"$/m);
+});
+
+const ACCOUNTS = { work: "/h/.codex-work", spaced: "/h/My Codex", "o'q": "/h/o'q" };
+const codex = (account, extra = {}) => ({ agent: "codex", model: "", effort: "", ...(account !== undefined && { account }), ...extra });
+
+test("codex accounts: names and folders are read, and a wrong entry is named", () => {
+  assert.deepEqual(codexAccounts("", "/h"), {});
+  assert.deepEqual(codexAccounts("codex_accounts:\n", "/h"), {});
+  assert.deepEqual(codexAccounts('codex_accounts:\n  work: ~/.codex-work\n  a.b_c-1: "/srv/My Codex" # note\n', "/h"), { work: "/h/.codex-work", "a.b_c-1": "/srv/My Codex" });
+  for (const [entry, named] of [["-x: /a", "-x"], ["__proto__: /a", "__proto__"], ["rel: codex", "rel"], ["dot: ./codex", "dot"], ["other: ~user/codex", "other"], ["tilde: ~", "tilde"], ["empty:", "empty"], ["bell: /a\u0007b", "bell"], ["tab: /a\tb", "tab"], ["my work: /a", "my work"]]) {
+    assert.throws(() => codexAccounts(`codex_accounts:\n  ${entry}\n`, "/h"), (e) => e.message.startsWith("projects.local.yaml: ") && e.message.includes(named), entry);
+  }
+  assert.throws(() => codexAccounts("codex_accounts: work\n", "/h"), /codex_accounts must list/);
+});
+
+test("a codex account sets CODEX_HOME as its own argument, and Default changes nothing", () => {
+  assert.deepEqual(launch(codex("work"), "Hi", ACCOUNTS), { argv: ["env", "CODEX_HOME=/h/.codex-work", "codex", "--no-daemon"], task: "Hi" });
+  assert.equal(workerCommand(codex("spaced", { model: "m" }), ACCOUNTS), `env 'CODEX_HOME=/h/My Codex' codex --no-daemon --model m "<brief>"`);
+  assert.equal(workerCommand(codex("o'q"), ACCOUNTS), `env 'CODEX_HOME=/h/o'\\''q' codex --no-daemon "<brief>"`);
+  for (const account of [undefined, null, ""]) assert.deepEqual(argv(codex(account), ACCOUNTS), ["codex", "--no-daemon"]);
+  // Other agents have no accounts: a task file that names one changes nothing.
+  assert.deepEqual(argv({ agent: "claude", account: "work" }, ACCOUNTS), ["claude"]);
+});
+
+test("a codex account that is not set up here gives no command", () => {
+  for (const account of ["home", "constructor", "__proto__", "toString", "/h/.codex-work", ["work"], 1, {}]) {
+    assert.throws(() => argv(codex(account), ACCOUNTS), /is not set up on this computer/, String(account));
+    assert.throws(() => continued({ id: "1", title: "t" }, "developer", codex(account), ACCOUNTS), /not set up/);
+  }
+  assert.throws(() => argv(codex("work")), /not set up/);
+  const c = codex();
+  const base = { task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json", accounts: ACCOUNTS };
+  assert.throws(() => message({ ...base, tester: codex("gone") }), /"gone" is not set up/);
+  assert.throws(() => message({ ...base, fallbacks: { reviewer: codex("gone") } }), /"gone" is not set up/);
+});
+
+test("worker commands, fallbacks and the switch message each name their account", () => {
+  const c = codex();
+  const m = message({ task: "x", project: "s", developer: codex("work"), tester: codex("spaced"), reviewer: c, fallbacks: { reviewer: codex("work") }, workers: 1, file: "/t/1.json", accounts: ACCOUNTS });
+  assert.match(m, /^Developer command: env CODEX_HOME=\/h\/.codex-work codex --no-daemon "<brief>"$/m);
+  assert.match(m, /^Tester command: env 'CODEX_HOME=\/h\/My Codex' codex --no-daemon "<brief>"$/m);
+  assert.match(m, /^Reviewer command: codex --no-daemon "<brief>"$/m);
+  assert.match(m, /^Reviewer fallback: env CODEX_HOME=\/h\/.codex-work codex --no-daemon "<brief>"$/m);
+  const said = continued({ id: "1", title: "t" }, "developer", codex("work"), ACCOUNTS);
+  assert.match(said, /Continue with Codex, default model, account work\./);
+  assert.ok(said.endsWith(': env CODEX_HOME=/h/.codex-work codex --no-daemon "<brief>"'));
+  assert.equal(continued({ id: "1", title: "t" }, "developer", c, ACCOUNTS), continued({ id: "1", title: "t" }, "developer", c));
+});
+
+test("the account is one of a choice's keys, and older choices don't look changed", () => {
+  assert.deepEqual(CHOICE_KEYS, ["agent", "model", "effort", "account"]);
+  const roles = (extra) => Object.fromEntries(["coordinator", "developer", "tester", "reviewer"].map((r) => [r, { agent: "codex", model: "", effort: "", ...extra }]));
+  assert.ok(sameRoles(roles({}), roles({ account: "" })));
+  assert.ok(!sameRoles(roles({}), roles({ account: "work" })));
+});
+
+test("defaults keep the account for Codex only", () => {
+  const yaml = "defaults:\n" + ["coordinator", "developer", "tester", "reviewer"].map((r) => `  ${r}:\n    agent: codex\n    account: work\n`).join("") + "projects:\n  alpha:\n    path: /a\n    defaults:\n      developer:\n        agent: claude\n        account: work\n      tester:\n        model: m\n      reviewer:\n        fallback:\n          agent: codex\n          account: spare\n";
+  const { roles, fallbacks } = projectDefaults(parseYamlMaps(yaml), "alpha");
+  assert.equal(roles.coordinator.account, "work");
+  assert.ok(!("account" in roles.developer));
+  assert.equal(roles.tester.account, "work");
+  assert.equal(fallbacks.reviewer.account, "spare");
+  assert.throws(() => projectDefaults(parseYamlMaps(yaml.replace("account: work", "account:")), "alpha"), /coordinator.account is not valid/);
+});
+
+test("saving defaults writes, changes and removes the account", () => {
+  const roleNames = ["coordinator", "developer", "tester", "reviewer"];
+  const text = "defaults:\n" + roleNames.map((r) => `  ${r}:\n    agent: codex\n`).join("") + "projects:\n  alpha:\n    path: /a\n    defaults:\n      tester:\n        agent: codex\n        fallback:\n          agent: codex\n          account: spare\n";
+  const general = (t) => projectDefaults(parseYamlMaps(t), null);
+  const { roles } = general(text);
+  roles.developer = codex("work");
+  const saved = saveWorkerDefaults(text, roles, { developer: codex("spare") });
+  assert.equal(general(saved).roles.developer.account, "work");
+  assert.equal(general(saved).fallbacks.developer.account, "spare");
+  assert.ok(!("account" in general(saved).roles.tester));
+  assert.equal(saveWorkerDefaults(saved, general(saved).roles, general(saved).fallbacks), saved);
+  delete roles.developer.account;
+  assert.equal(saveWorkerDefaults(saved, roles, {}), text);
+  assert.throws(() => saveWorkerDefaults(text, { ...roles, developer: codex('a"b') }, {}), /developer.account is not valid/);
+  assert.throws(() => saveWorkerDefaults(text, { ...roles, developer: { agent: "claude", account: "work" } }, {}), /developer.account is not valid/);
+  const project = saveDefaults(text, "alpha", { ...roles, coordinator: codex("work") });
+  const after = projectDefaults(parseYamlMaps(project), "alpha");
+  assert.equal(after.roles.coordinator.account, "work");
+  assert.equal(after.fallbacks.tester.account, "spare");
 });
