@@ -116,8 +116,9 @@ function arrange(nodes, links, width) {
   const cols = Math.max(1, Math.floor((width - nodeWidth) / (nodeWidth + GAP) + 0.5));
   // Groups go above or below, the larger first, each to the side with fewer
   // nodes. Where that leaves one side more than a row longer, one group of that
-  // side goes around the Coordinator instead, on both sides, inside the others.
-  // One group alone does the same.
+  // side goes around the Coordinator instead: on both sides inside the others,
+  // and what the shorter side still lacks beyond its groups. One group alone does
+  // the same.
   groups.sort((a, b) => b.length - a.length);
   const sides = [[], []];
   const count = (side) => sides[side].reduce((n, group) => n + group.length, 0);
@@ -126,11 +127,11 @@ function arrange(nodes, links, width) {
   const around = Math.abs(count(0) - count(1)) > cols ? sides[longer].pop() : undefined;
   // Agents first, for the places next to the Coordinator, then outwards.
   const outwards = (group) => ["agent", "project", "worker"].flatMap((kind) => group.filter((n) => n.kind === kind).sort((a, b) => (a.id < b.id ? -1 : 1)));
-  const queues = sides.map((side, i) => side.flatMap((group) => {
-    for (const n of group) n.side = i ? 1 : -1;
-    return outwards(group);
-  }));
+  const queues = sides.map((side) => side.flatMap(outwards));
   const inner = around ? outwards(around) : [];
+  const shorter = count(1) < count(0) ? 1 : 0;
+  queues[shorter].push(...inner.splice(Math.max(0, inner.length - Math.abs(count(0) - count(1)))));
+  queues.forEach((queue, i) => queue.forEach((n) => (n.side = i ? 1 : -1)));
 
   const step = (width - nodeWidth) / (cols - 0.5);
   // Beside the Coordinator, where a whole node fits: one to its left, one to its right.
@@ -190,11 +191,8 @@ function place(root, inner, queues, grid, search) {
   let middle = 0; // places used beside the Coordinator
   while (both < inner.length || next[0] < queues[0].length || next[1] < queues[1].length) {
     let side = above <= below ? 0 : 1;
-    // The group around both sides goes first, inside the others. Where only one
-    // side has another group, it fills the side that has none.
-    const around = both < inner.length && ((queues[0].length && queues[1].length) || next[side] >= queues[side].length);
-    if (!around && next[side] >= queues[side].length) side = 1 - side;
-    const n = around ? inner[both++] : queues[side][next[side]++];
+    if (next[side] >= queues[side].length) side = 1 - side;
+    const n = both < inner.length ? inner[both++] : queues[side][next[side]++];
     if (!search) {
       if (middle < grid.colsOf(0)) put(n, { col: middle++, row: 0 });
       else {
