@@ -1539,8 +1539,8 @@ export default class TaskCenter extends View {
     });
   }
 
-  // What `tab.new` needs to start the coordinator. It fails here on anything
-  // that can't be put into a command. `checked`: what requireStart returned.
+  // What `tab.new` needs to start the coordinator. It throws if a worker command
+  // in the first message can't be written. `checked`: what requireStart returned.
   coordinatorTab({ title, project, task, mode, images, files, mentions, workers, roles, file, elsewhere, flat = false }, resumed, { accounts, fallbacks, isPrivate }) {
     return {
       name: tabName({ project, title }),
