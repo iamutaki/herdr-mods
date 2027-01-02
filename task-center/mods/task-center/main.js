@@ -32,6 +32,7 @@ const ROLES = [
   ["developer", "Developer", () => chrome("terminal")],
   ["tester", "Tester", () => icon("tasks")],
   ["reviewer", "Reviewer", () => chrome("search")],
+  ["maintainer", "Maintainer", () => chrome("git-branch")],
 ];
 // Page, label, icon, and the theme color of its tile.
 const PAGES = [
@@ -2024,12 +2025,12 @@ export default class TaskCenter extends View {
     });
   }
 
-  // The agents of the four roles, in order, without repeats.
+  // The agents of all roles, in order, without repeats.
   allAgents() {
     return [...new Set(ROLES.map(([key]) => this.pickerRole(key).agent))];
   }
 
-  // The value the four roles share for one part, or null when they differ.
+  // The value the roles share for one part, or null when they differ.
   // Effort only counts where the agent has that option, and the account where
   // the agent has a named account of its own.
   allShared(part) {
@@ -2221,7 +2222,7 @@ export default class TaskCenter extends View {
 
   // Pages
 
-  // One control for the agent, model, and effort of all four roles. It says
+  // One control for the agent, model, and effort of all roles. It says
   // "Mixed" whenever they differ. Fallbacks are always chosen individually.
   allRow(t) {
     const agent = this.allShared("agent");
@@ -2236,7 +2237,7 @@ export default class TaskCenter extends View {
     return this.roleFields(t, "all", "All roles", chrome("layers"), fields, account, efforts);
   }
 
-  // The shared control above the four role rows.
+  // The shared control above the role rows.
   roleRows(t) {
     return [this.allRow(t), ...ROLES.map((role) => this.roleRow(t, role))];
   }

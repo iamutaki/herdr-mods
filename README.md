@@ -6,7 +6,7 @@ Give a coding task to a team of AI agents, answer their questions, and follow th
 
 ## Why use it
 
-- **You choose who does what.** Pick the agent, model, and effort for the coordinator, developer, tester, and reviewer.
+- **You choose who does what.** Pick the agent, model, and effort for the coordinator, developer, tester, reviewer, and maintainer.
 - **You can use several Codex accounts.** Name them once, then [choose one for each role](task-center/README.md#codex-accounts).
 - **Each project remembers its agents.** Choose the project, describe the work, and start.
 - **You see when you are needed.** The dashboard shows the graph of agents, then running tasks, then the ones that wait for you.

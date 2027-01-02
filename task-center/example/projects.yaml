@@ -20,6 +20,10 @@ defaults:
     agent: claude
     model: opus
     effort: high
+  maintainer:
+    agent: claude
+    model: sonnet
+    effort: medium
   max_parallel_workers: 3
 
 projects:

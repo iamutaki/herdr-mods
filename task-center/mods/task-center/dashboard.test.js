@@ -116,7 +116,7 @@ test("start builds file name and record, launch stubbed", async () => {
     const r = JSON.parse(readFileSync(`${G.home}/coord/tasks/${files[0]}`));
     assert.match(files[0], /^\d{17}(-[a-z0-9-]{1,40})?\.json$/);
     assert.equal(r.task, input.trim()); assert.equal(r.state, "running"); assert.equal(r.terminal, "t9"); assert.equal(r.project, "alpha"); assert.equal(r.workers, 1);
-    assert.deepEqual(Object.keys(r.roles), ["coordinator", "developer", "tester", "reviewer"]);
+    assert.deepEqual(Object.keys(r.roles), ["coordinator", "developer", "tester", "reviewer", "maintainer"]);
     assert.equal(G.runs.filter((x) => x[0] === "tab.new").length, 1);
     assert.equal(v.page, "running"); assert.equal(v.task.value(), "");
     v.page = "dashboard"; assert.deepEqual(nums(v).slice(0, 2), [0, 1]);
@@ -316,6 +316,7 @@ test("each role starts with its own account, and the task keeps only the name", 
     developer: { agent: "codex", model: "", effort: "", account: "spare" },
     tester: { agent: "codex", model: "", effort: "", account: "work" },
     reviewer: { agent: "codex", model: "", effort: "" },
+    maintainer: { agent: "codex", model: "", effort: "", account: "work" },
   });
   assert.doesNotMatch(JSON.stringify(record), /codex-work|Codex Spare/);
 });
@@ -398,6 +399,7 @@ test("each agent starts with its own account, in its own env var", async () => {
     developer: { agent: "cursor", model: "", effort: "", account: "one" },
     tester: { agent: "claude", model: "", effort: "" },
     reviewer: { agent: "codex", model: "", effort: "", account: "work" },
+    maintainer: { agent: "claude", model: "", effort: "" },
   });
   assert.doesNotMatch(JSON.stringify(record), /claude-home|cursor-one|codex-work/);
 });
@@ -568,7 +570,8 @@ test("Resume keeps the saved accounts, and stops nothing when one can't be used"
   assert.equal(v.error, null);
   assert.deepEqual(tabs()[0].argv, ["env", `CODEX_HOME=${G.home}/.codex-work`, "codex", "--no-daemon"]);
   assert.ok(tabs()[0].task.includes(`Developer command: env 'CODEX_HOME=${G.home}/Codex Spare' codex`));
-  assert.deepEqual(taskRecords()[0].roles, codexRoles("work", "spare"));
+  // A task saved without a Maintainer takes the project's.
+  assert.deepEqual(taskRecords()[0].roles, { ...codexRoles("work", "spare"), maintainer: { agent: "claude", model: "", effort: "" } });
 
   // The other computer's account, and a folder written by an agent.
   for (const [roles, said] of [[codexRoles("elsewhere", "work"), /^Coordinator: Codex account "elsewhere" is not set up/], [codexRoles("work", `${G.home}/.codex-work`), /^Developer: .* is not set up/]]) {
@@ -1539,14 +1542,14 @@ test("the shared control in Agents… is cancelled and saved", async () => {
   assert.equal(v.editing, null);
   assert.deepEqual(v.roles.coordinator, { agent: "claude", model: "", effort: "" });
   assert.deepEqual(G.writes, []);
-  // Save writes all four roles.
+  // Save writes all roles.
   await click(v, "tc-agents-alpha");
   await click(v, "tc-all.agent");
   await click(v, "tc-all.agent-hermes");
   await click(v, "tc-agents-save");
   assert.equal(v.editing, null);
   const saved = readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
-  assert.equal((saved.match(/agent: "hermes"/g) ?? []).length, 4);
+  assert.equal((saved.match(/agent: "hermes"/g) ?? []).length, 5);
   eachRole(v, (r) => assert.equal(r.agent, "hermes")); // alpha is the chosen project
 });
 
@@ -1890,7 +1893,7 @@ test("a shared change offers Save as Project Default and writes it", async () =>
   assert.ok(byId(v, "tc-default")?.a.on_click);
   await click(v, "tc-default");
   const saved = readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
-  assert.equal((saved.match(/effort: "high"/g) ?? []).length, 4);
+  assert.equal((saved.match(/effort: "high"/g) ?? []).length, 5);
   assert.equal(byId(v, "tc-default"), undefined); // they are the defaults now
 });
 
@@ -3954,7 +3957,7 @@ test("a task's accounts are there after a reload, in Resume and in the resumed c
   assert.equal(again.error, null);
   assert.equal(tabs()[0].argv[1], `CODEX_HOME=${G.home}/Codex Spare`);
   assert.match(tabs()[0].task, /^Developer command: env CODEX_HOME=\S+\/\.codex-work codex --no-daemon "<brief>"$/m);
-  assert.deepEqual(Object.values(taskRecords()[0].roles).map((r) => r.account), ["spare", "work", undefined, undefined]);
+  assert.deepEqual(Object.values(taskRecords()[0].roles).map((r) => r.account), ["spare", "work", undefined, undefined, undefined]);
 });
 
 test("changing another field or role, or saving a private project's default, keeps the accounts", async () => {
@@ -4007,7 +4010,7 @@ test("files and tasks without an account stay as they are and use Default", asyn
   assert.equal(v.error, null);
   assert.deepEqual(tabs()[0].argv, ["codex", "--no-daemon"]);
   assert.doesNotMatch(tabs()[0].task, /CODEX_HOME/);
-  assert.deepEqual(taskRecords()[0].roles, roles);
+  assert.deepEqual(taskRecords()[0].roles, { ...roles, maintainer: roles.developer });
 });
 
 test("a folder removed after the choice stops Resume and Choose Agent; another agent or a fallback works", async () => {
@@ -4798,4 +4801,128 @@ test("after an interrupted render, Stop and Send context see changed terminals",
   await idle();
   assert.deepEqual(sent("send"), []);
   assert.match(adding.error, /Not sent/);
+});
+
+// `yaml()` has no `defaults.maintainer`: these start from that older layout.
+const projectsText = () => readFileSync(`${G.home}/coord/projects.yaml`, "utf8");
+
+test("Maintainer has its own row in New, Agents… and Workers, and All roles applies to it", async () => {
+  const v = await withAccounts();
+  const row = async (key) => {
+    for (const part of ["agent", "model", "effort"]) assert.ok(byId(v, `tc-${key}.${part}`).a.on_click, `${key}.${part}`);
+    await pickCodex(v, key);
+    assert.ok(byId(v, `tc-${key}.account`).a.on_click, `${key}.account`);
+  };
+  for (const open of [["tc-dash-new"], ["tc-page-projects", "tc-agents-alpha"], ["tc-page-workers"]]) {
+    for (const id of open) await click(v, id);
+    await row("maintainer");
+    // All roles takes it along; changing it afterwards changes only that role.
+    await click(v, "tc-all.agent");
+    await click(v, "tc-all.agent-claude");
+    assert.equal(text(byId(v, "tc-maintainer.agent")), "Claude Code", open[0]);
+    await pickCodex(v, "all");
+    assert.equal(text(byId(v, "tc-maintainer.agent")), "Codex", open[0]);
+    await click(v, "tc-maintainer.agent");
+    await click(v, "tc-maintainer.agent-claude");
+    assert.equal(text(byId(v, "tc-maintainer.agent")), "Claude Code");
+    assert.equal(text(byId(v, "tc-developer.agent")), "Codex");
+    assert.equal(text(byId(v, "tc-reviewer.agent")), "Codex");
+  }
+  await pickCodex(v, "fallback-maintainer", "backup");
+});
+
+test("changing only Maintainer enables Save, and the project's choice wins after a reload", async () => {
+  const v = await boot();
+  await click(v, "tc-page-workers");
+  assert.equal(byId(v, "tc-workers-save").a.on_click, undefined);
+  await click(v, "tc-maintainer.model");
+  await click(v, "tc-maintainer.model-haiku");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  assert.match(projectsText(), /^  maintainer:\n    agent: "claude"\n    model: "haiku"$/m);
+
+  await click(v, "tc-page-projects");
+  await click(v, "tc-agents-alpha");
+  assert.equal(byId(v, "tc-agents-save").a.on_click, undefined);
+  await click(v, "tc-maintainer.model");
+  await click(v, "tc-maintainer.model-sonnet");
+  await click(v, "tc-agents-save");
+  assert.equal(v.error, null);
+
+  await click(v, "tc-page-new");
+  assert.equal(byId(v, "tc-default"), undefined);
+  await click(v, "tc-maintainer.model");
+  await click(v, "tc-maintainer.model-opus");
+  await click(v, "tc-default");
+  assert.equal(v.error, null);
+
+  await v.load(cx);
+  await idle();
+  v.project = null;
+  await v.loadRegistry();
+  assert.equal(v.roles.maintainer.model, "opus");
+  assert.match(projectsText(), /^  maintainer:\n    agent: "claude"\n    model: "haiku"$/m);
+});
+
+test("Workers saves the Maintainer and its fallback, and saving a project keeps its own", async () => {
+  const v = await boot({ names: ["alpha"] });
+  await withBins(v, ["codex"]);
+  await click(v, "tc-page-workers");
+  await pickCodex(v, "fallback-maintainer");
+  await click(v, "tc-workers-save");
+  assert.equal(v.error, null);
+  assert.match(projectsText(), /^  maintainer:\n    agent: "claude"\n    fallback:\n      agent: "codex"$/m);
+
+  writeFileSync(`${G.home}/coord/projects.yaml`, `${yaml(["alpha"])}    defaults:\n      maintainer:\n        agent: codex\n        fallback:\n          agent: claude\n`);
+  await v.load(cx);
+  await idle();
+  v.project = null;
+  await v.loadRegistry();
+  await click(v, "tc-page-projects");
+  await click(v, "tc-agents-alpha");
+  await click(v, "tc-tester.model");
+  await click(v, "tc-tester.model-sonnet");
+  await click(v, "tc-agents-save");
+  assert.equal(v.error, null);
+  const own = parseYamlMaps(projectsText()).projects.alpha.defaults.maintainer;
+  assert.deepEqual(own, { agent: "codex", fallback: { agent: "claude" } });
+});
+
+test("a new task stores the Maintainer, shows it among its agents and tells the coordinator", async () => {
+  const v = await withCodex();
+  writeFileSync(`${G.home}/coord/projects.yaml`, `${yaml(["alpha"]).replace("projects:\n", "  maintainer:\n    agent: claude\n    model: sonnet\n    effort: medium\n    fallback:\n      agent: codex\nprojects:\n")}`);
+  await v.load(cx);
+  await idle();
+  v.project = null;
+  await v.loadRegistry();
+  await click(v, "tc-dash-new");
+  v.task.set_value("Draft an issue");
+  await click(v, "tc-start");
+  assert.equal(v.error, null);
+  const [tab] = tabs();
+  assert.ok(tab.task.includes(`\nMaintainer command: claude --model sonnet --effort medium "<brief>"\nMaintainer fallback: codex --no-daemon "<brief>"\n`));
+  const [record] = taskRecords();
+  assert.deepEqual(record.roles.maintainer, { agent: "claude", model: "sonnet", effort: "medium" });
+  assert.match(byId(v, `tc-agents-of-${v.tasks[0].id}`).a.tooltip, /Maintainer \(sonnet\)/);
+});
+
+test("Choose Agent works for the Maintainer, with its fallback, also for a task saved without that role", async () => {
+  for (const fallback of [false, true]) {
+    const v = await limitedBoot({ limited: "maintainer" });
+    if (fallback) {
+      writeFileSync(`${G.home}/coord/projects.yaml`, yaml(["alpha"]).replace("projects:\n", "  maintainer:\n    agent: claude\n    fallback:\n      agent: codex\nprojects:\n"));
+      await v.loadRegistry();
+    }
+    assert.ok(!("maintainer" in saved().roles));
+    await click(v, "tc-switch-2-a");
+    assert.equal(Boolean(byId(v, "tc-fallback-2-a")), fallback);
+    if (fallback) await click(v, "tc-fallback-2-a");
+    await click(v, "tc-continue-2-a");
+    assert.equal(v.error, null);
+    const command = fallback ? 'codex --no-daemon "<brief>"' : 'claude "<brief>"';
+    assert.match(sent()[0], /The maintainer reached its limit\./);
+    assert.ok(sent()[0].endsWith(`use it for the maintainer from now on: ${command}`), sent()[0]);
+    assert.deepEqual(saved().roles.maintainer, { agent: fallback ? "codex" : "claude", model: "", effort: "" });
+    assert.equal(saved().roles.developer.model, "opus");
+  }
 });

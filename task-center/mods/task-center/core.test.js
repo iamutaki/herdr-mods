@@ -392,12 +392,13 @@ test("general worker reads and saves ignore projects named null or undefined", (
   }
 });
 
-test("general worker choices and optional fallbacks roundtrip for all four roles", () => {
+test("general worker choices and optional fallbacks roundtrip for all roles", () => {
   const roles = {
     coordinator: { agent: "codex", model: "custom", effort: "" },
     developer: { agent: "hermes", model: "a/b:free", effort: "ultra" },
     tester: { agent: "cursor", model: "", effort: "" },
     reviewer: { agent: "claude", model: "opus[1m]", effort: "max" },
+    maintainer: { agent: "claude", model: "haiku", effort: "" },
   };
   const original = projectDefaults(parseYamlMaps(example), null);
   const once = saveWorkerDefaults(example, roles, original.roles);
@@ -768,7 +769,7 @@ test("the coordinator is told to report a worker's limit and not to offer only t
   const c = { agent: "claude", model: "", effort: "" };
   const m = message({ task: "x", project: "s", developer: c, tester: c, reviewer: c, fallbacks: { developer: { agent: "opencode" } }, workers: 1, file: "/t/1.json" });
   assert.match(m, /Change only "state", "note", "options", "limited", and "finished"/);
-  assert.match(m, /"limited" to "developer", "tester", or "reviewer"/);
+  assert.match(m, /"limited" to "developer", "tester", "reviewer", or "maintainer"/);
   assert.match(m, /Do not offer only the fallback/);
   assert.match(m, /If a worker stops early, except on a usage limit, start a new one/);
   assert.match(m, /Never switch a worker .* unless the user chose it/);
@@ -902,6 +903,7 @@ test("saving defaults writes, changes and removes the account", () => {
   const general = (t) => projectDefaults(parseYamlMaps(t), null);
   const { roles } = general(text);
   roles.developer = codex("work");
+  roles.maintainer = roles.developer;
   const saved = saveWorkerDefaults(text, roles, { developer: codex("spare") });
   assert.equal(general(saved).roles.developer.account, "work");
   assert.equal(general(saved).fallbacks.developer.account, "spare");
@@ -963,4 +965,87 @@ test("names attached files to the coordinator, only the task's own", () => {
   assert.match(message({ ...base, images: ["1-fix/image-1.png"], files: ["1-fix/files/1-a.log"], resumed: true, elsewhere: "Studio" }), /Images that[^\n]*were not synced[^\n]*\n- \/t\/1-fix\/image-1\.png\n\nFiles that[^\n]*were not synced[^\n]*\n- \/t\/1-fix\/files\/1-a\.log$/);
   for (const bad of ["1-fix/files/../1-x", "2/files/1-x", "1-fix/files/x", "1-fix/1-x", "/t/1-fix/files/1-x", "1-fix/files/1-x/y"]) assert.ok(!message({ ...base, files: [bad] }).includes("Files that"), bad);
   for (const bad of ["1-fix/files/1-x", null, {}]) assert.ok(!message({ ...base, files: bad }).includes("Files that"));
+});
+
+const FOUR = "defaults:\n  coordinator:\n    agent: claude\n  developer:\n    agent: claude\n    model: sonnet\n    effort: medium\n  tester:\n    agent: claude\n  reviewer:\n    agent: claude\n";
+const generalOf = (text) => projectDefaults(parseYamlMaps(text), null);
+
+test("a Maintainer without an entry is a copy of the project's Developer", () => {
+  const registry = parseYamlMaps(`${FOUR}    fallback:\n      agent: cursor\nprojects:\n  plain:\n    path: /p\n  own:\n    path: /o\n    defaults:\n      developer:\n        agent: codex\n        account: work\n        fallback:\n          agent: cursor\n  partial:\n    path: /q\n    defaults:\n      developer:\n        model: opus\n      maintainer:\n        effort: low\n`);
+  assert.deepEqual(projectDefaults(registry, "plain").roles.maintainer, { agent: "claude", model: "sonnet", effort: "medium" });
+  const own = projectDefaults(registry, "own");
+  assert.deepEqual(own.roles.maintainer, { agent: "codex", model: "", effort: "", account: "work" });
+  assert.ok(!("maintainer" in own.fallbacks));
+  // An entry without an agent is laid over the copy.
+  assert.deepEqual(projectDefaults(registry, "partial").roles.maintainer, { agent: "claude", model: "opus", effort: "low" });
+});
+
+test("a Maintainer entry is read like the other roles", () => {
+  const text = `${FOUR}  maintainer:\n    agent: codex\n    fallback:\n      agent: cursor\nprojects:\n  own:\n    path: /o\n    defaults:\n      maintainer:\n        agent: opencode\n`;
+  assert.equal(generalOf(text).roles.maintainer.agent, "codex");
+  assert.equal(generalOf(text).fallbacks.maintainer.agent, "cursor");
+  assert.equal(projectDefaults(parseYamlMaps(text), "own").roles.maintainer.agent, "opencode");
+  assert.throws(() => generalOf(`${FOUR}  maintainer:\n    agent: nobody\n`), /defaults\.maintainer\.agent/);
+});
+
+test("Workers adds a Maintainer block to an older file only when it is needed", () => {
+  const texts = [FOUR, FOUR.replaceAll("\n", "\r\n"), FOUR.replaceAll("  ", "    "), FOUR.trimEnd(), `${FOUR}    # about the reviewer\n  max_parallel_workers: 2\n\n# about projects\nprojects:\n`];
+  for (const text of texts) {
+    const { roles, fallbacks } = generalOf(text);
+    assert.equal(saveWorkerDefaults(text, roles, fallbacks), text);
+    // Only Developer: the Maintainer stays what the screen showed.
+    const developer = saveWorkerDefaults(text, { ...roles, developer: { agent: "codex", model: "", effort: "" } }, {});
+    assert.equal(generalOf(developer).roles.maintainer.agent, "claude");
+    assert.equal(generalOf(developer).roles.maintainer.model, "sonnet");
+    const mine = { ...roles, maintainer: { agent: "codex", model: "m", effort: "" } };
+    const backup = { maintainer: { agent: "cursor", model: "", effort: "" } };
+    const saved = saveWorkerDefaults(text, mine, backup);
+    assert.deepEqual(generalOf(saved), { roles: mine, fallbacks: backup });
+    assert.equal(saveWorkerDefaults(saved, mine, backup), saved);
+    if (text.includes("\r\n")) assert.doesNotMatch(saved, /(?<!\r)\n/);
+    const pad = text.match(/^( +)coordinator:/m)[1];
+    assert.match(saved, new RegExp(`^${pad}maintainer:\\r?\n${pad}${pad}agent: "codex"`, "m"));
+    assert.match(saved, new RegExp(`^${pad}${pad}fallback:\\r?\n${pad}${pad}${pad}agent: "cursor"`, "m"));
+    assert.equal(saved.endsWith("\n"), text.endsWith("\n"));
+  }
+  // A comment under the Reviewer stays there, and a removed last line moves nothing.
+  const commented = saveWorkerDefaults(texts[4], { ...generalOf(FOUR).roles, maintainer: { agent: "codex" } }, {});
+  assert.match(commented, /# about the reviewer\n  max_parallel_workers: 2\n  maintainer:\n    agent: "codex"\n\n# about projects\n/);
+  const last = `${FOUR}    fallback:\n      agent: cursor\n`;
+  const cleared = saveWorkerDefaults(last, { ...generalOf(last).roles, maintainer: { agent: "codex" } }, {});
+  assert.deepEqual(generalOf(cleared).fallbacks, {});
+  assert.equal(generalOf(cleared).roles.maintainer.agent, "codex");
+});
+
+test("a fallback alone adds the Maintainer block, and a copied disabled effort is kept", () => {
+  const { roles } = generalOf(FOUR);
+  const backed = saveWorkerDefaults(FOUR, roles, { maintainer: { agent: "codex" } });
+  assert.deepEqual(generalOf(backed).roles.maintainer, roles.maintainer);
+  assert.equal(generalOf(backed).fallbacks.maintainer.agent, "codex");
+  const stale = FOUR.replace("agent: claude\n    model: sonnet", "agent: codex\n    model: sonnet");
+  const read = generalOf(stale).roles;
+  assert.equal(saveWorkerDefaults(stale, read, {}), stale);
+  const changed = saveWorkerDefaults(stale, { ...read, developer: { agent: "claude", model: "", effort: "" } }, {});
+  assert.deepEqual(generalOf(changed).roles.maintainer, read.maintainer);
+});
+
+test("saving a project's defaults keeps its Maintainer and that fallback", () => {
+  const text = `${FOUR}projects:\n  own:\n    path: /o\n    defaults:\n      maintainer:\n        agent: codex\n        fallback:\n          agent: cursor\n`;
+  const { roles } = projectDefaults(parseYamlMaps(text), "own");
+  const saved = saveDefaults(text, "own", { ...roles, tester: { agent: "opencode" } });
+  const after = projectDefaults(parseYamlMaps(saved), "own");
+  assert.equal(after.roles.tester.agent, "opencode");
+  assert.equal(after.roles.maintainer.agent, "codex");
+  assert.equal(after.fallbacks.maintainer.agent, "cursor");
+});
+
+test("the Maintainer is in the coordinator's message, a task's agents and its limit", () => {
+  const c = { agent: "claude", model: "", effort: "" };
+  const base = { task: "x", project: "s", developer: c, tester: c, reviewer: c, workers: 1, file: "/t/1.json" };
+  const maintainer = { agent: "claude", model: "sonnet", effort: "medium" };
+  const m = message({ ...base, maintainer, fallbacks: { maintainer: { agent: "codex" } } });
+  assert.match(m, /^Reviewer command: claude "<brief>"\nMaintainer command: claude --model sonnet --effort medium "<brief>"\nMaintainer fallback: codex --no-daemon "<brief>"$/m);
+  assert.doesNotMatch(message(base), /Maintainer (command|fallback)/);
+  assert.deepEqual(taskAgents({ roles: { maintainer } }), [{ agent: "claude", roles: ["Maintainer (sonnet)"] }]);
+  assert.equal(parseTasks(`\x1e/t/1.json\n{"title":"x","limited":"maintainer"}`)[0].limited, "maintainer");
 });

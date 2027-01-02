@@ -287,7 +287,7 @@ export function addBlocks(text, blocks) {
   return next;
 }
 
-export const ROLE_KEYS = ["coordinator", "developer", "tester", "reviewer"];
+export const ROLE_KEYS = ["coordinator", "developer", "tester", "reviewer", "maintainer"];
 
 // The roles and fallbacks a project starts with: its own `defaults`, then the general ones.
 export function projectDefaults(registry, name, { skipUnreadable = false } = {}) {
@@ -310,9 +310,16 @@ export function projectDefaults(registry, name, { skipUnreadable = false } = {})
   for (const role of ROLE_KEYS) {
     const general = registry.defaults?.[role];
     const own = overrides?.[role];
+    // Files from before this role have no entry: it starts as a copy of the
+    // Developer, so that Start needs no agent the project does not use.
+    const copy = role === "maintainer" && general === undefined ? roles.developer : undefined;
+    if (copy && own === undefined) {
+      roles[role] = { ...copy };
+      continue;
+    }
     const where = `${own ? `${name}.` : ""}defaults.${role}`;
     // Another agent has other models and efforts, so its entry stands alone.
-    setChoice(roles, role, own?.agent ? own : { ...general, ...own }, where);
+    setChoice(roles, role, own?.agent ? own : { ...(general ?? copy), ...own }, where);
     const fallback = own?.fallback ?? general?.fallback;
     if (fallback) setChoice(fallbacks, role, fallback, `${where}.fallback`);
   }
@@ -328,7 +335,8 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
   const eol = breaks[0] ?? "\n";
   const lines = text.split(/\r?\n/);
   const positions = new Map();
-  const { defaults } = readYamlMaps(lines, positions);
+  const root = readYamlMaps(lines, positions);
+  const { defaults } = root;
   const invalid = () => new Error("These worker defaults can't be written to projects.yaml");
   for (const choices of [roles, fallbacks]) {
     if (!choices || typeof choices !== "object" || Array.isArray(choices)) throw invalid();
@@ -375,6 +383,8 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
   const backup = {};
   for (const role of ROLE_KEYS) {
     const entry = defaults?.[role];
+    // A file can be older than the Maintainer. Its block is added after the loop.
+    if (role === "maintainer" && entry === undefined) continue;
     if (typeof entry?.agent !== "string") throw invalid();
     const { pad, at } = positions.get(entry);
     primary[role] = check(roles[role], role, entry);
@@ -393,7 +403,38 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
       }
     }
   }
-  const next = lines.map((line, i) => line === null ? "" : (breaks[i - 1] ?? "") + line).join("");
+  const added = [];
+  if (defaults.maintainer === undefined) {
+    // An effort that the Developer's entry keeps is kept in its copy too.
+    primary.maintainer = check(roles.maintainer, "maintainer", defaults.developer);
+    const fallback = Object.hasOwn(fallbacks, "maintainer") ? check(fallbacks.maintainer, "maintainer.fallback") : undefined;
+    if (fallback) backup.maintainer = fallback;
+    // Without a block the file gives the Developer's choice.
+    if (fallback || !sameChoice(primary.maintainer, primary.developer)) {
+      const rolePad = positions.get(defaults).pad;
+      const pad = positions.get(defaults.developer).pad;
+      const step = pad.slice(rolePad.length);
+      const block = (indent, choice) => Object.entries(choice).filter(([, value]) => value).map(([key, value]) => `${indent}${key}: "${value}"`);
+      added.push(`${rolePad}maintainer:`, ...block(pad, primary.maintainer));
+      if (fallback) added.push(`${pad}fallback:`, ...block(pad + step, fallback));
+    }
+  }
+  const out = lines.map((line, i) => line === null ? "" : (breaks[i - 1] ?? "") + line);
+  if (added.length) {
+    // After the last line of `defaults`, with the comments indented under its last role.
+    let end = positions.get(root).at.defaults;
+    for (let i = end + 1, source = text.split(/\r?\n/); i < source.length; i++) {
+      const line = source[i].trimStart();
+      if (!line) continue;
+      const indent = source[i].length - line.length;
+      if (!line.startsWith("#")) {
+        if (!indent) break;
+        end = i;
+      } else if (indent > positions.get(defaults).pad.length) end = i;
+    }
+    out[end] += added.map((line) => eol + line).join("");
+  }
+  const next = out.join("");
   const after = projectDefaults(parseYamlMaps(next), null);
   if (!sameRoles(after.roles, primary) || !sameRoles(after.fallbacks, backup)) throw invalid();
   return next;
@@ -688,7 +729,7 @@ export const MODES = {
 export const modeOf = (mode) => (typeof mode === "string" && Object.hasOwn(MODES, mode) ? mode : "task");
 
 // The coordinator's first message. `resumed`: it takes over from another agent.
-export function message({ task, project, isPrivate, developer, tester, reviewer, fallbacks = {}, workers, file, images, files, mentions, privates = [], resumed = false, elsewhere, flat = false, mode, accounts }) {
+export function message({ task, project, isPrivate, developer, tester, reviewer, maintainer, fallbacks = {}, workers, file, images, files, mentions, privates = [], resumed = false, elsewhere, flat = false, mode, accounts }) {
   const { rule } = MODES[modeOf(mode)];
   const checkpoint = checkpointFile(file, flat);
   const base = file.replace(/\.json$/, "");
@@ -716,13 +757,14 @@ export function message({ task, project, isPrivate, developer, tester, reviewer,
     ...role("Developer", developer, fallbacks.developer),
     ...role("Tester", tester, fallbacks.tester),
     ...role("Reviewer", reviewer, fallbacks.reviewer),
+    ...(maintainer ? role("Maintainer", maintainer, fallbacks.maintainer) : []),
     `Max parallel workers: ${workers}`,
     `Task file: ${file}`,
     'Keep the task file current. Change only "state", "note", "options", "limited", and "finished". "state" is "running" while work goes on, "approval" whenever you wait for the user, "done" when the task is finished, or "failed" when you cannot finish it and no answer from the user would let it go on. "note" says in one or two sentences what you need or what the result is. For "failed", it says why; write that in the checkpoint too, because Resume replaces the note. A question to the user, a worker\'s usage limit, or a stopped worker is not a failure. When the user must choose, set "options" to a list of short answers. Ask through this file and end your turn; do not open a question dialog. When done, set "finished" to the current UTC time (ISO 8601).',
     `Checkpoint file: ${checkpoint}`,
     ...(flat ? [] : [`Worker briefs: ${base}/brief-<worker>.md`]),
     `After each finished step, update the checkpoint so another agent can continue: goal, worktree and branch, done, remaining, decisions and why, last test results, next step. No secrets. Give each worker its own: ${perWorker}. If a worker stops early, except on a usage limit, start a new one from its checkpoint. Never switch a worker to another agent or command unless the user chose it.`,
-    'When a worker reaches a usage limit, set "state" to "approval", "limited" to "developer", "tester", or "reviewer", and "note" to what happened. "options" may hold choices that do not switch agents, such as waiting. Do not offer only the fallback command, because Task Center shows agent and model selectors and sends you the exact command. Then end the old worker, start the replacement with exactly that command from its checkpoint in the same worktree, and use it for that role from then on. Remove "limited" when you no longer ask about that limit.',
+    'When a worker reaches a usage limit, set "state" to "approval", "limited" to "developer", "tester", "reviewer", or "maintainer", and "note" to what happened. "options" may hold choices that do not switch agents, such as waiting. Do not offer only the fallback command, because Task Center shows agent and model selectors and sends you the exact command. Then end the old worker, start the replacement with exactly that command from its checkpoint in the same worktree, and use it for that role from then on. Remove "limited" when you no longer ask about that limit.',
     "",
     ...(rule ? [rule, ""] : []),
     "Task:",

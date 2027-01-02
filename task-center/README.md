@@ -4,7 +4,7 @@ Start coding tasks with the agent, model, and effort you choose, see which ones 
 
 ![Dashboard](screenshots/dashboard.png)
 
-A **coordinator** agent receives your task. It starts **developer**, **tester**, and **reviewer** agents with the commands you picked. How it works is up to the `AGENTS.md` in your coordinator folder.
+A **coordinator** agent receives your task. It starts **developer**, **tester**, **reviewer**, and **maintainer** agents with the commands you picked. How it works is up to the `AGENTS.md` in your coordinator folder.
 
 ## Set up
 
@@ -89,7 +89,7 @@ Once a day, when Task Center loads, tasks completed more than 30 days ago move t
 
 ## Worker defaults
 
-In **Workers**, choose the agent, model, and effort (where supported) for each role. **All roles** changes all four at once. Under **Fallbacks**, choose an optional backup for each role or select **None** to remove it. **Use Fallback** fills in the **Resume…** or **Choose Agent…** form. You decide when to switch.
+In **Workers**, choose the agent, model, and effort (where supported) for each role. **All roles** changes all five at once. Under **Fallbacks**, choose an optional backup for each role or select **None** to remove it. **Use Fallback** fills in the **Resume…** or **Choose Agent…** form. You decide when to switch.
 
 **Save** updates the shared defaults in `projects.yaml`. **New** picks up the changes for inherited roles and keeps your custom choices. Project overrides and `projects.local.yaml` still take precedence. **Cancel** reloads the saved defaults.
 
@@ -157,7 +157,7 @@ To continue a stopped task, choose **Resume…**, then an agent, model, and effo
 
 To end an agent without starting another, choose **Stop…**, then **Stop**. It stops the task's agent and its running workers, also a working one, or closes the shell an agent left behind. The task then shows as stopped, with **Resume…** and **Mark Done**. To tell a running agent something more, choose **Add Context…**: your text is sent as extra context, not as an approval. **Stop…** shows only for the task's own terminal, and **Add Context…** only while the agent reports that it is working or idle.
 
-When a developer, tester, or reviewer reaches a usage limit, the coordinator asks, and the card offers **Choose Agent…**: pick any installed agent, model, and effort (**Use Fallback** fills in that role's `fallback`), then **Continue**. The coordinator replaces the worker, which goes on from its checkpoint, and that choice stays for the rest of the task. When the coordinator itself shows a prompt or an error, **Resume…** can continue with another agent or model.
+When a developer, tester, reviewer, or maintainer reaches a usage limit, the coordinator asks, and the card offers **Choose Agent…**: pick any installed agent, model, and effort (**Use Fallback** fills in that role's `fallback`), then **Continue**. The coordinator replaces the worker, which goes on from its checkpoint, and that choice stays for the rest of the task. When the coordinator itself shows a prompt or an error, **Resume…** can continue with another agent or model.
 
 Another agent can mean other costs and another company reading your code, so Task Center never switches by itself.
 
