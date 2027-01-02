@@ -4926,3 +4926,26 @@ test("Choose Agent works for the Maintainer, with its fallback, also for a task 
     assert.equal(saved().roles.developer.model, "opus");
   }
 });
+
+test("All roles set to Codex starts the Maintainer on it, and its own choice wins", async () => {
+  const v = await withCodex();
+  await withBins(v, ["opencode"]);
+  // A second start needs its own terminal.
+  G.termFor = (a) => ({ address: `t${9 + G.terminals.length}`, state: "live", status: "working", labels: { where: `s / ${a.name}` } });
+  for (const agent of ["codex", "opencode"]) {
+    await click(v, "tc-page-new");
+    await pickCodex(v, "all");
+    if (agent !== "codex") {
+      await click(v, "tc-maintainer.agent");
+      await click(v, `tc-maintainer.agent-${agent}`);
+    }
+    v.task.set_value(`Draft with ${agent}`);
+    await click(v, "tc-start");
+    assert.equal(v.error, null);
+    const sent = tabs().at(-1).task;
+    assert.match(sent, /^Reviewer command: codex --no-daemon "<brief>"$/m);
+    assert.match(sent, new RegExp(`^Maintainer command: ${agent} `, "m"));
+    const record = taskRecords().find((r) => r.task === `Draft with ${agent}`);
+    assert.deepEqual([record.roles.reviewer.agent, record.roles.maintainer.agent], ["codex", agent]);
+  }
+});
