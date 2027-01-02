@@ -11,7 +11,7 @@
 import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, added, liveWorkers, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
+import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, taskRoles, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, added, liveWorkers, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
 import { graph, layout as graphLayout } from "./graph.js";
 import { hasPath, listFiles, matchFiles, mentionAt, movedAt, replaceMention } from "./mention.js";
 import { repoName, sync } from "./sync.js";
@@ -1655,8 +1655,7 @@ export default class TaskCenter extends View {
           await this.loadRegistry();
         }
         if (!this.registry.projects[task.project]) throw new Error(`Choose a folder for "${task.project}" under Projects first.`);
-        const defaults = projectDefaults(this.registry, task.project).roles;
-        const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...defaults, ...task.roles, coordinator } };
+        const fields = { task: task.task ?? task.title, workers: task.workers ?? this.limit(task.project), roles: { ...taskRoles(this.registry, task), coordinator } };
         const checked = await this.requireStart(fields.roles, task.project, ["coordinator"]);
         // Older tasks keep a flat checkpoint. Finish preparing the folder
         // before the final checks or any change to the task.
@@ -2424,8 +2423,9 @@ export default class TaskCenter extends View {
     const grow = accounts && !efforts ? [4, 4, 4] : [5, 4, 3];
     // The form shows the coordinator only; the others can have accounts too.
     const defaults = role ? null : projectDefaults(this.registry, task.project);
+    const roles = role ? null : taskRoles(this.registry, task);
     const others = role ? {} : this.accountNames(ROLES.slice(1).flatMap(([key, label]) => [
-      [label, { ...defaults.roles, ...task.roles }[key]], [`${label} fallback`, defaults.fallbacks[key]],
+      [label, roles[key]], [`${label} fallback`, defaults.fallbacks[key]],
     ]));
     return v_flex().py(7).gap(6)
       .child(h_flex().px(5).gap(2).children(inRow.map((el, i) => el.flex_grow(grow[i]).flex_basis(0).justify_between())))

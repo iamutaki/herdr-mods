@@ -326,6 +326,15 @@ export function projectDefaults(registry, name, { skipUnreadable = false } = {})
   return { roles, fallbacks };
 }
 
+// The roles a saved task resumes with: its own, then its project's. A task from
+// before the Maintainer, with none configured either, takes its own Developer:
+// the project's can name an account that the task never used.
+export function taskRoles(registry, task) {
+  const configured = registry.defaults?.maintainer !== undefined || registry.projects?.[task.project]?.defaults?.maintainer !== undefined;
+  const developer = configured ? undefined : task.roles?.developer;
+  return { ...projectDefaults(registry, task.project).roles, ...(developer && { maintainer: developer }), ...task.roles };
+}
+
 export const sameRoles = (a, b) => ROLE_KEYS.every((r) => sameChoice(a[r], b[r]));
 
 // Edit only the general choices. Projects and other defaults can have their own
@@ -403,7 +412,6 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
       }
     }
   }
-  const added = [];
   if (defaults.maintainer === undefined) {
     // An effort that the Developer's entry keeps is kept in its copy too.
     primary.maintainer = check(roles.maintainer, "maintainer", defaults.developer);
@@ -411,30 +419,19 @@ export function saveWorkerDefaults(text, roles, fallbacks) {
     if (fallback) backup.maintainer = fallback;
     // Without a block the file gives the Developer's choice.
     if (fallback || !sameChoice(primary.maintainer, primary.developer)) {
+      // The block goes first under `defaults`, whose line is never removed.
+      const at = positions.get(root).at.defaults;
       const rolePad = positions.get(defaults).pad;
       const pad = positions.get(defaults.developer).pad;
-      const step = pad.slice(rolePad.length);
-      const block = (indent, choice) => Object.entries(choice).filter(([, value]) => value).map(([key, value]) => `${indent}${key}: "${value}"`);
-      added.push(`${rolePad}maintainer:`, ...block(pad, primary.maintainer));
-      if (fallback) added.push(`${pad}fallback:`, ...block(pad + step, fallback));
+      lines[at] += eol + rolePad + "maintainer:";
+      write(undefined, primary.maintainer, at, pad);
+      if (fallback) {
+        lines[at] += eol + pad + "fallback:";
+        write(undefined, fallback, at, pad + pad.slice(rolePad.length));
+      }
     }
   }
-  const out = lines.map((line, i) => line === null ? "" : (breaks[i - 1] ?? "") + line);
-  if (added.length) {
-    // After the last line of `defaults`, with the comments indented under its last role.
-    let end = positions.get(root).at.defaults;
-    for (let i = end + 1, source = text.split(/\r?\n/); i < source.length; i++) {
-      const line = source[i].trimStart();
-      if (!line) continue;
-      const indent = source[i].length - line.length;
-      if (!line.startsWith("#")) {
-        if (!indent) break;
-        end = i;
-      } else if (indent > positions.get(defaults).pad.length) end = i;
-    }
-    out[end] += added.map((line) => eol + line).join("");
-  }
-  const next = out.join("");
+  const next = lines.map((line, i) => line === null ? "" : (breaks[i - 1] ?? "") + line).join("");
   const after = projectDefaults(parseYamlMaps(next), null);
   if (!sameRoles(after.roles, primary) || !sameRoles(after.fallbacks, backup)) throw invalid();
   return next;

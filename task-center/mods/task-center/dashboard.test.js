@@ -570,8 +570,9 @@ test("Resume keeps the saved accounts, and stops nothing when one can't be used"
   assert.equal(v.error, null);
   assert.deepEqual(tabs()[0].argv, ["env", `CODEX_HOME=${G.home}/.codex-work`, "codex", "--no-daemon"]);
   assert.ok(tabs()[0].task.includes(`Developer command: env 'CODEX_HOME=${G.home}/Codex Spare' codex`));
-  // A task saved without a Maintainer takes the project's.
-  assert.deepEqual(taskRecords()[0].roles, { ...codexRoles("work", "spare"), maintainer: { agent: "claude", model: "", effort: "" } });
+  // A task saved without a Maintainer, with none configured, takes its own Developer.
+  const roles = codexRoles("work", "spare");
+  assert.deepEqual(taskRecords()[0].roles, { ...roles, maintainer: roles.developer });
 
   // The other computer's account, and a folder written by an agent.
   for (const [roles, said] of [[codexRoles("elsewhere", "work"), /^Coordinator: Codex account "elsewhere" is not set up/], [codexRoles("work", `${G.home}/.codex-work`), /^Developer: .* is not set up/]]) {
@@ -767,7 +768,7 @@ test("Resume and New name the other accounts a start uses, and the card names ea
   await click(v, "tc-page-running");
   assert.match(byId(v, "tc-agents-of-1-a").a.tooltip, /^Codex: Coordinator \(account work\), Developer \(account spare\), Tester, Reviewer$/);
   await click(v, "tc-resume-1-a");
-  assert.match(body(v), /Other Codex accounts: Developer spare, Reviewer fallback work\./);
+  assert.match(body(v), /Other Codex accounts: Developer spare, Reviewer fallback work, Maintainer spare\./);
   await click(v, "tc-page-new");
   assert.match(body(v), /Codex accounts of fallbacks: Reviewer work\./);
   const none = await withAccounts({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles: codexRoles("work", "") }) } });
@@ -4947,5 +4948,29 @@ test("All roles set to Codex starts the Maintainer on it, and its own choice win
     assert.match(sent, new RegExp(`^Maintainer command: ${agent} `, "m"));
     const record = taskRecords().find((r) => r.task === `Draft with ${agent}`);
     assert.deepEqual([record.roles.reviewer.agent, record.roles.maintainer.agent], ["codex", agent]);
+  }
+});
+
+test("Resume gives a task saved without a Maintainer its own Developer, unless one is configured", async () => {
+  const elsewhere = "agent: codex\n    account: elsewhere\n";
+  const general = (role) => yaml(["alpha"]).replace("  developer:\n    agent: claude\n", `  developer:\n    ${role}`);
+  const project = (entry) => `${yaml(["alpha"])}    defaults:\n${entry}`;
+  const roles = codexRoles("work", "spare");
+  const configured = { agent: "claude", model: "haiku", effort: "" };
+  for (const [name, projects, maintainer] of [
+    ["general Developer", general(elsewhere), roles.developer],
+    ["project Developer", project("      developer:\n        agent: codex\n        account: elsewhere\n"), roles.developer],
+    ["general Maintainer", general(elsewhere).replace("projects:\n", "  maintainer:\n    agent: claude\n    model: haiku\nprojects:\n"), configured],
+    ["project Maintainer", project("      maintainer:\n        agent: claude\n        model: haiku\n"), configured],
+  ]) {
+    const v = await withAccounts({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } });
+    writeFileSync(`${G.home}/coord/projects.yaml`, projects);
+    await v.loadRegistry();
+    await click(v, "tc-page-running");
+    await click(v, "tc-resume-1-a");
+    assert.equal(/Maintainer spare/.test(body(v)), maintainer === roles.developer, name);
+    await click(v, "tc-resume-go-1-a");
+    assert.equal(v.error, null, name);
+    assert.deepEqual(taskRecords()[0].roles.maintainer, maintainer, name);
   }
 });

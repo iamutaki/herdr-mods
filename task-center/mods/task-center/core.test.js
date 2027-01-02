@@ -1010,7 +1010,8 @@ test("Workers adds a Maintainer block to an older file only when it is needed", 
   }
   // A comment under the Reviewer stays there, and a removed last line moves nothing.
   const commented = saveWorkerDefaults(texts[4], { ...generalOf(FOUR).roles, maintainer: { agent: "codex" } }, {});
-  assert.match(commented, /# about the reviewer\n  max_parallel_workers: 2\n  maintainer:\n    agent: "codex"\n\n# about projects\n/);
+  assert.match(commented, /^defaults:\n  maintainer:\n    agent: "codex"\n  coordinator:/);
+  assert.match(commented, /# about the reviewer\n  max_parallel_workers: 2\n\n# about projects\n/);
   const last = `${FOUR}    fallback:\n      agent: cursor\n`;
   const cleared = saveWorkerDefaults(last, { ...generalOf(last).roles, maintainer: { agent: "codex" } }, {});
   assert.deepEqual(generalOf(cleared).fallbacks, {});
@@ -1048,4 +1049,13 @@ test("the Maintainer is in the coordinator's message, a task's agents and its li
   assert.doesNotMatch(message(base), /Maintainer (command|fallback)/);
   assert.deepEqual(taskAgents({ roles: { maintainer } }), [{ agent: "claude", roles: ["Maintainer (sonnet)"] }]);
   assert.equal(parseTasks(`\x1e/t/1.json\n{"title":"x","limited":"maintainer"}`)[0].limited, "maintainer");
+});
+
+test("Workers saves a file whose top-level keys are all indented", () => {
+  const text = `${FOUR}projects:\n  own:\n    path: /o\n`.replace(/^(?=.)/gm, "  ");
+  const { roles } = generalOf(text);
+  const saved = saveWorkerDefaults(text, { ...roles, developer: { agent: "codex", model: "", effort: "" } }, {});
+  assert.equal(generalOf(saved).roles.developer.agent, "codex");
+  assert.deepEqual(generalOf(saved).roles.maintainer, roles.maintainer);
+  assert.deepEqual(parseYamlMaps(saved).projects, parseYamlMaps(text).projects);
 });
