@@ -139,8 +139,8 @@ const EPS = 0.01;
 // Whole boxes, none over another, the Coordinator in the middle, and lines at
 // right angles that pass under no node and never run on top of another's.
 // `plain`: no two lines of different sources cross or touch either.
-function sound(g, width, plain = false) {
-  const result = layout(g.nodes, g.links, width);
+function sound(g, width, plain = false, models = false) {
+  const result = layout(g.nodes, g.links, width, models);
   const all = [...boxes(result).values()];
   const what = `${g.nodes.length} nodes at ${width}`;
   assert.equal(all.length, g.nodes.length, what);
@@ -181,6 +181,20 @@ test("layout: any graph at any width has whole nodes and lines beside them", () 
     const shape = Array.from({ length: random(run % 10 ? 9 : 40) }, () => [NAMES.slice(0, 4).filter((_n, i) => random(8) < (i ? 1 : 4)), random(4)]);
     for (const width of WIDTHS) sound(linked(shape), width);
   }
+});
+
+test("layout: nodes made wider for a model keep whole nodes and lines beside them", () => {
+  const random = generator();
+  for (let run = 0; run < 150; run++) {
+    const shape = Array.from({ length: random(run % 10 ? 9 : 40) }, () => [NAMES.slice(0, 4).filter((_n, i) => random(8) < (i ? 1 : 4)), random(4)]);
+    for (const width of [...WIDTHS, 544, 545, 1200]) {
+      const result = sound(linked(shape), width, false, true);
+      for (const [id, { w }] of result.at) assert.ok(w <= 240, `${id} at ${width}: ${w}`);
+    }
+  }
+  // As wide as a model needs, where there is room, and only then.
+  const wide = (width, models) => sound(linked(TWO), width, true, models).at.get("a000").w;
+  assert.deepEqual([wide(900, true), wide(900, false)], [240, 172]);
 });
 
 test("layout: with one project each, no two lines cross", () => {
