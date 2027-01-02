@@ -702,19 +702,20 @@ export const taskMentions = (mentions) => (Array.isArray(mentions) ? mentions : 
   .slice(0, MAX_MENTIONS)
   .map(({ project, path }) => ({ project, path }));
 
+// Agents write task files: a value that is not text must not stop the page.
+const knownAgent = (agent) => typeof agent === "string" && Object.hasOwn(AGENTS, agent);
+
 // The agents chosen for a task, coordinator first: [{ agent, roles }], `roles`
 // naming who does what. A task without a chosen coordinator was made by an agent
 // itself: `app`, what runs in its terminal, is that coordinator.
 export function taskAgents(task, app) {
   const own = app?.replace(/-(code|agent|cli)$/, "");
-  // Agents write task files: a value that is not text must not stop the page.
-  const known = (agent) => typeof agent === "string" && Object.hasOwn(AGENTS, agent);
-  const roles = known(task.roles?.coordinator?.agent) || !known(own)
+  const roles = knownAgent(task.roles?.coordinator?.agent) || !knownAgent(own)
     ? task.roles : { ...task.roles, coordinator: { agent: own } };
   const found = [];
   for (const role of ROLE_KEYS) {
     const { agent, model, account } = roles?.[role] ?? {};
-    if (!known(agent)) continue;
+    if (!knownAgent(agent)) continue;
     const detail = [typeof model === "string" ? model : "", AGENTS[agent].env && typeof account === "string" && account ? `account ${account}` : ""].filter(Boolean).join(", ");
     const text = `${role[0].toUpperCase()}${role.slice(1)}${detail ? ` (${detail})` : ""}`;
     const same = found.find((f) => f.agent === agent);
@@ -722,6 +723,18 @@ export function taskAgents(task, app) {
     else found.push({ agent, roles: [text] });
   }
   return found;
+}
+
+// The models a task's roles set for each agent, each once, in role order, on one
+// line: Map(agent, "opus, sonnet"). An agent without a model has no entry.
+export function agentModels(task) {
+  const found = new Map();
+  for (const role of ROLE_KEYS) {
+    const { agent, model } = task.roles?.[role] ?? {};
+    const name = typeof model === "string" ? model.replace(/\s+/g, " ").trim() : "";
+    if (knownAgent(agent) && name) found.set(agent, (found.get(agent) ?? new Set()).add(name));
+  }
+  return new Map([...found].map(([agent, names]) => [agent, [...names].join(", ")]));
 }
 
 // `flat`: a task from before tasks had folders keeps its files beside its record.

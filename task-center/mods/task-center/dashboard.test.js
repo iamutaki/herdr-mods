@@ -1392,13 +1392,13 @@ test("without a readable folder the task pages lead to Settings", async () => {
 test("at the narrowest width, icons and Settings buttons get their own lines", async () => {
   const roles = { coordinator: { agent: "claude" }, developer: { agent: "opencode" } };
   const v = await boot({ tasks: { "2-a": task("running", 1, { roles }), "1-b": task("done", 1, { roles, finished: now }) } });
-  // Whether something shares a line with the agent icons.
+  // Whether something shares a line with the agent icons. With their names and
+  // models, they have a line of their own at every width, and wrap on it.
   const shared = (page, id) => { v.page = page; return walk(byId(v, "tc-body")).some((n) => n.kind === "h" && n.kids.some((k) => k.a?.id === `tc-agents-of-${id}`)); };
-  for (const [page, id] of [["running", "2-a"], ["done", "1-b"]]) {
-    v.width = 340;
-    assert.equal(shared(page, id), false, page);
-    v.width = 500;
-    assert.equal(shared(page, id), true, page);
+  for (const [page, id] of [["running", "2-a"], ["done", "1-b"]]) for (const width of [340, 500, 720]) {
+    v.width = width;
+    assert.equal(shared(page, id), false, `${page} ${width}`);
+    assert.equal(byId(v, `tc-agents-of-${id}`).a.flex_wrap, true, `${page} ${width}`);
   }
   v.page = "settings";
   v.width = 340;
@@ -5073,4 +5073,63 @@ test("a recovery whose launch can't be prepared saves nothing and can be tried a
   assert.equal(v.error, null);
   assert.equal(tabs().length, 1);
   assert.equal(JSON.parse(savedTask()).terminal, "t2");
+});
+
+// What the card or row shows for each agent, beside its icon.
+const agentTexts = (v, id) => byId(v, `tc-agents-of-${id}`).kids.map((chip) => text(chip).replaceAll("|", " "));
+
+test("models of each agent are text on task cards and Completed rows", async () => {
+  const cases = {
+    one: [{ coordinator: { agent: "claude", model: "opus" }, developer: { agent: "opencode" } }, ["Claude Code · opus", "OpenCode"]],
+    several: [{ coordinator: { agent: "claude", model: "opus" }, developer: { agent: "codex", model: "gpt" }, tester: { agent: "claude", model: "sonnet" }, reviewer: { agent: "claude", model: "opus" } }, ["Claude Code · opus, sonnet", "Codex · gpt"]],
+    none: [{ coordinator: { agent: "claude", model: "" } }, ["Claude Code"]],
+    odd: [{ coordinator: { agent: "claude", model: { toString: 1 } }, developer: { agent: "claude", model: ["opus"] }, tester: { agent: "claude", model: "  " }, reviewer: { agent: "claude", model: 5 } }, ["Claude Code"]],
+    broken: [{ coordinator: { agent: "claude", model: "first\nsecond" } }, ["Claude Code · first second"]],
+  };
+  for (const [state, page] of [["running", "running"], ["approval", "approval"], ["failed", "failed"], ["done", "done"]]) {
+    const v = await boot({ tasks: Object.fromEntries(Object.entries(cases).map(([name, [roles]]) => [`1-${name}`, task(state, name, { roles, ...(state === "done" ? { finished: now } : {}) })])) });
+    await click(v, `tc-page-${page}`);
+    for (const width of [390, 500, 720]) {
+      v.width = width;
+      for (const [name, [, shown]] of Object.entries(cases)) assert.deepEqual(agentTexts(v, `1-${name}`), shown, `${state} ${width} ${name}`);
+    }
+    assert.equal(byId(v, "tc-agents-of-1-several").a.tooltip, "Claude Code: Coordinator (opus), Tester (sonnet), Reviewer (opus). Codex: Developer (gpt)", state);
+  }
+});
+
+const coordinatorOpus = { coordinator: { agent: "claude", model: "opus" }, developer: { agent: "claude", model: "sonnet" }, reviewer: { agent: "claude", model: "haiku" } };
+
+test("models show on the Dashboard graph's agent and matched worker nodes", async () => {
+  const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1", name: "i10-reviewer" }), working("t3", { parent: "t1", name: "fix-review" })],
+    tasks: { "1-a": task("running", 1, { terminal: "t1", roles: coordinatorOpus }) } });
+  v.width = 900;
+  assert.equal(text(byId(v, "tc-graph-agent-1-a")), "running task 1|Working|· Claude Code|· opus");
+  assert.equal(byId(v, "tc-graph-agent-1-a").a.tooltip, "running task 1 · Claude Code · opus · Working");
+  assert.equal(text(byId(v, "tc-graph-worker-t2")), "i10-reviewer|Working|· Claude Code|· haiku");
+  assert.equal(byId(v, "tc-graph-worker-t2").a.tooltip, "i10-reviewer · Claude Code · haiku · Working");
+  assert.equal(text(byId(v, "tc-graph-worker-t3")), "fix-review|Working|· Claude Code");
+  assert.equal(byId(v, "tc-graph-worker-t3").a.tooltip, "fix-review · Claude Code · Working");
+  // Room for "Working · Claude Code · opus".
+  assert.equal(byId(v, "tc-graph-agent-1-a").a.w, 240);
+  // A tight node has both in its tooltip only.
+  v.width = 390;
+  assert.equal(text(byId(v, "tc-graph-agent-1-a")), "running task 1|Working");
+  assert.equal(byId(v, "tc-graph-agent-1-a").a.tooltip, "running task 1 · Claude Code · opus · Working");
+});
+
+test("models missing from the Dashboard graph leave its nodes as they were", async () => {
+  // A model makes the nodes wider, so that the widths below tell something.
+  const known = await boot({ terminals: [working("t1")], tasks: { "1-a": task("running", 1, { terminal: "t1", roles: coordinatorOpus }) } });
+  known.width = 900;
+  assert.equal(byId(known, "tc-graph-agent-1-a").a.w, 240);
+  // No model, no chosen coordinator, and a model without a known agent.
+  for (const roles of [{ coordinator: { agent: "claude" } }, undefined, { coordinator: { model: "opus" } }, { coordinator: { agent: "claude", model: ["opus"] } }]) {
+    const v = await boot({ terminals: [working("t1")], tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } });
+    v.width = 900;
+    const node = byId(v, "tc-graph-agent-1-a");
+    const what = JSON.stringify(roles) ?? "no roles";
+    assert.equal(text(node), "running task 1|Working|· Claude Code", what);
+    assert.equal(node.a.tooltip, "running task 1 · Claude Code · Working", what);
+    assert.equal(node.a.w, 172, what);
+  }
 });

@@ -1,17 +1,29 @@
 // The Dashboard's graph without UI: who works on which project, and with which
 // workers.
 
-import { statusLabel, taskAgents } from "./core.js";
+import { ROLE_KEYS, agentModels, statusLabel, taskAgents } from "./core.js";
 
 // What a terminal's agent calls itself: its own report, else the program it
 // runs. Undefined for a plain program.
 const appOf = (terminal) => terminal?.report?.app ?? (terminal?.program?.agent ? terminal.program.key : undefined);
 
+// The model the task chose for this role, if the role's agent is `agent`.
+const modelOf = (task, role, agent) => agentModels({ roles: { [role]: task.roles?.[role] } }).get(agent);
+
+// A worker's terminal carries no role: only its name can tell, and only when it
+// has exactly one role's word.
+function roleOf(name = "") {
+  const words = name.toLowerCase().split(/[^\p{L}\p{N}]+/u);
+  const roles = ROLE_KEYS.slice(1).filter((role) => words.includes(role));
+  return roles.length === 1 ? roles[0] : undefined;
+}
+
 // `placed`: the tasks that run or need approval, as placeTask placed them, in the order shown.
 // `terminals`: Herdr's terminals here. `elsewhere`: the name of the other
 // computer a task runs on, or undefined.
 // One entry for each agent: { tasks, lead, agent, elsewhere, projects, workers },
-// `lead` being the task whose status the agent shows.
+// `lead` being the task whose status the agent shows. An agent or worker whose
+// model is known also has `model`.
 export function graph(placed, terminals, elsewhere) {
   const agents = new Map();
   placed.forEach((p, i) => {
@@ -26,24 +38,32 @@ export function graph(placed, terminals, elsewhere) {
     const lead = tasks.find((p) => p.page === "approval") ?? tasks[0];
     const own = address ? terminals.filter((t) => t.address === address) : [];
     const chosen = { roles: { coordinator: lead.task.roles?.coordinator } };
+    const agent = taskAgents(chosen, own.length === 1 ? appOf(own[0]) : undefined)[0]?.agent;
+    const model = modelOf(lead.task, "coordinator", agent);
+    const live = address ? terminals.filter((t) => t.parent === address && t.state === "live") : [];
     return {
       tasks,
       lead,
       elsewhere,
-      agent: taskAgents(chosen, own.length === 1 ? appOf(own[0]) : undefined)[0]?.agent,
+      agent,
+      ...(model && { model }),
       // Task files are written by agents: a project can be missing or anything.
       projects: [...new Set(tasks.map((p) => p.task.project).filter((name) => typeof name === "string" && name))],
-      workers: address ? terminals.filter((t) => t.parent === address && t.state === "live").map(worker) : [],
+      // With several tasks there is no telling whose role a worker has.
+      workers: live.map((t) => worker(t, tasks.length === 1 ? lead.task : undefined)),
     };
   });
 }
 
-function worker(terminal) {
+function worker(terminal, task) {
   const { address, name, status } = terminal;
+  const agent = taskAgents({}, appOf(terminal))[0]?.agent;
+  const model = task && typeof name === "string" ? modelOf(task, roleOf(name), agent) : undefined;
   return {
     address,
     name: typeof name === "string" && name ? name : undefined,
-    agent: taskAgents({}, appOf(terminal))[0]?.agent,
+    agent,
+    ...(model && { model }),
     // The same shape as a placed task, for the status mark.
     status: { page: status === "blocked" || status === "error" ? "approval" : "running", label: statusLabel(status) },
   };
@@ -51,6 +71,7 @@ function worker(terminal) {
 
 const NODE_HEIGHT = 38;
 const NODE_WIDTH = 172; // enough for "Worker waiting for you"
+const MODEL_WIDTH = 240; // enough for "Working · Claude Code · opus"
 const TWO_COLUMNS = 408; // from this width on, two nodes side by side stay readable
 const NARROWEST = 168; // what lanes may leave of a node
 const ROOT_WIDTH = 116; // "Coordinator"
@@ -76,12 +97,14 @@ let last; // { key, result }: every render asks, and few renders change the grap
 // Returns { nodeHeight, height, at, lines }: `at` maps an id to its top left and
 // width { x, y, w }; `lines` maps JSON.stringify([from, to]), for each link both
 // ways, to { points }, the corners of the line. A line that carries messages also
-// has `held`, where one that waits sits.
-export function layout(nodes, links, width) {
+// has `held`, where one that waits sits. `models`: some node names a model, so
+// nodes can be wider where there is room.
+export function layout(nodes, links, width, models = false) {
   const sorted = [...nodes].sort((a, b) => order(a.id, b.id));
   const pairs = [...links].sort((a, b) => order(JSON.stringify(a), JSON.stringify(b)));
-  const key = JSON.stringify([width, sorted.map((n) => [n.id, n.kind]), pairs]);
-  if (last?.key !== key) last = { key, result: arrange(sorted, pairs, width) };
+  const widest = models ? MODEL_WIDTH : NODE_WIDTH;
+  const key = JSON.stringify([width, widest, sorted.map((n) => [n.id, n.kind]), pairs]);
+  if (last?.key !== key) last = { key, result: arrange(sorted, pairs, width, widest) };
   return last.result;
 }
 
@@ -89,7 +112,7 @@ export function layout(nodes, links, width) {
 // the Coordinator's trunk beside the inner side of each column, an elbow from an
 // agent to its workers, and a lane on the outer side from a project to its agents.
 // No line has to be searched for: each runs where no node is.
-function arrange(nodes, links, width) {
+function arrange(nodes, links, width, widest) {
   const byId = new Map(nodes.map((n) => [n.id, { id: n.id, kind: n.kind, projects: [], agents: [], workers: [] }]));
   for (const [a, b] of links) {
     const from = byId.get(a), to = byId.get(b);
@@ -127,7 +150,7 @@ function arrange(nodes, links, width) {
   const most = (width - (cols > 1 ? GUTTER : 0) - cols * NARROWEST) / 2;
   const margin = Math.max(16, Math.min(most, STUB + (lanes.count - 1) * LANE + 4));
   const pitch = lanes.count > 1 ? Math.min(LANE, (margin - STUB - 2) / (lanes.count - 1)) : 0;
-  const wide = cols > 1 ? Math.min(NODE_WIDTH, (width - GUTTER - 2 * margin) / 2) : Math.min(NODE_WIDTH, width - 2 * margin);
+  const wide = Math.min(widest, cols > 1 ? (width - GUTTER - 2 * margin) / 2 : width - 2 * margin);
   // `out` points from a column to its outer side, where the lanes are.
   const columns = cols > 1
     ? [{ x: width / 2 - GUTTER / 2 - wide, out: -1 }, { x: width / 2 + GUTTER / 2, out: 1 }]

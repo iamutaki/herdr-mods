@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued, CHOICE_KEYS, codexAccounts, accountsOf, accountFolder, safeName, fileName, taskAttachments, TASK, recordOf, savedChoice, taskRoles } from "./core.js";
+import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, agentModels, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued, CHOICE_KEYS, codexAccounts, accountsOf, accountFolder, safeName, fileName, taskAttachments, TASK, recordOf, savedChoice, taskRoles } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -612,6 +612,14 @@ test("an agent or model that is not text is left out of a task's agents", () => 
     assert.deepEqual(taskAgents({ roles: { coordinator: { agent: "claude", model: odd }, developer } }), without);
     assert.deepEqual(taskAgents({ roles: { coordinator: { agent: odd } } }), []);
   }
+});
+
+test("the models of each agent are listed once, in role order", () => {
+  const roles = { maintainer: { agent: "claude", model: "haiku" }, reviewer: { agent: "claude", model: "opus" }, tester: { agent: "claude", model: "sonnet" }, developer: { agent: "codex", model: " a\n b " }, coordinator: { agent: "claude", model: "opus" } };
+  assert.deepEqual([...agentModels({ roles })], [["claude", "opus, sonnet, haiku"], ["codex", "a b"]]);
+  for (const model of [undefined, "", " \n ", 5, { toString: 1 }, ["opus"]]) assert.deepEqual([...agentModels({ roles: { coordinator: { agent: "claude", model } } })], []);
+  for (const agent of [undefined, "vim", "toString", ["claude"], { toString: 1 }]) assert.deepEqual([...agentModels({ roles: { coordinator: { agent, model: "opus" } } })], []);
+  for (const odd of [undefined, null, "x", { coordinator: null }]) assert.deepEqual([...agentModels({ roles: odd })], []);
 });
 
 const NOW = Date.parse("2026-06-15T00:00:00Z");

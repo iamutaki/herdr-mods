@@ -38,9 +38,13 @@ And replace the `sheet` children, `main` and `panel`, with these two. The first 
 
 Without the panel, the button opens Task Center as a window.
 
+## Agents and models
+
+A task's card and its row under **Completed** show each agent chosen for the task with its icon, name, and models, such as `Claude Code · opus, sonnet`. Without a chosen model, only the name shows. Point at them to see which roles each agent has.
+
 ## The dashboard's graph
 
-Under **Agents**, the dashboard draws a graph with the coordinator in the middle, linked to the agent of each task that is running or needs approval. Each agent is linked to its projects and to the workers it started that are still running. A project has one node, so everyone working on it is connected there. Tasks that share a terminal share one agent. A task from another computer says where it runs and shows no workers. Click an agent to open its task's page.
+Under **Agents**, the dashboard draws a graph with the coordinator in the middle, linked to the agent of each task that is running or needs approval. Each agent is linked to its projects and to the workers it started that are still running. A project has one node, so everyone working on it is connected there. Tasks that share a terminal share one agent. An agent shows the model chosen for its coordinator, as in `Claude Code · opus`. A worker shows a model only when its agent has one task, its name says one role (developer, tester, reviewer, or maintainer), and that role uses the same agent. In a narrow window a node's tooltip has what does not fit. A task from another computer says where it runs and shows no workers. Click an agent to open its task's page.
 
 The lines run at right angles and never under a node. The thick grey line is the coordinator's, a dashed one goes from an agent down to its workers, and one in the accent color goes from a project, beside the column, to each of its agents. They do not cross, except where agents share several projects in a complicated way.
 

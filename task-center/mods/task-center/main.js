@@ -11,7 +11,7 @@
 import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, taskRoles, savedChoice, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, added, liveWorkers, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
+import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, taskRoles, savedChoice, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, agentModels, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, added, liveWorkers, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
 import { graph, layout as graphLayout } from "./graph.js";
 import { hasPath, listFiles, matchFiles, mentionAt, movedAt, replaceMention } from "./mention.js";
 import { repoName, sync } from "./sync.js";
@@ -27,6 +27,12 @@ const UNSAVED = "task-center.unsaved";
 const icon = (name) => svg(`mods/task-center/${name}.svg`);
 // Herdr's own icons.
 const chrome = (name) => svg(`mods/workspace-chrome/${name}.svg`);
+// An agent's name and its model, side by side. Where both don't fit, the name is
+// cut first: the icon says it too.
+const nameAndModel = (name, model) => [
+  div().min_w(0).truncate().child(name),
+  ...(model ? [div().flex_none().max_w("100%").truncate().child(`· ${model}`)] : []),
+];
 const ROLES = [
   ["coordinator", "Coordinator", () => chrome("layers")],
   ["developer", "Developer", () => chrome("terminal")],
@@ -635,13 +641,14 @@ export default class TaskCenter extends View {
       return node.id;
     };
     const root = add("root", { id: "tc-graph-root", glyph: chrome("layers").size(13).flex_none().text_color(t.muted), name: "Coordinator", tip: this.folder ? tilde(this.folder) : undefined });
-    for (const { tasks, lead, agent, projects, workers } of agents) {
+    for (const { tasks, lead, agent, model, projects, workers } of agents) {
       const from = add("agent", {
         id: `tc-graph-agent-${tasks[0].task.id}`,
         glyph: this.graphIcon(agent),
         name: tasks.length > 1 ? `${tasks.length} tasks` : lead.task.title,
         tip: tasks.map((p) => p.task.title).join(", "),
         who: AGENTS[agent]?.label,
+        model,
         state: lead,
         flow: lead.live ? flowOf(lead) : undefined,
         onClick: (_e, cx) => this.show(lead.page, cx),
@@ -649,7 +656,7 @@ export default class TaskCenter extends View {
       links.push([root, from]);
       for (const name of projects) links.push([from, add("project", { id: `tc-graph-project-${name}`, glyph: chrome("folder").size(13).flex_none().text_color(t.muted), name })]);
       for (const w of workers) {
-        const id = add("worker", { id: `tc-graph-worker-${w.address}`, glyph: this.graphIcon(w.agent), name: w.name ?? AGENTS[w.agent]?.label ?? w.address, who: AGENTS[w.agent]?.label, state: w.status, flow: flowOf(w.status) });
+        const id = add("worker", { id: `tc-graph-worker-${w.address}`, glyph: this.graphIcon(w.agent), name: w.name ?? AGENTS[w.agent]?.label ?? w.address, who: AGENTS[w.agent]?.label, model: w.model, state: w.status, flow: flowOf(w.status) });
         links.push([from, id]);
       }
     }
@@ -661,7 +668,8 @@ export default class TaskCenter extends View {
   }
 
   graphView(t, nodes, links, width) {
-    const { at, height, nodeHeight, lines: routes } = graphLayout([...nodes].map(([id, { kind }]) => ({ id, kind })), links, width);
+    const models = [...nodes.values()].some(({ node }) => node.model);
+    const { at, height, nodeHeight, lines: routes } = graphLayout([...nodes].map(([id, { kind }]) => ({ id, kind })), links, width, models);
     // The Coordinator's lines are the widest, a project's have its border's color,
     // and an agent's to its workers are dashed.
     const kindOf = ([a, b]) => (nodes.get(a).kind === "root" ? "root" : nodes.get(b).kind);
@@ -724,11 +732,11 @@ export default class TaskCenter extends View {
   }
 
   // One or two short lines: the name, then who it is and how it is doing.
-  graphNode(t, { id, glyph, name, tip = name, who, state, onClick }, graphWidth) {
+  graphNode(t, { id, glyph, name, tip = name, who, model, state, onClick }, graphWidth) {
     // Below a full node and its two margins, reserve the second line for the status.
     const tight = state && graphWidth < 204;
     return h_flex().id(id).flex_none().min_w(0).px(tight ? 4 : 8).gap(tight ? 4 : 7).items_center().rounded(8).bg(t.surface).border_1().border_color(t.border)
-      .tooltip([tip, who, state?.label].filter(Boolean).join(" · "))
+      .tooltip([tip, who, model, state?.label].filter(Boolean).join(" · "))
       .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
       .child(glyph)
       .child(v_flex().flex_1().min_w(0)
@@ -738,7 +746,9 @@ export default class TaskCenter extends View {
           .child(this.statusMark(t, state))
           // The agent gets only the room the status leaves: the icon names it too.
           .child(div().min_w(0).truncate().child(state.label))
-          .children(who && !tight ? [div().flex_1().flex_basis(0).min_w(0).truncate().child(`· ${who}`)] : [])] : []));
+          .children(!who || tight ? [] : [model
+            ? h_flex().flex_1().flex_basis(0).min_w(0).gap(4).children(nameAndModel(`· ${who}`, model))
+            : div().flex_1().flex_basis(0).min_w(0).truncate().child(`· ${who}`)])] : []));
   }
 
   // Completed tasks of the last 7 days, one column a day.
@@ -2146,13 +2156,17 @@ export default class TaskCenter extends View {
     return (tint ? svg(`icons/${name}.svg`) : image(`icons/${name}.svg`)).size(13).flex_none();
   }
 
-  // The agents of a task, one icon each.
-  taskIcons(t, task, terms) {
+  // The agents of a task, each with its icon, name, and models, on as many lines
+  // as they need. The roles are in the tooltip.
+  taskAgentLabels(t, task, terms) {
     const agents = taskAgents(task, this.terminal(task, terms)?.app);
     if (!agents.length) return [];
-    return [h_flex().id(`tc-agents-of-${task.id}`).flex_none().gap(4).items_center().text_color(t.foreground)
+    const models = agentModels(task);
+    return [h_flex().id(`tc-agents-of-${task.id}`).flex_none().min_w(0).flex_wrap().gap_x(10).gap_y(2).text_size(11.5).text_color(t.foreground)
       .tooltip(agents.map(({ agent, roles }) => `${AGENTS[agent].label}: ${roles.join(", ")}`).join(". "))
-      .children(agents.map(({ agent }) => this.agentIcon(agent)))];
+      .children(agents.map(({ agent }) => h_flex().min_w(0).max_w("100%").gap(4).items_center()
+        .child(this.agentIcon(agent))
+        .child(h_flex().min_w(0).gap(4).text_color(t.muted).children(nameAndModel(AGENTS[agent].label, models.get(agent))))))];
   }
 
   // A small glyph on a colored tile, as in a settings sidebar.
@@ -2200,12 +2214,13 @@ export default class TaskCenter extends View {
   }
 
   // A two-line row with something at its right end.
-  item(t, glyph, title, sub, right, picture = null) {
+  item(t, glyph, title, sub, right, picture = null, below = []) {
     return h_flex().flex_none().px(12).py(8).gap(10).items_center()
       .children(glyph ? [glyph.size(15).flex_none().text_color(t.muted)] : picture ? [picture] : [])
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(this.title(title))
-        .child(div().truncate().text_size(11.5).text_color(t.muted).child(sub)))
+        .child(div().truncate().text_size(11.5).text_color(t.muted).child(sub))
+        .children(below))
       .children(right);
   }
 
@@ -2370,20 +2385,19 @@ export default class TaskCenter extends View {
     return [this.card(t, list.map(({ task, label, live }) => {
       const when = timeLabel(task.finished) || label;
       const compact = this.compact();
-      // Too narrow for icons beside the text: each gets its own line.
+      // Too narrow for the dot and time beside the text: each gets its own line.
       if (this.narrow()) {
         const line = (text) => div().truncate().text_size(11.5).text_color(t.muted).child(text);
         return v_flex().flex_none().px(12).py(8).gap(2)
           .child(h_flex().gap(6).items_center().child(div().flex_1().min_w(0).child(this.title(task.title))).children(live ? [this.openButton(t, task).mr(-6)] : []))
           .child(line(when))
           .children([task.project, task.note].filter(Boolean).map(line))
-          .children(this.taskIcons(t, task, terms));
+          .children(this.taskAgentLabels(t, task, terms));
       }
       return this.item(t, null, task.title, [compact && when, task.project, task.note || (compact ? "" : label)].filter(Boolean).join(" · "), [
-        ...this.taskIcons(t, task, terms),
         ...(compact ? [] : [h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(when)]),
         ...(live ? [this.openButton(t, task)] : []),
-      ]);
+      ], null, this.taskAgentLabels(t, task, terms));
     })), ...older];
   }
 
@@ -2481,12 +2495,10 @@ export default class TaskCenter extends View {
           .child(this.statusMark(t, placed))
           // Too narrow for one line: the project goes under the title.
           .children(this.compact()
-            ? [v_flex().flex_1().min_w(0).child(this.title(task.title).font_medium())
-              .children(this.narrow()
-                ? [place(), ...this.taskIcons(t, task, terms)]
-                : [h_flex().gap(6).items_center().children(this.taskIcons(t, task, terms)).child(place().flex_1())])]
-            : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), ...this.taskIcons(t, task, terms), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
+            ? [v_flex().flex_1().min_w(0).child(this.title(task.title).font_medium()).child(place())]
+            : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
           .children(live ? [this.openButton(t, task, worker).mr(-6)] : []))
+        .children(this.taskAgentLabels(t, task, terms))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
         .when(label === "Unknown" && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(placed.gone
           // The agent is confirmed gone: what is left of its terminal can be ended.

@@ -68,6 +68,40 @@ test("broken values in task files don't throw", () => {
   assert.deepEqual(agents.map((a) => [a.projects, a.workers, a.agent]), Array(4).fill([[], [], undefined]));
 });
 
+const chosen = { coordinator: { agent: "claude", model: "opus" }, developer: { agent: "claude", model: "sonnet" }, tester: { agent: "codex", model: "gpt" }, reviewer: { agent: "claude" }, maintainer: { agent: "claude", model: "haiku" } };
+// The models of the workers with these names, of one task with these roles.
+const workerModels = (names, roles = chosen, app = "claude-code") =>
+  build([{ terminal: "t1", roles }], [term("t1"), ...names.map((name, i) => term(`w${i}`, { parent: "t1", name, report: { app } }))])[0].workers.map((w) => w.model);
+
+test("the agent has the coordinator's chosen model", () => {
+  const model = (roles) => build([{ terminal: "t1", roles }], [term("t1")])[0].model;
+  assert.equal(model(chosen), "opus");
+  // No model, no chosen coordinator (only the terminal's program), and an odd one.
+  for (const roles of [undefined, { coordinator: { agent: "claude" } }, { coordinator: { model: "opus" } }, { coordinator: { agent: "vim", model: "opus" } }, { coordinator: { agent: "claude", model: { toString: 1 } } }]) {
+    const [a] = build([{ terminal: "t1", roles }], [term("t1")]);
+    assert.deepEqual([a.agent, "model" in a], ["claude", false]);
+  }
+});
+test("a worker named by one role has that role's model", () => {
+  assert.deepEqual(workerModels(["developer", "i10-maintainer-final", "Developer_2", "developer developer"]), ["sonnet", "haiku", "sonnet", "sonnet"]);
+  assert.deepEqual(workerModels(["tester"], chosen, "codex"), ["gpt"]);
+});
+test("a worker that cannot be matched has no model", () => {
+  const none = (models) => assert.deepEqual(models, models.map(() => undefined));
+  assert.deepEqual(workerModels(["developer"]), ["sonnet"]); // matching works at all
+  // Not a role's whole word, two roles, the coordinator's, or no name.
+  none(workerModels(["dev", "fix-review", "developers", "developer2", "developer-maintainer", "coordinator", "", null]));
+  // The role's agent is not the worker's, or the role has no model or no agent.
+  none(workerModels(["tester"]));
+  none(workerModels(["reviewer"]));
+  none(workerModels(["developer"], {}));
+  none(workerModels(["developer"], { developer: { model: "opus" } }, "vim"));
+  none(workerModels(["developer"], { developer: { agent: "claude", model: ["opus"] } }));
+  // Several tasks in the agent's terminal.
+  const [shared] = build([{ terminal: "t1", roles: chosen }, { terminal: "t1", roles: chosen }], [term("t1"), term("w", { parent: "t1", name: "developer" })]);
+  assert.equal("model" in shared.workers[0], false);
+});
+
 // A graph as main.js links it. `shape`: one [projects, workers] for each agent.
 function linked(shape) {
   const nodes = [{ id: "tc-graph-root", kind: "root" }], links = [], seen = new Set();
