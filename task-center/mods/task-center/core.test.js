@@ -604,6 +604,16 @@ test("names the agents of a task once, coordinator first", () => {
   }
 });
 
+test("an agent or model that is not text is left out of a task's agents", () => {
+  const developer = { agent: "opencode" };
+  const without = [{ agent: "claude", roles: ["Coordinator"] }, { agent: "opencode", roles: ["Developer"] }];
+  for (const odd of [{ toString: 1 }, [{ toString: 1 }], ["claude"]]) {
+    assert.deepEqual(taskAgents({ roles: { coordinator: { agent: odd }, developer } }, "claude-code"), without);
+    assert.deepEqual(taskAgents({ roles: { coordinator: { agent: "claude", model: odd }, developer } }), without);
+    assert.deepEqual(taskAgents({ roles: { coordinator: { agent: odd } } }), []);
+  }
+});
+
 const NOW = Date.parse("2026-06-15T00:00:00Z");
 const ago = (days, ms = 0) => new Date(NOW - days * 86400000 - ms).toISOString();
 

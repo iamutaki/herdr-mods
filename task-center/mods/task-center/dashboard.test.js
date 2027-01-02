@@ -785,6 +785,32 @@ test("a saved account that is not text is never used: Resume takes the project d
   }
 });
 
+test("a saved agent or model that is not text stops no page", async () => {
+  const odd = [{ toString: 1 }, [{ toString: 1 }]].flatMap((value) => ["agent", "model"].flatMap((part) =>
+    ["coordinator", "developer", "tester", "reviewer", "maintainer"].map((role) => ({ coordinator: { agent: "claude" }, [role]: { agent: "claude", [part]: value } }))));
+  for (const [state, page, action] of [["running", "running", "recover"], ["approval", "approval", "recover"], ["failed", "failed", "resume"], ["done", "done"]]) {
+    const extra = state === "done" ? { finished: now } : state === "failed" ? { terminal: "t1" } : {};
+    const tasks = Object.fromEntries(odd.map((roles, i) => [`2-${i}`, task(state, i, { ...extra, roles })]));
+    tasks["1-valid"] = task(state, "valid", { ...extra, roles: { coordinator: { agent: "claude", model: "opus" } } });
+    const v = await boot({ tasks, terminals: exited() });
+    assert.ok(byId(v, "tc-stat-approval"), state);
+    await click(v, `tc-page-${page}`);
+    // Only a task whose coordinator's agent is odd has no agent left to show.
+    assert.equal(ids(v, "tc-agents-of-").length, odd.length + 1 - 2, state);
+    assert.equal(byId(v, "tc-agents-of-1-valid").a.tooltip, "Claude Code: Coordinator (opus)", state);
+    if (!action) continue;
+    assert.ok(byId(v, `tc-${action}-1-valid`), state);
+    // Opening the form waits for nothing, so this skips click's wait for idle.
+    const toggle = (i) => byId(v, `tc-${action}-2-${i}`).a.on_click({}, cx);
+    for (const i of odd.keys()) {
+      toggle(i);
+      assert.ok(byId(v, "tc-resume.agent"), `${state} ${JSON.stringify(odd[i])}`);
+      toggle(i);
+      assert.equal(byId(v, "tc-resume.agent"), undefined);
+    }
+  }
+});
+
 test("Usage reads the default home and each account, and one that fails hides no other", async () => {
   const v = await withAccounts();
   const resets_at = Math.floor(Date.now() / 1000) + 3600;

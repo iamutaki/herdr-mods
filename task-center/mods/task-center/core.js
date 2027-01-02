@@ -707,13 +707,15 @@ export const taskMentions = (mentions) => (Array.isArray(mentions) ? mentions : 
 // itself: `app`, what runs in its terminal, is that coordinator.
 export function taskAgents(task, app) {
   const own = app?.replace(/-(code|agent|cli)$/, "");
-  const roles = Object.hasOwn(AGENTS, task.roles?.coordinator?.agent ?? "") || !Object.hasOwn(AGENTS, own ?? "")
+  // Agents write task files: a value that is not text must not stop the page.
+  const known = (agent) => typeof agent === "string" && Object.hasOwn(AGENTS, agent);
+  const roles = known(task.roles?.coordinator?.agent) || !known(own)
     ? task.roles : { ...task.roles, coordinator: { agent: own } };
   const found = [];
   for (const role of ROLE_KEYS) {
     const { agent, model, account } = roles?.[role] ?? {};
-    if (!Object.hasOwn(AGENTS, agent ?? "")) continue;
-    const detail = [model, AGENTS[agent].env && typeof account === "string" && account ? `account ${account}` : ""].filter(Boolean).join(", ");
+    if (!known(agent)) continue;
+    const detail = [typeof model === "string" ? model : "", AGENTS[agent].env && typeof account === "string" && account ? `account ${account}` : ""].filter(Boolean).join(", ");
     const text = `${role[0].toUpperCase()}${role.slice(1)}${detail ? ` (${detail})` : ""}`;
     const same = found.find((f) => f.agent === agent);
     if (same) same.roles.push(text);
