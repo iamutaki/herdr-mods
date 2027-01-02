@@ -610,10 +610,10 @@ export default class TaskCenter extends View {
     const row = (items) => h_flex().flex_none().gap(compact ? 6 : 8).children(items);
     return [
       ...(narrow ? [v_flex().flex_none().gap(6).child(row(stats.slice(0, 2))).child(row(stats.slice(2)))] : [row(stats)]),
-      list("approval", "Needs Approval", approval),
-      list("running", "Running", running),
-      ...(failed.length ? [list("failed", "Failed", failed)] : []),
       this.graphSection(t, placed),
+      list("running", "Running", running),
+      list("approval", "Needs Approval", approval),
+      ...(failed.length ? [list("failed", "Failed", failed)] : []),
       this.doneChart(t, done.map((p) => p.task)),
       ...(limits.length ? [(narrow ? v_flex().gap(4) : h_flex().gap(10).items_center()).flex_none().px(4).text_size(11.5).text_color(t.muted)
         .child(div().when(!narrow, (el) => el.flex_1().min_w(0)).truncate().child("Plan limits"))

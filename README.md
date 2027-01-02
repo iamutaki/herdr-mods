@@ -9,7 +9,7 @@ Give a coding task to a team of AI agents, answer their questions, and follow th
 - **You choose who does what.** Pick the agent, model, and effort for the coordinator, developer, tester, and reviewer.
 - **You can use several Codex accounts.** Name them once, then [choose one for each role](task-center/README.md#codex-accounts).
 - **Each project remembers its agents.** Choose the project, describe the work, and start.
-- **You see when you are needed.** The dashboard lists tasks that wait for you first, then running ones.
+- **You see when you are needed.** The dashboard shows the graph of agents, then running tasks, then the ones that wait for you.
 - **You see who does what.** A graph on the dashboard links the coordinator, the agent of each running or waiting task, its project, and its workers, with their status and the flow between them.
 - **Work can continue after an agent stops.** Resume from the last checkpoint, with the same agent or another one.
 - **You see your limits.** 5-hour and weekly use of Claude Code and Codex, and when they reset.

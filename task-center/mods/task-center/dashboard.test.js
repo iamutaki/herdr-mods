@@ -49,6 +49,17 @@ test("counts match lists, limit of 3, every link", async () => {
     else assert.match(body(v), new RegExp(`last 7 days\\|${m}\\|`));
   }
 });
+test("dashboard sections: stats, graph, Running, Needs Approval, Failed, chart, limits", async () => {
+  for (const failed of [0, 1]) {
+    const v = await boot({ tasks: { ...many("approval", 1), ...many("running", 1), ...many("failed", failed) }, settings: ON, usage: usage(10, 20) });
+    const isStats = (n) => n?.kids?.some((k) => k?.a?.id === "tc-stat-approval");
+    const page = walk(byId(v, "tc-body")).find((n) => n.kids.some(isStats));
+    const sections = page.kids.slice(page.kids.findIndex(isStats) + 1);
+    const names = sections.map((s) => text(s).split("|")[0]);
+    assert.match(names.at(-2), /last 7 days/);
+    assert.deepEqual(names.toSpliced(-2, 1), ["Agents", "Running", "Needs Approval", ...(failed ? ["Failed"] : []), "Plan limits"]);
+  }
+});
 test("Show all count, order, live states, broken file, long title", async () => {
   const long = "x".repeat(400);
   const v = await boot({ terminals: [{ address: "t1", state: "live", status: "working", labels: {} }, { address: "t2", state: "live", status: "blocked", labels: {} }],
