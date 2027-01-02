@@ -5028,3 +5028,24 @@ test("Resume stops and saves nothing when the launch can't be prepared", async (
     assert.deepEqual([kills(), savedTask(), tabs()], [[], before, []], mode);
   }
 });
+
+test("a recovery whose launch can't be prepared saves nothing and can be tried again", async () => {
+  const v = await boot({ tasks: { "1-a": task("running", 1, { roles: { coordinator: HAIKU } }) } });
+  const projects = `${G.home}/coord/projects.yaml`;
+  writeFileSync(projects, yaml(["alpha"]).replace("  developer:\n    agent: claude\n", "  developer:\n    agent: claude\n    model:\n      a: 1\n"));
+  await v.loadRegistry();
+  G.termFor = (a) => root("t2", a.name);
+  await click(v, "tc-page-running");
+  await click(v, "tc-recover-1-a");
+  const before = savedTask();
+  await click(v, "tc-recover-go-1-a");
+  assert.ok(v.error);
+  assert.deepEqual([savedTask(), tabs()], [before, []]);
+  writeFileSync(projects, yaml(["alpha"]));
+  await v.loadRegistry();
+  await click(v, "tc-recover-1-a");
+  await click(v, "tc-recover-go-1-a");
+  assert.equal(v.error, null);
+  assert.equal(tabs().length, 1);
+  assert.equal(JSON.parse(savedTask()).terminal, "t2");
+});
