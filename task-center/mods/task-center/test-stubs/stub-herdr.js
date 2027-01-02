@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
-export const G = { shared: {}, props: {}, layout: null, terminals: [], listed: null, runs: [], writes: [], home: "", termFor: null, pick: null };
+export const G = { shared: {}, props: {}, layout: null, terminals: [], listed: null, runs: [], writes: [], home: "", reads: 0, termFor: null, pick: null };
 export const appHome = () => `${G.home}/apphome`, home = () => G.home, props = () => G.props, layout = () => G.layout;
 export const checking = () => false, closeOverlay = (o) => G.runs.push(["closeOverlay", o]);
 export const busy = { n: 0 };
@@ -20,7 +20,7 @@ export const run = (name, args) => { G.runs.push([name, args]); if (name === "ta
 export const setShared = (k, v) => { G.shared[k] = v; }, shared = (k) => G.shared[k];
 // Unless a test says otherwise, only a terminal nothing started has a pane.
 export const panes = () => G.panes ?? G.terminals.filter((t) => !t.parent).map((t) => ({ terminal: t.address }));
-export const terminals = () => G.terminals, theme = () => new Proxy({}, { get: (_t, k) => k });
+export const terminals = () => { G.reads++; return G.terminals; }, theme = () => new Proxy({}, { get: (_t, k) => k });
 // G.changed() reports a change in the watched folder.
 export const watchFolder = () => { let ok; const watch = Object.assign(new Promise((done) => { ok = done; }), { cancel() { ok(); } }); G.changed = ok; return watch; };
 export const window = () => ({ visible: true });

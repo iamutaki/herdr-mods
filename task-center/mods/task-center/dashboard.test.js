@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, truncateSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { register } from "node:module";
-import { MODES, parseYamlMaps } from "./core.js";
+import vm from "node:vm";
+import { MODES, parseYamlMaps, tabName } from "./core.js";
 register("./test-stubs/hooks.mjs", import.meta.url);
 const { boot, render, byId, ids, click, body, G, walk, text, cx, idle, timers, yaml } = await import("./test-stubs/lib.js");
 const { exec } = await import("./test-stubs/stub-herdr.js");
@@ -4699,4 +4700,102 @@ test("Stop confirmation that stopped applying does not come back by itself", asy
   assert.equal(byId(v, "tc-stop-go-one"), undefined);
   await click(v, "tc-stop-one");
   assert.ok(byId(v, "tc-stop-go-one"));
+});
+
+// Herdr rebuilds the list on every call and interrupts a slow render.
+const reads = (v) => { G.reads = 0; render(v); return G.reads; };
+const own = (address, title, status, extra) => ({ address, state: "live", status, labels: { where: `s / ${tabName({ project: "alpha", title })}` }, ...extra });
+
+test("a render reads Herdr's terminals once", async () => {
+  const states = ["approval", "running", "failed", "done"];
+  const tasks = {}, terminals = [];
+  for (let i = 0; i < 64; i++) {
+    const state = states[i % 4], title = `${state} task ${i}`, address = `t${i}`;
+    // Of each state: with its agent and a worker, and without a terminal here.
+    const open = i % 8 < 4;
+    tasks[`202601${String(i).padStart(2, "0")}-${state}`] = task(state, i, { terminal: open || i % 16 < 8 ? address : null, roles: { coordinator: { agent: "claude" } }, finished: now });
+    if (open) terminals.push(own(address, title, i % 3 ? "idle" : "working"), { address: `w${i}`, parent: address, state: "live", status: i % 16 < 8 ? "working" : "blocked", labels: {} });
+  }
+  const v = await boot({ tasks, terminals });
+  for (const page of ["dashboard", "running", "approval", "failed", "done", "usage", "new", "projects", "workers", "settings"]) {
+    await click(v, `tc-page-${page}`);
+    assert.ok(reads(v) <= 1, `${page}: ${G.reads} reads`);
+  }
+  // The open forms of a card read the list too.
+  await click(v, "tc-page-running");
+  for (const prefix of ["tc-stop-", "tc-context-", "tc-resume-"]) {
+    const [id] = ids(v, prefix);
+    assert.ok(id, prefix);
+    await click(v, id);
+    assert.ok(reads(v) <= 1, `${id}: ${G.reads} reads`);
+  }
+  const button = await boot({ tasks, terminals, props: { part: "button" } });
+  assert.ok(byId(button, "tc-button"));
+  assert.ok(reads(button) <= 1, `button: ${G.reads} reads`);
+});
+
+test("a click after a render, and the next render, see changed terminals", async () => {
+  for (const threw of [false, true]) {
+    const live = own("t1", "running task 1", "idle");
+    const v = await boot({ tasks: { "20260101-a": task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } }) }, terminals: [live] });
+    await click(v, "tc-page-running");
+    await click(v, "tc-stop-20260101-a");
+    const go = byId(v, "tc-stop-go-20260101-a");
+    if (threw) {
+      v.tasksPage = () => { throw new Error("broken page"); };
+      assert.throws(() => render(v), /broken page/);
+      delete v.tasksPage;
+    }
+    // The agent's terminal now belongs to another one: it may not be ended.
+    G.terminals = [{ ...live, parent: "t0" }];
+    go.a.on_click({}, cx);
+    await idle();
+    assert.deepEqual(G.runs.filter((r) => r[1]?.[0] === "kill"), []);
+    assert.match(v.error, /nothing was stopped/);
+    assert.equal(byId(v, "tc-stop-20260101-a"), undefined);
+  }
+});
+
+// Herdr's interrupt cannot be caught and skips `finally`, as a vm timeout does.
+const interrupted = (v) => {
+  let drawing = false;
+  v.tasksPage = () => { drawing = true; for (;;); };
+  globalThis.interruptedRender = () => render(v);
+  assert.throws(() => vm.runInThisContext("interruptedRender()", { timeout: 500 }), { code: "ERR_SCRIPT_EXECUTION_TIMEOUT" });
+  assert.ok(drawing);
+  delete globalThis.interruptedRender;
+  delete v.tasksPage;
+};
+
+test("after an interrupted render, Stop and Send context see changed terminals", async () => {
+  const live = own("t1", "running task 1", "working");
+  const boot1 = async () => {
+    const v = await boot({ tasks: { "20260101-a": task("running", 1, { terminal: "t1", roles: { coordinator: { agent: "claude" } } }) }, terminals: [live] });
+    await click(v, "tc-page-running");
+    return v;
+  };
+  const sent = (verb) => G.runs.filter((r) => r[1]?.[0] === verb);
+
+  const stopping = await boot1();
+  await click(stopping, "tc-stop-20260101-a");
+  const stop = byId(stopping, "tc-stop-go-20260101-a");
+  interrupted(stopping);
+  // The terminal now belongs to another one: it may not be ended.
+  G.terminals = [{ ...live, parent: "t0" }];
+  stop.a.on_click({}, cx);
+  await idle();
+  assert.deepEqual(sent("kill"), []);
+  assert.match(stopping.error, /nothing was stopped/);
+
+  const adding = await boot1();
+  await click(adding, "tc-context-20260101-a");
+  adding.context.set_value("more");
+  const send = byId(adding, "tc-context-send-20260101-a");
+  interrupted(adding);
+  // The agent left a plain shell, which would run the text.
+  G.terminals = [{ ...live, status: undefined }];
+  send.a.on_click({}, cx);
+  await idle();
+  assert.deepEqual(sent("send"), []);
+  assert.match(adding.error, /Not sent/);
 });

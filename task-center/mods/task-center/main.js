@@ -578,7 +578,7 @@ export default class TaskCenter extends View {
 
   // Dashboard
 
-  dashboardPage(t, placed) {
+  dashboardPage(t, placed, terms) {
     const compact = this.compact();
     const narrow = this.narrow();
     const of = (page) => placed.filter((p) => p.page === page);
@@ -610,7 +610,7 @@ export default class TaskCenter extends View {
     const row = (items) => h_flex().flex_none().gap(compact ? 6 : 8).children(items);
     return [
       ...(narrow ? [v_flex().flex_none().gap(6).child(row(stats.slice(0, 2))).child(row(stats.slice(2)))] : [row(stats)]),
-      this.graphSection(t, placed),
+      this.graphSection(t, placed, terms),
       list("running", "Running", running),
       list("approval", "Needs Approval", approval),
       ...(failed.length ? [list("failed", "Failed", failed)] : []),
@@ -625,8 +625,8 @@ export default class TaskCenter extends View {
 
   // The Coordinator in the middle, agents, workers, and one node for each
   // project, laid out in two dimensions: nodes over lines that are painted once.
-  graphSection(t, placed) {
-    const agents = graph(placed.filter((p) => p.page === "approval" || p.page === "running"), terminals(), (task) => this.elsewhere(task));
+  graphSection(t, placed, terms) {
+    const agents = graph(placed.filter((p) => p.page === "approval" || p.page === "running"), terms, (task) => this.elsewhere(task));
     const nodes = new Map();
     const links = [];
     const add = (kind, node) => {
@@ -1164,17 +1164,21 @@ export default class TaskCenter extends View {
     return true;
   }
 
-  terminal(task) {
+  // `terms`, here and below: the terminals render() read, as the host rebuilds
+  // the list on each call and Herdr interrupts a slow render. Everyone else
+  // leaves it out and gets a fresh list. Never keep it: an interrupted render
+  // skips `finally`, so a kept list would stay and decide later actions.
+  terminal(task, terms = terminals()) {
     // Another computer's terminal address can match one here.
     if (!task.terminal || this.elsewhere(task)) return;
-    const found = terminals().filter((t) => t.address === task.terminal);
+    const found = terms.filter((t) => t.address === task.terminal);
     if (found.length) return found.length === 1 ? found[0] : undefined;
     if (this.history.get(task.terminal)?.finished) return { state: "finished" };
   }
 
   // Herdr has no such terminal, live or finished: its agent cannot come back.
-  gone(task) {
-    return !this.terminal(task) && this.history.get(task.terminal)?.gone === true;
+  gone(task, terms = terminals()) {
+    return !this.terminal(task, terms) && this.history.get(task.terminal)?.gone === true;
   }
 
   sameTask(task, current) {
@@ -1577,19 +1581,19 @@ export default class TaskCenter extends View {
   }
 
   // Never replace a working agent.
-  resumeMode(task) {
+  resumeMode(task, terms = terminals()) {
     if (!this.registry || task.broken || task.state === "done" || this.starting === task.file) return;
     if (this.elsewhere(task)) return "remote";
-    const old = this.terminal(task);
+    const old = this.terminal(task, terms);
     if (old?.state === "finished") return "stopped";
     if (old?.state === "live") return ["idle", "done", "blocked", "error"].includes(old.status) && this.owns(task, old) ? "replace" : undefined;
-    if (this.canRecover(task)) return "recover";
+    if (this.canRecover(task, terms)) return "recover";
   }
 
   // A same-name tab is a reason to wait, never proof of ownership.
-  canRecover(task) {
+  canRecover(task, terms = terminals()) {
     const name = tabName(task);
-    return !this.history.get(task.terminal)?.present && !terminals().some((t) => t.address === task.terminal || (t.state !== "finished" && matchesTab(t, name)));
+    return !this.history.get(task.terminal)?.present && !terms.some((t) => t.address === task.terminal || (t.state !== "finished" && matchesTab(t, name)));
   }
 
   toggleResume(task, mode, cx) {
@@ -1788,19 +1792,19 @@ export default class TaskCenter extends View {
   }
 
   // Stop is offered also to a working agent, and to a shell an agent left behind.
-  canStop(task) {
-    return !this.starting && !task.broken && task.state !== "done" && !this.elsewhere(task) && this.owns(task, this.terminal(task));
+  canStop(task, terms = terminals()) {
+    return !this.starting && !task.broken && task.state !== "done" && !this.elsewhere(task) && this.owns(task, this.terminal(task, terms));
   }
 
   // Whether `task`, as it is now, is still what the Stop confirmation was opened for.
-  stillStops(form, task) {
-    return Boolean(task) && task.terminal === form.terminal && task.state === form.state && this.canStop(task);
+  stillStops(form, task, terms = terminals()) {
+    return Boolean(task) && task.terminal === form.terminal && task.state === form.state && this.canStop(task, terms);
   }
 
   // The open Stop confirmation of this task, unless it no longer applies.
-  confirming(task) {
+  confirming(task, terms = terminals()) {
     const form = this.stopping;
-    return task && form?.file === task.file && this.stillStops(form, task) ? form : null;
+    return task && form?.file === task.file && this.stillStops(form, task, terms) ? form : null;
   }
 
   // So that it does not come back when the task qualifies again.
@@ -1838,8 +1842,8 @@ export default class TaskCenter extends View {
   }
 
   // Only an agent that reports a status: a plain shell would run the text as a command.
-  takesContext({ task, page, live, canReply }) {
-    return page === "running" && live && !canReply && !task.broken && this.starting !== task.file && ["working", "idle", "done"].includes(this.terminal(task)?.status);
+  takesContext({ task, page, live, canReply }, terms = terminals()) {
+    return page === "running" && live && !canReply && !task.broken && this.starting !== task.file && ["working", "idle", "done"].includes(this.terminal(task, terms)?.status);
   }
 
   toggleContext(task, cx) {
@@ -1906,11 +1910,11 @@ export default class TaskCenter extends View {
       .child(icon("chevron").size(16).text_color(t.muted));
   }
 
-  placement(task) {
-    const terminal = this.terminal(task);
+  placement(task, terms = terminals()) {
+    const terminal = this.terminal(task, terms);
     const live = terminal?.state === "live";
-    const worker = live ? blockedWorker(task.terminal, terminals())?.address : undefined;
-    return { task, live, ...placeTask(task, terminal, this.elsewhere(task), this.together(task), this.starting === task.file, worker, this.gone(task)) };
+    const worker = live ? blockedWorker(task.terminal, terms)?.address : undefined;
+    return { task, live, ...placeTask(task, terminal, this.elsewhere(task), this.together(task), this.starting === task.file, worker, this.gone(task, terms)) };
   }
 
   canFinish({ task, page, stopped, idle, gone }) {
@@ -2142,8 +2146,8 @@ export default class TaskCenter extends View {
   }
 
   // The agents of a task, one icon each.
-  taskIcons(t, task) {
-    const agents = taskAgents(task, this.terminal(task)?.app);
+  taskIcons(t, task, terms) {
+    const agents = taskAgents(task, this.terminal(task, terms)?.app);
     if (!agents.length) return [];
     return [h_flex().id(`tc-agents-of-${task.id}`).flex_none().gap(4).items_center().text_color(t.foreground)
       .tooltip(agents.map(({ agent, roles }) => `${AGENTS[agent].label}: ${roles.join(", ")}`).join(". "))
@@ -2353,7 +2357,7 @@ export default class TaskCenter extends View {
     ];
   }
 
-  tasksPage(t, placed) {
+  tasksPage(t, placed, terms) {
     const list = placed.filter((p) => p.page === this.page);
     if (this.page === "done") list.sort((a, b) => byFinished(a.task, b.task));
     const older = this.page === "done" && this.hasArchive ? [h_flex().id("tc-archive").flex_none().px(4).text_size(11.5).text_color(t.accent).cursor_pointer()
@@ -2361,7 +2365,7 @@ export default class TaskCenter extends View {
       .child(div().min_w(0).truncate().child("Open the archive folder"))] : [];
     if (!list.length) return [v_flex().py(56).gap(10).items_center().text_size(12.5).text_color(t.dim)
       .child(PAGES.find(([p]) => p === this.page)[2]().size(26)).child(EMPTY[this.page]), ...older];
-    if (this.page !== "done") return list.map((p) => this.taskCard(t, p));
+    if (this.page !== "done") return list.map((p) => this.taskCard(t, p, terms));
     return [this.card(t, list.map(({ task, label, live }) => {
       const when = timeLabel(task.finished) || label;
       const compact = this.compact();
@@ -2372,10 +2376,10 @@ export default class TaskCenter extends View {
           .child(h_flex().gap(6).items_center().child(div().flex_1().min_w(0).child(this.title(task.title))).children(live ? [this.openButton(t, task).mr(-6)] : []))
           .child(line(when))
           .children([task.project, task.note].filter(Boolean).map(line))
-          .children(this.taskIcons(t, task));
+          .children(this.taskIcons(t, task, terms));
       }
       return this.item(t, null, task.title, [compact && when, task.project, task.note || (compact ? "" : label)].filter(Boolean).join(" · "), [
-        ...this.taskIcons(t, task),
+        ...this.taskIcons(t, task, terms),
         ...(compact ? [] : [h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted).child(div().size(7).rounded(4).bg(t.done)).child(when)]),
         ...(live ? [this.openButton(t, task)] : []),
       ]);
@@ -2442,7 +2446,7 @@ export default class TaskCenter extends View {
   }
 
   // A task with everything it says, and what can be done about it.
-  taskCard(t, placed) {
+  taskCard(t, placed, terms) {
     const { task, page, label, live, stopped, worker, idle } = placed;
     // An answer that was sent is only to be saved, not given again.
     const unsaved = this.unsaved(task);
@@ -2450,7 +2454,7 @@ export default class TaskCenter extends View {
     const place = () => div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed));
     const waiting = page === "approval";
     const elsewhere = this.elsewhere(task);
-    const mode = this.resumeMode(task);
+    const mode = this.resumeMode(task, terms);
     const recover = mode === "recover";
     const form = this.resuming;
     const replying = canReply && this.replyTo?.id === task.id;
@@ -2461,9 +2465,9 @@ export default class TaskCenter extends View {
     const limited = canReply && Boolean(task.limited);
     const advice = mode ? " Resume… can continue with another agent or model, for example after a usage limit." : "";
     const canFinish = this.canFinish(placed);
-    const canStop = this.canStop(task);
-    const stopping = this.confirming(task);
-    const canContext = this.takesContext(placed);
+    const canStop = this.canStop(task, terms);
+    const stopping = this.confirming(task, terms);
+    const canContext = this.takesContext(placed, terms);
     // Typed text keeps the field open when the task stops taking context.
     const adding = !canReply && this.contextTo?.id === task.id && (canContext || Boolean(this.context.value().trim()));
     const hasActions = canFinish || canStop || canContext || mode || canReply || unsaved;
@@ -2477,9 +2481,9 @@ export default class TaskCenter extends View {
           .children(this.compact()
             ? [v_flex().flex_1().min_w(0).child(this.title(task.title).font_medium())
               .children(this.narrow()
-                ? [place(), ...this.taskIcons(t, task)]
-                : [h_flex().gap(6).items_center().children(this.taskIcons(t, task)).child(place().flex_1())])]
-            : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), ...this.taskIcons(t, task), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
+                ? [place(), ...this.taskIcons(t, task, terms)]
+                : [h_flex().gap(6).items_center().children(this.taskIcons(t, task, terms)).child(place().flex_1())])]
+            : [div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(task.title), ...this.taskIcons(t, task, terms), div().flex_none().text_size(11.5).text_color(t.muted).child(this.taskPlace(placed))])
           .children(live ? [this.openButton(t, task, worker).mr(-6)] : []))
         .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(detail))
         .when(label === "Unknown" && !task.broken, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(placed.gone
@@ -2521,14 +2525,14 @@ export default class TaskCenter extends View {
       ...(adding ? [h_flex().px(8).py(7).gap(6).items_center()
         .child(Input.new(this.context).flex_1().h(26).px(8).items_center().rounded(6).bg(t.raised).text_size(12.5))
         .child(this.button(t, `tc-context-send-${task.id}`, "Send", (_e, cx) => this.sendContext(cx), { primary: true, enabled: Boolean(this.context.value().trim()) && free }))] : []),
-      ...(stopping ? [this.stopRow(t, task, stopping)] : []),
+      ...(stopping ? [this.stopRow(t, task, stopping, terms)] : []),
       ...(form?.task === task && (form.role ? limited : mode && form.mode === mode) ? [this.resumeForm(t, form)] : []),
     ]);
   }
 
   // In the card, before anything is stopped.
-  stopRow(t, task, form) {
-    const workers = liveWorkers(form.terminal, terminals()).length;
+  stopRow(t, task, form, terms) {
+    const workers = liveWorkers(form.terminal, terms).length;
     return v_flex().px(12).py(8).gap(6)
       .child(div().text_size(12).line_height("17px").child(`Stop the agent of this task? It and its running workers${workers ? ` (${workers} now)` : ""} are stopped. Work after the last checkpoint can be lost, except what is saved in the worktree.`))
       .child(h_flex().gap(6).justify_end().flex_wrap()
@@ -2713,9 +2717,10 @@ export default class TaskCenter extends View {
   render() {
     if (this.redirect) return div();
     const t = theme();
-    const placed = this.tasks.map((task) => this.placement(task));
+    const terms = terminals();
+    const placed = this.tasks.map((task) => this.placement(task, terms));
     if (this.isButton) return this.buttonView(t, placed);
-    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "workers" ? this.workersPage(t) : this.page === "settings" ? this.settingsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed);
+    const body = this.page === "dashboard" ? (this.registry ? this.dashboardPage(t, placed, terms) : []) : this.page === "usage" ? this.usagePage(t) : this.page === "projects" ? this.projectsPage(t) : this.page === "workers" ? this.workersPage(t) : this.page === "settings" ? this.settingsPage(t) : this.page === "new" ? (this.registry ? this.newPage(t) : []) : this.tasksPage(t, placed, terms);
     const compact = this.compact();
     return h_flex().id("task-center").size_full().bg(this.isPanel ? t.background : t.popover).text_color(t.foreground)
       .on_size_change((size, cx) => { this.width = size.width; this.height = size.height; cx.notify(); })
