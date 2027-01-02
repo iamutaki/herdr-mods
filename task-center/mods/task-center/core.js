@@ -109,6 +109,21 @@ export function launch(choice, text, accounts) {
 // A model is one word: it must not become extra arguments.
 export const validModel = (s) => s === "" || /^[^\s-]\S*$/.test(s);
 
+// Agents write the task file: a saved choice as the fields could have made it,
+// or undefined. An agent without efforts ignores a saved one; an account is
+// kept only for an agent that can use one, and whether it is set up on this
+// computer is checked where it is used.
+export function savedChoice(saved) {
+  const { agent, model, effort, account } = saved ?? {};
+  if (typeof agent !== "string" || !Object.hasOwn(AGENTS, agent)) return;
+  const { env, efforts } = AGENTS[agent];
+  const choice = { agent, model: model ?? "", effort: efforts ? effort ?? "" : "", ...(env && account && { account }) };
+  if (typeof choice.model !== "string" || !validModel(choice.model)) return;
+  if (choice.effort !== "" && !efforts.includes(choice.effort)) return;
+  if (typeof (choice.account ?? "") !== "string") return;
+  return choice;
+}
+
 export function parseModels(agent, stdout) {
   const lines = stdout.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\u200b-\u200d]/g, "").split(/\r?\n/).map((l) => l.trim());
   if (agent === "cursor") return lines.map((l) => l.match(/^(\S+) - /)?.[1]).filter(Boolean);
@@ -326,13 +341,17 @@ export function projectDefaults(registry, name, { skipUnreadable = false } = {})
   return { roles, fallbacks };
 }
 
-// The roles a saved task resumes with: its own, then its project's. A task from
-// before the Maintainer, with none configured either, takes its own Developer:
-// the project's can name an account that the task never used.
+// The roles a saved task resumes with: its own valid choices, else its
+// project's. A task from before the Maintainer, with none configured either,
+// takes its own Developer: the project's can name an account that the task
+// never used.
 export function taskRoles(registry, task) {
   const configured = registry.defaults?.maintainer !== undefined || registry.projects?.[task.project]?.defaults?.maintainer !== undefined;
-  const developer = configured ? undefined : task.roles?.developer;
-  return { ...projectDefaults(registry, task.project).roles, ...(developer && { maintainer: developer }), ...task.roles };
+  const { roles } = projectDefaults(registry, task.project);
+  const developer = configured ? undefined : savedChoice(task.roles?.developer);
+  if (developer) roles.maintainer = developer;
+  for (const role of ROLE_KEYS) roles[role] = savedChoice(task.roles?.[role]) ?? roles[role];
+  return roles;
 }
 
 export const sameRoles = (a, b) => ROLE_KEYS.every((r) => sameChoice(a[r], b[r]));

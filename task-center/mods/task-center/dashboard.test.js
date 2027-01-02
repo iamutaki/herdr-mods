@@ -714,19 +714,6 @@ test("account list: a reload after the check changes nothing that is launched or
   }
 });
 
-test("account list: a task file's agent that is not text starts, stops and saves nothing", async () => {
-  for (const agent of [["codex"], "constructor", { codex: 1 }]) {
-    const roles = { ...codexRoles("work", ""), developer: { agent, account: "elsewhere" } };
-    const v = await withAccounts({ terminals: [{ address: "t1", state: "live", status: "idle", labels: { where: "s / alpha: running task 1" } }], tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } });
-    await click(v, "tc-page-running");
-    await click(v, "tc-resume-1-a");
-    const before = JSON.stringify(taskRecords());
-    await click(v, "tc-resume-go-1-a");
-    assert.match(v.error, /^Developer: Unknown agent: /, JSON.stringify(agent));
-    assert.deepEqual([tabs(), kills(), JSON.stringify(taskRecords())], [[], [], before]);
-  }
-});
-
 test("the account error offers only what can be done for that role", async () => {
   const v = await withAccounts({}, CODEX_ACCOUNTS + FALLBACK.replace("account: work", "account: gone"));
   await click(v, "tc-dash-new");
@@ -779,22 +766,21 @@ test("Resume and New name the other accounts a start uses, and the card names ea
   assert.doesNotMatch(body(none), /accounts of fallbacks/);
 });
 
-test("an account that is not text draws the Resume form, and Resume refuses it", async () => {
+test("a saved account that is not text is never used: Resume takes the project default or no account", async () => {
   const live = [{ address: "t1", state: "live", status: "idle", labels: { where: "s / alpha: running task 1" } }];
-  for (const account of [{ toString: 1, valueOf: 1 }, 0, false]) {
-    for (const [role, label] of [["coordinator", "Coordinator"], ["developer", "Developer"]]) {
+  // A value that counts as none leaves the agent on Default, as in Choose Agent.
+  for (const [account, agent] of [[{ toString: 1, valueOf: 1 }, "claude"], [0, "codex"], [false, "codex"]]) {
+    for (const role of ["coordinator", "developer"]) {
       const roles = codexRoles("work", "");
       roles[role] = { ...roles[role], account };
       const v = await withAccounts({ terminals: structuredClone(live), tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } });
       await click(v, "tc-page-running");
       await click(v, "tc-resume-1-a");
       const what = `${role} ${JSON.stringify(account)}`;
-      assert.equal(text(byId(v, "tc-resume.account")), role === "coordinator" ? "Not set up" : "work", what);
-      assert.doesNotMatch(body(v), /Other Codex accounts/, what);
-      const before = JSON.stringify(taskRecords());
+      assert.doesNotMatch(body(v), /Not set up/, what);
       await click(v, "tc-resume-go-1-a");
-      assert.ok(v.error.startsWith(`${label}: Codex account ${JSON.stringify(account)} is not set up`), `${what}: ${v.error}`);
-      assert.deepEqual([tabs(), kills(), JSON.stringify(taskRecords())], [[], [], before], what);
+      assert.equal(v.error, null, what);
+      assert.deepEqual(taskRecords()[0].roles[role], { agent, model: "", effort: "" }, what);
     }
   }
 });
@@ -4972,5 +4958,73 @@ test("Resume gives a task saved without a Maintainer its own Developer, unless o
     await click(v, "tc-resume-go-1-a");
     assert.equal(v.error, null, name);
     assert.deepEqual(taskRecords()[0].roles.maintainer, maintainer, name);
+  }
+});
+
+// Saved choices that no field can make.
+const BAD_CHOICES = [
+  { agent: "nope" },
+  { agent: ["codex"], account: "elsewhere" },
+  { agent: "constructor" },
+  { agent: "claude", effort: { a: 1 } },
+  { agent: "claude", effort: "turbo" },
+  { agent: "claude", model: "opus --x" },
+  { agent: "claude", model: { a: 1 } },
+  { agent: "claude", model: ["a b"] },
+  null, 5, "claude", [],
+];
+const haiku = () => yaml(["alpha"]).replaceAll("    agent: claude\n", "    agent: claude\n    model: haiku\n");
+const HAIKU = { agent: "claude", model: "haiku", effort: "" };
+const resumeOpened = async (options, projects) => {
+  const v = await boot(options);
+  writeFileSync(`${G.home}/coord/projects.yaml`, projects);
+  await v.loadRegistry();
+  G.termFor = (a) => root("t2", a.name);
+  await click(v, "tc-page-running");
+  await click(v, "tc-resume-1-a");
+  return v;
+};
+const savedTask = () => readFileSync(`${G.home}/coord/tasks/1-a.json`, "utf8");
+
+test("the Resume form shows the project default for an invalid saved coordinator", async () => {
+  const saved = [...BAD_CHOICES.map((coordinator) => ({ coordinator })), null, 5, "claude", []];
+  for (const roles of saved) {
+    const what = JSON.stringify(roles);
+    const v = await resumeOpened({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } }, haiku());
+    assert.equal(text(byId(v, "tc-resume.agent")), "Claude Code", what);
+    assert.equal(text(byId(v, "tc-resume.model")), "haiku", what);
+    assert.equal(text(byId(v, "tc-resume.effort")), "Default", what);
+    await click(v, "tc-resume-go-1-a");
+    assert.equal(v.error, null, what);
+    assert.deepEqual(JSON.parse(savedTask()).roles.coordinator, HAIKU, what);
+  }
+});
+
+test("Resume uses the project default for an invalid saved worker choice", async () => {
+  const workers = ["developer", "tester", "reviewer", "maintainer"];
+  for (const bad of BAD_CHOICES) {
+    const what = JSON.stringify(bad);
+    const roles = { coordinator: HAIKU, ...Object.fromEntries(workers.map((r) => [r, bad])) };
+    const v = await resumeOpened({ terminals: exited(), tasks: { "1-a": task("running", 1, { terminal: "t1", roles }) } }, haiku());
+    await click(v, "tc-resume-go-1-a");
+    assert.equal(v.error, null, what);
+    const saved = JSON.parse(savedTask()).roles;
+    for (const role of workers) {
+      assert.deepEqual(saved[role], HAIKU, `${role} ${what}`);
+      const name = role[0].toUpperCase() + role.slice(1);
+      assert.ok(launches()[0].task.includes(`\n${name} command: claude --model haiku "<brief>"\n`), `${role} ${what}`);
+    }
+  }
+});
+
+test("Resume stops and saves nothing when the launch can't be prepared", async () => {
+  const projects = yaml(["alpha"]).replace("  developer:\n    agent: claude\n", "  developer:\n    agent: claude\n    model:\n      a: 1\n");
+  for (const [mode, terminals] of [["replace", [root("t1", "alpha: running task 1", "idle")]], ["stopped", exited()]]) {
+    const v = await resumeOpened({ terminals, tasks: { "1-a": task("running", 1, { terminal: "t1", roles: { coordinator: HAIKU } }) } }, projects);
+    assert.equal(v.resumeMode(v.tasks[0]), mode);
+    const before = savedTask();
+    await click(v, "tc-resume-go-1-a");
+    assert.ok(v.error, mode);
+    assert.deepEqual([kills(), savedTask(), tabs()], [[], before, []], mode);
   }
 });

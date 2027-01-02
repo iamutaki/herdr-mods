@@ -11,7 +11,7 @@
 import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, panes, pickFiles, pickFolder, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, taskRoles, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, added, liveWorkers, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
+import { MAX_ATTACHMENTS, MAX_FILE_BYTES, fileName, AGENTS, MODES, addBlocks, addProject, addRemoved, approval, blockedWorker, byFinished, chosen, launch, mergeMaps, message, parseModels, parseTask, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, taskRoles, savedChoice, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, question, replied, added, liveWorkers, imageName, isImage, checkpointFile, archiveTasks, continued, accountFolder, codexAccounts, accountsOf, sameChoice, MAX_MENTIONS } from "./core.js";
 import { graph, layout as graphLayout } from "./graph.js";
 import { hasPath, listFiles, matchFiles, mentionAt, movedAt, replaceMention } from "./mention.js";
 import { repoName, sync } from "./sync.js";
@@ -1539,16 +1539,23 @@ export default class TaskCenter extends View {
     });
   }
 
-  // Opens a tab with the coordinator and records its terminal in the task file.
-  // `checked`: what requireStart returned.
-  async launchCoordinator({ title, project, task, mode, images, files, mentions, workers, roles, file, elsewhere, flat = false }, resumed, { accounts, fallbacks, isPrivate }, cx) {
-    const before = new Set(terminals().map((t) => t.address));
-    const name = tabName({ project, title });
-    run("tab.new", {
-      name,
+  // What `tab.new` needs to start the coordinator. It fails here on anything
+  // that can't be put into a command. `checked`: what requireStart returned.
+  coordinatorTab({ title, project, task, mode, images, files, mentions, workers, roles, file, elsewhere, flat = false }, resumed, { accounts, fallbacks, isPrivate }) {
+    return {
+      name: tabName({ project, title }),
       folder: this.folder,
       ...launch(roles.coordinator, message({ ...roles, task, mode, images, files, mentions, privates: [...this.privates, ...this.unplaced.keys()], project, workers, file, resumed, elsewhere, flat, isPrivate, fallbacks, accounts }), accounts),
-    });
+    };
+  }
+
+  // Opens a tab with the coordinator and records its terminal in the task file.
+  // `checked`: what requireStart returned. `tab`: when it was prepared earlier.
+  async launchCoordinator(record, resumed, checked, cx, tab = this.coordinatorTab(record, resumed, checked)) {
+    const before = new Set(terminals().map((t) => t.address));
+    const { file } = record;
+    const { name } = tab;
+    run("tab.new", tab);
     this.page = "running";
     await this.loadTasks();
     cx.notify();
@@ -1602,7 +1609,7 @@ export default class TaskCenter extends View {
     this.resuming = this.resuming?.task === task && !this.resuming.role ? null : { task, mode };
     this.replyTo = this.stopping = this.contextTo = null;
     this.open = null;
-    this.roles.resume = { ...(task.roles?.coordinator ?? projectDefaults(this.registry, task.project).roles.coordinator) };
+    this.roles.resume = { ...taskRoles(this.registry, task).coordinator };
     cx.notify();
   }
 
@@ -1610,18 +1617,10 @@ export default class TaskCenter extends View {
   toggleSwitch(task, cx) {
     const role = task.limited;
     if (!this.registry || !this.tasks.includes(task) || !role) return;
-    // Agents write the task file: take only a choice that the fields could make.
-    const { agent, model, effort, account } = task.roles?.[role] ?? {};
-    const known = typeof agent === "string" && Object.hasOwn(AGENTS, agent);
-    // An agent without efforts ignores a saved one; an account is kept only
-    // for an agent that can use one.
-    const own = { agent, model: model ?? "", effort: known && !AGENTS[agent].efforts ? "" : effort ?? "", ...(known && AGENTS[agent].env && account && { account }) };
-    const usable = known && typeof own.model === "string" && validModel(own.model) && typeof (own.account ?? "") === "string"
-      && (own.effort === "" || Boolean(AGENTS[agent].efforts?.includes(own.effort)));
     this.resuming = this.resuming?.task === task && this.resuming.role ? null : { task, role };
     this.replyTo = this.stopping = this.contextTo = null;
     this.open = null;
-    this.roles.resume = usable ? own : projectDefaults(this.registry, task.project).roles[role];
+    this.roles.resume = savedChoice(task.roles?.[role]) ?? projectDefaults(this.registry, task.project).roles[role];
     cx.notify();
   }
 
@@ -1675,6 +1674,9 @@ export default class TaskCenter extends View {
           await this.loadTasks();
           throw new Error("The task or its terminal changed. Check it again before resuming.");
         }
+        // Built before anything is stopped or saved, so that an error leaves both.
+        const prepared = { ...task, ...fields, elsewhere, flat };
+        const tab = this.coordinatorTab(prepared, true, checked);
         if (mode === "replace") {
           const r = await hc(["kill", task.terminal]);
           if (r.code !== 0) throw new Error(`The old agent could not be stopped: ${(r.stderr || r.stdout || "").trim()}`);
@@ -1689,7 +1691,7 @@ export default class TaskCenter extends View {
           await writeTextFile(task.file, text, saved);
           throw new Error("A possible coordinator appeared. Check Herdr before recovering.");
         }
-        await this.launchCoordinator({ ...task, ...fields, elsewhere, flat }, true, checked, cx);
+        await this.launchCoordinator(prepared, true, checked, cx, tab);
       } finally {
         this.starting = false;
       }

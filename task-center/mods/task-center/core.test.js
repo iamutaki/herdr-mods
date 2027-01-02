@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued, CHOICE_KEYS, codexAccounts, accountsOf, accountFolder, safeName, fileName, taskAttachments, TASK, recordOf } from "./core.js";
+import { AGENTS, MODES, archiveMonth, archiveTasks, blockedWorker, addBlocks, addProject, addRemoved, approval, argv, belongsTo, byFinished, checkpointFile, chosen, command, launch, mergeMaps, message, parseModels, parseTasks, parseYamlMaps, perDay, placeTask, projectBlocks, projectDefaults, projectName, removeProject, removeRemoved, sameRoles, saveDefaults, saveWorkerDefaults, taskAgents, taskId, taskTitle, tabName, timeLabel, validModel, withPath, withoutPath, workerCommand, question, replied, imageName, isImage, continued, CHOICE_KEYS, codexAccounts, accountsOf, accountFolder, safeName, fileName, taskAttachments, TASK, recordOf, savedChoice, taskRoles } from "./core.js";
 
 test("builds each agent's command", () => {
   assert.deepEqual(argv({ agent: "claude", model: "opus", effort: "high" }), ["claude", "--model", "opus", "--effort", "high"]);
@@ -1058,4 +1058,32 @@ test("Workers saves a file whose top-level keys are all indented", () => {
   assert.equal(generalOf(saved).roles.developer.agent, "codex");
   assert.deepEqual(generalOf(saved).roles.maintainer, roles.maintainer);
   assert.deepEqual(parseYamlMaps(saved).projects, parseYamlMaps(text).projects);
+});
+
+test("savedChoice keeps what the fields could have made, and nothing else", () => {
+  for (const [saved, choice] of [
+    [{ agent: "claude" }, { agent: "claude", model: "", effort: "" }],
+    [{ agent: "claude", model: "opus", effort: "high", account: "work" }, { agent: "claude", model: "opus", effort: "high", account: "work" }],
+    [{ agent: "claude", model: null, effort: null, account: null }, { agent: "claude", model: "", effort: "" }],
+    [{ agent: "codex", effort: "turbo", account: "" }, { agent: "codex", model: "", effort: "" }],
+    [{ agent: "gemini", account: { a: 1 }, extra: 1 }, { agent: "gemini", model: "", effort: "" }],
+  ]) assert.deepEqual(savedChoice(saved), choice, JSON.stringify(saved));
+  for (const bad of [
+    undefined, null, true, 5, "claude", [], ["claude"], {},
+    { agent: "nope" }, { agent: "__proto__" }, { agent: ["claude"] },
+    { agent: "claude", model: "opus --x" }, { agent: "claude", model: 5 }, { agent: "claude", model: ["a"] },
+    { agent: "claude", effort: "turbo" }, { agent: "claude", effort: { a: 1 } },
+    { agent: "claude", account: 5 }, { agent: "codex", account: ["work"] },
+  ]) assert.equal(savedChoice(bad), undefined, JSON.stringify(bad));
+});
+
+test("taskRoles takes only valid saved choices, also for an old task's Maintainer", () => {
+  const claude = { agent: "claude", model: "", effort: "" };
+  const registry = { defaults: Object.fromEntries(["coordinator", "developer", "tester", "reviewer"].map((r) => [r, { agent: "claude" }])), projects: {} };
+  const developer = { agent: "codex", model: "m", effort: "" };
+  const own = taskRoles(registry, { roles: { developer, tester: { agent: "nope" } } });
+  assert.deepEqual([own.developer, own.maintainer, own.tester], [developer, developer, claude]);
+  const invalid = taskRoles(registry, { roles: { developer: { agent: "codex", model: "a b" } } });
+  assert.deepEqual([invalid.developer, invalid.maintainer], [claude, claude]);
+  assert.deepEqual(Object.keys(taskRoles(registry, { roles: "abc" })), ["coordinator", "developer", "tester", "reviewer", "maintainer"]);
 });
