@@ -44,7 +44,7 @@ Under **Agents**, the dashboard draws a graph with the coordinator in the middle
 
 The lines run at right angles and never under a node. The thick grey line is the coordinator's, a dashed one goes from an agent down to its workers, and one in the accent color goes from a project, beside the column, to each of its agents. They do not cross, except where agents share several projects in a complicated way.
 
-Dots show the flow between the coordinator, agents, and workers: they travel both ways on the line to one that is working, and one dot pulses in the waiting color on the line to one that waits for you. Other lines are still. The flow comes from the statuses, not from counted messages. The page scrolls when the graph is taller than the window.
+Dots show the flow between the coordinator, agents, and workers: one dot travels there and back on the line to one that is working, and one dot pulses in the waiting color on the line to one that waits for you. Other lines are still. The flow comes from the statuses, not from counted messages. The page scrolls when the graph is taller than the window.
 
 ## Attachments
 

@@ -3780,9 +3780,9 @@ const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 // The painted line between two points, which rounding its corners leaves in place.
 const painted = (v, [first, last]) => strokes(v).find((points) => apart(points[0], first) < 0.01 && apart(points.at(-1), last) < 0.01);
 
-test("the Dashboard graph shows messages both ways along the whole of a working line", async () => {
+test("the Dashboard graph moves one dot there and back along the whole of a working line", async () => {
   const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" }), working("t3", { parent: "t1" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
-  const ids = (node, stretches) => Array.from({ length: stretches }, (_, i) => [`${node}-${i}-down`, `${node}-${i}-up`]).flat();
+  const ids = (node, stretches) => Array.from({ length: stretches }, (_, i) => `${node}-${i}`);
   // Two columns, also zoomed, and one column, where the Coordinator's line has a third stretch.
   for (const [width, zoom, columns] of [[720, 1, 2], [900, 1.25, 2], [450, 1, 1], [560, 1.25, 1]]) {
     v.width = width;
@@ -3794,7 +3794,9 @@ test("the Dashboard graph shows messages both ways along the whole of a working 
       const periods = new Set(boxes.flatMap((box) => box.kids).map((dot) => dot.loops[0][1].period));
       assert.equal(periods.size, 1, `${node} at ${width} ${zoom}`);
       // The line, as its boxes cover it one stretch after another.
-      const route = painted(v, [0, 1].map((end) => dotAt(boxes[0], boxes[0].kids[end], 0, zoom) ?? dotAt(boxes.at(-1), boxes.at(-1).kids[end], 0, zoom)));
+      // The dot is at one end of the line when a period starts, at the other halfway.
+      const shown = (time) => boxes.flatMap((box) => box.kids.map((dot) => dotAt(box, dot, time, zoom))).filter(Boolean);
+      const route = painted(v, [shown(0)[0], shown(0.5)[0]]);
       const length = route?.slice(1).reduce((sum, p, i) => sum + apart(p, route[i]), 0);
       assert.ok(length, `${node} at ${width} ${zoom}`);
       assert.equal([...periods][0], Math.round(length * 40));
@@ -3808,17 +3810,14 @@ test("the Dashboard graph shows messages both ways along the whole of a working 
         }
         assert.fail(`${node} at ${width} ${zoom}: ${p} is off the line`);
       };
-      for (const [end, name] of [[0, "down"], [1, "up"]]) {
-        const steps = 400;
-        for (let step = 0; step <= steps; step++) {
-          const time = step / steps;
-          const seen = boxes.map((box) => dotAt(box, box.kids[end], time, zoom)).filter(Boolean);
-          // Two boxes show it only at their corner, and there at the same point.
-          assert.ok(seen.length && seen.every((p) => apart(p, seen[0]) < 0.01), `${node} ${name} at ${width} ${zoom}, ${time}: ${JSON.stringify(seen)}`);
-          assert.ok(!covered(v, seen[0]), `${node} ${name} at ${width} ${zoom}, ${time}`);
-          const share = 1 - Math.abs(1 - 2 * time);
-          assert.ok(Math.abs(along(seen[0]) - length * (end ? 1 - share : share)) < 0.01, `${node} ${name} at ${width} ${zoom}, ${time}`);
-        }
+      const steps = 400;
+      for (let step = 0; step <= steps; step++) {
+        const time = step / steps;
+        const seen = shown(time);
+        // Two boxes show a dot only at their corner, and there at the same point.
+        assert.ok(seen.length && seen.every((p) => apart(p, seen[0]) < 0.01), `${node} at ${width} ${zoom}, ${time}: ${JSON.stringify(seen)}`);
+        assert.ok(!covered(v, seen[0]), `${node} at ${width} ${zoom}, ${time}`);
+        assert.ok(Math.abs(along(seen[0]) - length * (1 - Math.abs(1 - 2 * time))) < 0.01, `${node} at ${width} ${zoom}, ${time}`);
       }
     }
   }
@@ -3826,7 +3825,7 @@ test("the Dashboard graph shows messages both ways along the whole of a working 
 
 test("the Dashboard graph holds one pulsing dot on the line to what waits for the person", async () => {
   const v = await boot({ terminals: [working("t1"), working("t2", { parent: "t1" }), working("t3", { parent: "t1", status: "blocked" })], tasks: { "1-a": task("running", 1, { terminal: "t1" }) } });
-  assert.deepEqual(dotIds(v), ["agent-1-a", "worker-t2-0-down", "worker-t2-0-up", "worker-t2-1-down", "worker-t2-1-up", "worker-t3"]);
+  assert.deepEqual(dotIds(v), ["agent-1-a", "worker-t2-0", "worker-t2-1", "worker-t3"]);
   for (const [width, zoom] of [[720, 1], [900, 1.25], [560, 1], [450, 1]]) {
     v.width = width;
     G.zoom = zoom;

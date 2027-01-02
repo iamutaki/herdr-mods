@@ -680,7 +680,7 @@ export default class TaskCenter extends View {
         .when(kind === "project", (el) => el.border_color(t.accent))));
   }
 
-  // Dots on the lines that carry messages: the Coordinator's and an agent's to
+  // A dot on each line that carries messages: the Coordinator's and an agent's to
   // its workers. Each such link ends at the node whose status it shows.
   graphFlow(t, nodes, links, routes) {
     const zoom = settings().zoom || 1;
@@ -692,9 +692,9 @@ export default class TaskCenter extends View {
       const id = `tc-flow-${b.slice("tc-graph-".length)}`;
       if (flow === "waiting") return [dot(id, held[0] - DOT / 2, held[1] - DOT / 2, t.blocked).loop("opacity", { from: 0.3, to: 1, period: 1400 })];
       // A loop swings one property in a straight line, so each stretch has a box
-      // that shows only that stretch, and dots that move along its direction for
-      // the length of the whole line. Loops of one period are in step, so where
-      // one box's dot leaves at a corner, the next one's enters.
+      // that shows only that stretch, and a dot that moves along its direction for
+      // the length of the whole line and back. Loops of one period are in step, so
+      // where one box's dot leaves at a corner, the next one's enters.
       const lengths = points.slice(1).map(([x, y], i) => Math.hypot(x - points[i][0], y - points[i][1]));
       const total = lengths.reduce((sum, length) => sum + length, 0);
       const period = Math.round(total * DOT_PACE);
@@ -709,13 +709,12 @@ export default class TaskCenter extends View {
         const first = (start - Math.min(start, end) - DOT / 2 - sign * before) * zoom;
         const last = first + sign * total * zoom;
         before += length;
-        const move = (name, from, to) => dot(`${id}-${i}-${name}`, 0, 0, t.working).loop(across ? "left" : "top", { from, to, period, easing: "linear" });
         // Half a dot wider than the stretch on both sides, not past its ends: a
         // dot that has left at a corner would show there as a stray speck.
         const [side, cap] = across ? [0, DOT / 2] : [DOT / 2, 0];
         return div().absolute().left(Math.min(x, endX) - side).top(Math.min(y, endY) - cap)
           .w(Math.abs(endX - x) + 2 * side).h(Math.abs(endY - y) + 2 * cap).overflow_hidden()
-          .children([move("down", first, last), move("up", last, first)]);
+          .child(dot(`${id}-${i}`, 0, 0, t.working).loop(across ? "left" : "top", { from: first, to: last, period, easing: "linear" }));
       });
     });
   }
